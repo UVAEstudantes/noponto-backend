@@ -99,6 +99,7 @@ if (!gpsHubRoute.StartsWith('/'))
     gpsHubRoute = $"/{gpsHubRoute}";
 
 builder.Services.AddControllers();
+builder.Services.AdicionarLimiteRequisicoes(builder.Configuration);
 NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Configuration);
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
@@ -666,7 +667,10 @@ using (var scope = app.Services.CreateScope())
 // --------------------------------------------------------------------
 
 app.UsarCompressaoPublica();
+app.UsarProxyConfiavelSeConfigurado(builder.Configuration);
 app.UseMiddleware<ExceptionMiddleware>();
+app.UseRateLimiter();
+app.UseMiddleware<ChaveAdminMiddleware>();
 
 app.UseSwagger();
 
