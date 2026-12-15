@@ -37,6 +37,8 @@
     <Compile Remove="lab-output/**/*.cs" />
     <!-- Etapa 4: superfícies adiadas, dependentes do modelo Itinerario/ParadaItinerario. -->
     <Compile Remove="1-API/Controllers/Admin/**/*.cs" />
+    <!-- Excecao: administracao de avisos esta ativa. -->
+    <Compile Include="1-API/Controllers/Admin/AdminAvisosController.cs" />
     <Compile Remove="1-API/Controllers/ItinerariosController.cs" />
     <Compile Remove="1-API/Controllers/LinhasController.cs" />
     <Compile Remove="1-API/Controllers/ParadasController.cs" />
