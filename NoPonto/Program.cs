@@ -685,6 +685,7 @@ app.UsarCompressaoPublica();
 app.UsarProxyConfiavelSeConfigurado(builder.Configuration);
 app.UseMiddleware<ExceptionMiddleware>();
 app.UseRateLimiter();
+app.UseMiddleware<CabecalhosSegurancaMiddleware>();
 app.UseMiddleware<ChaveAdminMiddleware>();
 
 app.UseSwagger();
