@@ -3,9 +3,12 @@ using NoPonto.Application.Radar;
 
 namespace NoPonto.Application.Avisos;
 
-// Token de instalacao como guardado para o Radar: criptografado, com dono.
+// Token de push criptografado. Proprio = registrado pelo enrollment de
+// avisos (sem instalacao do Radar); caso contrario veio do Radar.
 // O valor em claro nunca sai do dispatcher nem vai para log.
-public sealed record AvisosPushToken(Guid InstalacaoId, string Criptografado, string Fingerprint, bool Confirmado);
+public sealed record AvisosPushToken(
+    Guid InstalacaoId, string Criptografado, string Fingerprint, bool Confirmado,
+    bool Proprio = false);
 
 // Acesso aos tokens e as travas compartilhadas de push (halt e limite global).
 // Implementado sobre o Redis do Radar, sem alterar o fluxo dele.
@@ -15,7 +18,12 @@ public interface IAvisosPushTokenStore
     // Reserva uma unidade do limite global de push; falso se pausado ou no teto do minuto.
     Task<bool> AutorizarEnvioAsync(CancellationToken ct);
     Task PausarPorCredenciaisAsync(CancellationToken ct);
-    Task RemoverTokenAsync(Guid instalacaoId, string fingerprint, CancellationToken ct);
+    Task RemoverTokenAsync(AvisosPushToken token, CancellationToken ct);
+    // Enrollment proprio de avisos: guarda o token protegido com TTL longo.
+    Task RegistrarProprioAsync(
+        string criptografado, string fingerprint, string plataforma, string versaoApp,
+        CancellationToken ct);
+    Task RemoverProprioAsync(string fingerprint, CancellationToken ct);
 }
 
 public sealed record AvisosPushResultado(
@@ -65,10 +73,12 @@ public sealed class AvisosPushService(
             return new("indisponivel", 0, 0, 0);
         }
 
-        // Rede (publico/experimental) so recebe token confirmado e permitido
-        // pela politica; no sandbox de testes nao ha confirmacao.
+        // Token do Radar: confirmado e permitido pela politica. Token proprio
+        // de avisos: vale no modo publico/sandbox, sem depender do Radar.
         var destinatarios = registrados
-            .Where(t => policy.Allows(t.InstalacaoId) && (!policy.NetworkEnabled || t.Confirmado))
+            .Where(t => t.Proprio
+                ? policy.Public || policy.Sandbox
+                : policy.Allows(t.InstalacaoId) && (!policy.NetworkEnabled || t.Confirmado))
             .GroupBy(t => t.Fingerprint)
             .Select(g => g.First())
             .ToList();
@@ -115,8 +125,7 @@ public sealed class AvisosPushService(
                 break;
             }
             if (resultado.Status == "device_unregistered")
-                await SeguroAsync(() => tokens.RemoverTokenAsync(
-                    destinatario.InstalacaoId, destinatario.Fingerprint, ct));
+                await SeguroAsync(() => tokens.RemoverTokenAsync(destinatario, ct));
         }
 
         var status = destinatarios.Count == 0 ? "sem_destinatarios"
