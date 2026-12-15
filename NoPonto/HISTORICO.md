@@ -1,5 +1,13 @@
 # Histórico
 
+## 2026-12-15 — Avisos: disparo de push (fatia 2b)
+
+- `enviarPush=true` no `POST /admin/avisos` dispara push real para os tokens confirmados registrados pelo enrollment do Radar, reaproveitando gateway Expo, politica, protecao de token e as travas compartilhadas (pausa por credenciais e limite global por minuto). Falha de push nao falha a criacao; a resposta traz `pushEnviado`, `pushDestinatarios` e `pushStatus`.
+- Novo `POST /admin/avisos/anunciar-atualizacao` (secao admin): anuncia a versao de `AppVersao` sem criar aviso; sem versao configurada, 400.
+- Mensagem de aviso usa canal padrao do Expo e rotulo proprio (`noponto-aviso`), sem colapsar com o Radar; dados levam `mode`, `url` e identificacao do aviso/versao.
+- Tokens so existem para instalacoes que fizeram enrollment do Radar e valem ate 24h apos o ultimo refresh; aparelho sem enrollment nao recebe push de aviso.
+- Validacao: build completo aprovado (6 avisos preexistentes); 7 testes novos com gateway falso executados em harness temporario, todos aprovados (`dotnet test` nao conecta ao testhost neste ambiente).
+
 ## 2026-12-15 — Avisos: persistencia e administracao (fatia 2a)
 
 - Entidade `Aviso` no Postgres com migration `20261215190000_Avisos` (nao aplicada em producao por este agente).
