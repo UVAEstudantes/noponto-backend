@@ -117,7 +117,7 @@ public sealed class AvisosService(
         }
         try
         {
-            return await push.EnviarAsync(titulo, mensagem, null, dados, validoAte, ct);
+            return await push.EnviarAsync(titulo, mensagem, dados, validoAte, ct);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {

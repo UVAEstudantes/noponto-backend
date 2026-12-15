@@ -27,7 +27,7 @@ public sealed record AvisosPushResultado(
 public interface IAvisosPushDispatcher
 {
     Task<AvisosPushResultado> EnviarAsync(
-        string titulo, string mensagem, string? url, object dados,
+        string titulo, string mensagem, object dados,
         DateTimeOffset? validoAte, CancellationToken ct);
 }
 
@@ -45,7 +45,7 @@ public sealed class AvisosPushService(
     private static readonly TimeSpan TtlMaximo = TimeSpan.FromHours(24);
 
     public async Task<AvisosPushResultado> EnviarAsync(
-        string titulo, string mensagem, string? url, object dados,
+        string titulo, string mensagem, object dados,
         DateTimeOffset? validoAte, CancellationToken ct)
     {
         if (!policy.Enabled)
