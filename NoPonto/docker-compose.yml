@@ -84,6 +84,8 @@ services:
       GtfsRealtimeGps__BrtVehiclePositionsUrl: ${GtfsRealtimeGps__BrtVehiclePositionsUrl:-https://dados.mobilidade.rio/gtfs/realtime/brt/vehicle-positions}
       TremRealtime__BaseUrl: ${TremRealtime__BaseUrl:-https://api.trensrj.com.br}
       Radar__Push__BaseUrl: ${Radar__Push__BaseUrl:-https://exp.host/--/api/v2/push/}
+      SEGURANCA__CHAVE_ADMIN: ${SEGURANCA__CHAVE_ADMIN:-}
+      SEGURANCA__CONFIAR_PROXY: ${SEGURANCA__CONFIAR_PROXY:-false}
       GPS_MATCHING_BATCH_ENABLED: ${GPS_MATCHING_BATCH_ENABLED:-false}
       GpsMatching__CombinadoSetBasedEnabled: ${GpsMatching__CombinadoSetBasedEnabled:-false}
       PositionCorrection__Enabled: ${PositionCorrection__Enabled:-false}

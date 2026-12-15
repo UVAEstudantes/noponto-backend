@@ -130,6 +130,15 @@ builder.Services.AddSwaggerGen(options =>
         options.IncludeXmlComments(xmlPath, includeControllerXmlComments: true);
     }
 
+    options.AddSecurityDefinition("ChaveAdmin", new OpenApiSecurityScheme
+    {
+        Type = SecuritySchemeType.ApiKey,
+        In = ParameterLocation.Header,
+        Name = NoPonto.API.Middlewares.ChaveAdminMiddleware.HeaderChave,
+        Description = "Chave de admin (variavel SEGURANCA__CHAVE_ADMIN no servidor)."
+    });
+    options.OperationFilter<NoPonto.API.SwaggerChaveAdminFilter>();
+
     options.TagActionsBy(NoPonto.API.SwaggerGroups.Tags);
 
     options.DocInclusionPredicate((docName, apiDesc) =>
