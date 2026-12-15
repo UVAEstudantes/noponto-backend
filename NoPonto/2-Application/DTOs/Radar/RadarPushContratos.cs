@@ -51,15 +51,23 @@ public sealed record ExpoRadarMessage(
     [property: JsonPropertyName("ttl")] int Ttl,
     [property: JsonPropertyName("expiration")] long Expiration,
     [property: JsonPropertyName("data")] object Data,
-    [property: JsonIgnore] bool NativeV1 = false)
+    [property: JsonIgnore] bool NativeV1 = false,
+    // Sobrescritas opcionais para outros usos (avisos): null mantem o padrao
+    // do Radar, texto vazio omite o campo.
+    [property: JsonIgnore] string? Canal = null,
+    [property: JsonIgnore] string? Rotulo = null)
 {
     [JsonPropertyName("priority")] public string Priority => NativeV1 ? "high" : "normal";
     [JsonPropertyName("channelId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? ChannelId => NativeV1 ? null : "radar-espera-updates-v1";
+    public string? ChannelId => Canal is null
+        ? NativeV1 ? null : "radar-espera-updates-v1"
+        : Canal.Length == 0 ? null : Canal;
     [JsonPropertyName("tag"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Tag => NativeV1 ? null : "noponto-radar-espera";
+    public string? Tag => Rotulo is null
+        ? NativeV1 ? null : "noponto-radar-espera"
+        : Rotulo.Length == 0 ? null : Rotulo;
     [JsonPropertyName("collapseId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? CollapseId => NativeV1 ? null : "noponto-radar-espera";
+    public string? CollapseId => Tag;
     public override string ToString() => "ExpoRadarMessage(redacted)";
 }
 
