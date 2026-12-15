@@ -14,6 +14,7 @@ public static class LimiteRequisicoes
     {
         var limiteAdmin = Positivo(configuration["Seguranca:LIMITE_ADMIN_POR_MINUTO"] ?? configuration["Seguranca:LimiteAdminPorMinuto"], 30);
         var limitePublico = Positivo(configuration["Seguranca:LIMITE_PUBLICO_POR_MINUTO"] ?? configuration["Seguranca:LimitePublicoPorMinuto"], 600);
+        var limiteAdminGlobal = Positivo(configuration["Seguranca:LIMITE_ADMIN_GLOBAL_POR_MINUTO"] ?? configuration["Seguranca:LimiteAdminGlobalPorMinuto"], 60);
 
         services.AddRateLimiter(options =>
         {
@@ -27,7 +28,8 @@ public static class LimiteRequisicoes
                 await contexto.HttpContext.Response.WriteAsJsonAsync(
                     new { status = 429, title = "Muitas requisicoes. Tente novamente em instantes." }, ct);
             };
-            options.GlobalLimiter = PartitionedRateLimiter.Create<HttpContext, string>(contexto =>
+            options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
+                PartitionedRateLimiter.Create<HttpContext, string>(contexto =>
             {
                 var rota = contexto.Request.Path.Value ?? string.Empty;
                 if (rota.StartsWith("/health", StringComparison.OrdinalIgnoreCase))
@@ -43,7 +45,19 @@ public static class LimiteRequisicoes
                         Window = TimeSpan.FromMinutes(1),
                         QueueLimit = 0,
                     });
-            });
+            }),
+                // Teto global das rotas administrativas, independente do IP:
+                // cobre origem rotacionando atras de tunel ou ataque distribuido.
+                PartitionedRateLimiter.Create<HttpContext, string>(contexto =>
+                    RotasAdministrativas.ExigeChaveAdmin(contexto.Request.Method, contexto.Request.Path.Value ?? string.Empty)
+                        ? RateLimitPartition.GetFixedWindowLimiter("admin-global",
+                            _ => new FixedWindowRateLimiterOptions
+                            {
+                                PermitLimit = limiteAdminGlobal,
+                                Window = TimeSpan.FromMinutes(1),
+                                QueueLimit = 0,
+                            })
+                        : RateLimitPartition.GetNoLimiter("publico")));
         });
         return services;
     }
