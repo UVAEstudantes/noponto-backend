@@ -16,7 +16,7 @@ public sealed class ChaveAdminMiddlewareTests
         var configuracao = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Seguranca:ChaveAdmin"] = chaveConfigurada,
+                ["Seguranca:CHAVE_ADMIN"] = chaveConfigurada,
             })
             .Build();
         var middleware = new ChaveAdminMiddleware(
