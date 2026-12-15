@@ -4,6 +4,7 @@ using NoPonto.Domain.Entities;
 
 public class TransporteDbContext : DbContext
 {
+    public DbSet<Aviso> Avisos => Set<Aviso>();
     public DbSet<RadarProgramacao> RadarProgramacoes => Set<RadarProgramacao>();
     public DbSet<RadarProgramacaoExecucao> RadarProgramacaoExecucoes => Set<RadarProgramacaoExecucao>();
 
@@ -47,6 +48,7 @@ public class TransporteDbContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.ApplyConfiguration(new NoPonto.Data.AvisoMapping());
         modelBuilder.ApplyConfiguration(new NoPonto.Data.RadarProgramacaoMapping());
         modelBuilder.ApplyConfiguration(new NoPonto.Data.RadarProgramacaoExecucaoMapping());
         ConfigurarEstruturaTransporteV21(modelBuilder);
