@@ -1,5 +1,9 @@
 # Histórico
 
+## 2026-12-15 — Segurança: variáveis no servidor
+
+- `SEGURANCA__CHAVE_ADMIN` e `SEGURANCA__CONFIAR_PROXY` definidas no `.env` do servidor e encaminhadas no compose base de produção (`/opt/stacks/noponto/docker-compose.yml`), que o deploy usa em vez do compose do repositório. Este commit dispara o redeploy que recria o container com as variáveis.
+
 ## 2026-12-15 — Segurança: chave de admin e rate limiting
 
 - Rotas administrativas (`/admin/*` e escritas de tarifas, formas de pagamento e POIs) exigem o header `X-Admin-Key`, comparado em tempo constante com `Seguranca:ChaveAdmin` (variável `SEGURANCA__CHAVE_ADMIN`, mínimo de 32 caracteres). Sem chave configurada, respondem 503 (falha fechada); chave ausente ou inválida, 401. Tentativas e acessos administrativos são registrados em log com método, rota e IP.
