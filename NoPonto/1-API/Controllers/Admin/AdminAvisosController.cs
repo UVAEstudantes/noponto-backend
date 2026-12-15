@@ -27,6 +27,18 @@ public sealed class AdminAvisosController(AvisosService avisos) : ControllerBase
         return Created($"/admin/avisos/{aviso.Id}", aviso);
     }
 
+    // Dispara push de atualizacao com a versao configurada, sem criar aviso.
+    [HttpPost("anunciar-atualizacao")]
+    [ProducesResponseType<AnuncioAtualizacaoDto>(200)]
+    [ProducesResponseType(400)]
+    public async Task<ActionResult<AnuncioAtualizacaoDto>> AnunciarAtualizacao(CancellationToken ct)
+    {
+        var anuncio = await avisos.AnunciarAtualizacaoAsync(ct);
+        if (anuncio is null)
+            return BadRequest(new { erros = new[] { "Versao recente nao configurada em AppVersao." } });
+        return Ok(anuncio);
+    }
+
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(204)]
     [ProducesResponseType(404)]

@@ -13,7 +13,8 @@ public sealed class AvisosService(
     IOptions<List<AvisoOptions>> avisos,
     TimeProvider clock,
     TransporteDbContext? db = null,
-    ILogger<AvisosService>? logger = null)
+    ILogger<AvisosService>? logger = null,
+    IAvisosPushDispatcher? push = null)
 {
     public static readonly string[] NiveisValidos = ["informativo", "importante", "obrigatorio"];
 
@@ -78,13 +79,51 @@ public sealed class AvisosService(
         db.Avisos.Add(aviso);
         await db.SaveChangesAsync(ct);
 
+        AvisosPushResultado? resultadoPush = null;
         if (pedido.EnviarPush)
         {
-            // Fatia 2b: disparar push aqui reaproveitando a infra do Radar.
-            logger?.LogInformation(
-                "Aviso {AvisoId} criado com push solicitado; disparo entra na fatia 2b.", aviso.Id);
+            // Falha de push nao desfaz a criacao; o resultado vai na resposta.
+            resultadoPush = await DispararPushAsync(
+                aviso.Titulo, aviso.Mensagem,
+                new { mode = "aviso", avisoId = aviso.Id, tipo = aviso.Tipo, url = aviso.Url },
+                aviso.Fim, ct);
         }
-        return (ParaAdmin(aviso, pedido.EnviarPush), []);
+        return (ParaAdmin(aviso, pedido.EnviarPush, resultadoPush), []);
+    }
+
+    // Anuncia a versao configurada em AppVersao sem criar aviso.
+    // Retorna null quando nao ha versao recente configurada.
+    public async Task<AnuncioAtualizacaoDto?> AnunciarAtualizacaoAsync(CancellationToken ct = default)
+    {
+        var versao = ObterVersao();
+        if (string.IsNullOrWhiteSpace(versao.VersaoRecente))
+            return null;
+        var resultado = await DispararPushAsync(
+            "Atualizacao disponivel",
+            $"A versao {versao.VersaoRecente} do NoPonto ja esta disponivel.",
+            new { mode = "atualizacao", versao = versao.VersaoRecente, url = versao.UrlAtualizacao },
+            null, ct);
+        return new(versao.VersaoRecente, versao.UrlAtualizacao,
+            resultado.Status, resultado.Destinatarios, resultado.Enviados, resultado.Falhas);
+    }
+
+    private async Task<AvisosPushResultado> DispararPushAsync(
+        string titulo, string mensagem, object dados, DateTimeOffset? validoAte, CancellationToken ct)
+    {
+        if (push is null)
+        {
+            logger?.LogWarning("Push de aviso solicitado sem dispatcher registrado.");
+            return AvisosPushResultado.Bloqueado();
+        }
+        try
+        {
+            return await push.EnviarAsync(titulo, mensagem, null, dados, validoAte, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            logger?.LogError("Push de aviso falhou: {Categoria}.", e.GetType().Name);
+            return new("falhou", 0, 0, 0);
+        }
     }
 
     public async Task<bool> RemoverAsync(Guid id, CancellationToken ct = default)
@@ -121,9 +160,13 @@ public sealed class AvisosService(
         return erros;
     }
 
-    private static AvisoAdminDto ParaAdmin(Aviso a, bool pushSolicitado) => new(
+    private static AvisoAdminDto ParaAdmin(
+        Aviso a, bool pushSolicitado, AvisosPushResultado? push = null) => new(
         a.Id.ToString(), a.Tipo, a.Titulo, a.Mensagem, a.Url, a.Nivel,
-        a.Inicio, a.Fim, a.CriadoEm, pushSolicitado);
+        a.Inicio, a.Fim, a.CriadoEm, pushSolicitado,
+        PushEnviado: push is { Enviados: > 0 },
+        PushDestinatarios: push?.Destinatarios ?? 0,
+        PushStatus: push?.Status);
 
     // Aviso vigente: dentro da janela [Inicio, Fim] e com id e titulo.
     public static IEnumerable<AvisoOptions> FiltrarAtivos(

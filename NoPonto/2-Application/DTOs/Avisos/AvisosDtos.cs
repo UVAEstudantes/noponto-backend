@@ -17,8 +17,7 @@ public sealed record AvisoDto(
     DateTimeOffset? Inicio,
     DateTimeOffset? Fim);
 
-// Criacao de aviso pela administracao. EnviarPush registra a intencao;
-// o disparo real entra na fatia 2b.
+// Criacao de aviso pela administracao; EnviarPush dispara push aos aparelhos registrados.
 public sealed record CriarAvisoRequest(
     string? Tipo,
     string? Titulo,
@@ -40,4 +39,16 @@ public sealed record AvisoAdminDto(
     DateTimeOffset? Inicio,
     DateTimeOffset? Fim,
     DateTimeOffset CriadoEm,
-    bool PushSolicitado);
+    bool PushSolicitado,
+    bool PushEnviado = false,
+    int PushDestinatarios = 0,
+    string? PushStatus = null);
+
+// Resultado do anuncio de atualizacao ou do disparo de push de um aviso.
+public sealed record AnuncioAtualizacaoDto(
+    string VersaoRecente,
+    string UrlAtualizacao,
+    string PushStatus,
+    int PushDestinatarios,
+    int PushEnviados,
+    int PushFalhas);
