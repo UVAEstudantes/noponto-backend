@@ -116,7 +116,7 @@ jobs:
 
       - name: Build e push
         id: publish
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: ./NoPonto
           file: ./NoPonto/Dockerfile
