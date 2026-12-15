@@ -44,7 +44,8 @@ public sealed class ChaveAdminMiddleware
     {
         _next = next;
         _logger = logger;
-        var chave = configuration["Seguranca:ChaveAdmin"];
+        // A variavel SEGURANCA__CHAVE_ADMIN vira a chave Seguranca:CHAVE_ADMIN.
+        var chave = configuration["Seguranca:CHAVE_ADMIN"] ?? configuration["Seguranca:ChaveAdmin"];
         _chaveEsperada = !string.IsNullOrWhiteSpace(chave) && chave.Length >= TamanhoMinimoChave
             ? Encoding.UTF8.GetBytes(chave)
             : null;

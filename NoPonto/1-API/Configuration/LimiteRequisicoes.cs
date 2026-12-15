@@ -12,8 +12,8 @@ public static class LimiteRequisicoes
     public static IServiceCollection AdicionarLimiteRequisicoes(
         this IServiceCollection services, IConfiguration configuration)
     {
-        var limiteAdmin = Positivo(configuration["Seguranca:LimiteAdminPorMinuto"], 30);
-        var limitePublico = Positivo(configuration["Seguranca:LimitePublicoPorMinuto"], 600);
+        var limiteAdmin = Positivo(configuration["Seguranca:LIMITE_ADMIN_POR_MINUTO"] ?? configuration["Seguranca:LimiteAdminPorMinuto"], 30);
+        var limitePublico = Positivo(configuration["Seguranca:LIMITE_PUBLICO_POR_MINUTO"] ?? configuration["Seguranca:LimitePublicoPorMinuto"], 600);
 
         services.AddRateLimiter(options =>
         {
@@ -54,7 +54,7 @@ public static class LimiteRequisicoes
     public static IApplicationBuilder UsarProxyConfiavelSeConfigurado(
         this IApplicationBuilder app, IConfiguration configuration)
     {
-        if (!bool.TryParse(configuration["Seguranca:ConfiarProxy"], out var confiar) || !confiar)
+        if (!bool.TryParse(configuration["Seguranca:CONFIAR_PROXY"] ?? configuration["Seguranca:ConfiarProxy"], out var confiar) || !confiar)
             return app;
 
         var opcoes = new ForwardedHeadersOptions
