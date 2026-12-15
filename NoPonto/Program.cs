@@ -224,6 +224,10 @@ builder.Services.AddOptions<NoPonto.Application.Avisos.AppVersaoOptions>()
     .Bind(builder.Configuration.GetSection(NoPonto.Application.Avisos.AppVersaoOptions.Section));
 builder.Services.AddOptions<List<NoPonto.Application.Avisos.AvisoOptions>>()
     .Bind(builder.Configuration.GetSection(NoPonto.Application.Avisos.AvisoOptions.Section));
+builder.Services.AddScoped<NoPonto.Application.Avisos.IAvisosPushTokenStore,
+    NoPonto.Data.Repositories.AvisosPushRedisStore>();
+builder.Services.AddScoped<NoPonto.Application.Avisos.IAvisosPushDispatcher,
+    NoPonto.Application.Avisos.AvisosPushService>();
 builder.Services.AddScoped<NoPonto.Application.Avisos.AvisosService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOptions<NoPonto.Application.Health.HealthStatusOptions>()

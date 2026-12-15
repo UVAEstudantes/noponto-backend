@@ -1,0 +1,174 @@
+using Microsoft.Extensions.Logging;
+using NoPonto.Application.Radar;
+
+namespace NoPonto.Application.Avisos;
+
+// Token de instalacao como guardado para o Radar: criptografado, com dono.
+// O valor em claro nunca sai do dispatcher nem vai para log.
+public sealed record AvisosPushToken(Guid InstalacaoId, string Criptografado, string Fingerprint, bool Confirmado);
+
+// Acesso aos tokens e as travas compartilhadas de push (halt e limite global).
+// Implementado sobre o Redis do Radar, sem alterar o fluxo dele.
+public interface IAvisosPushTokenStore
+{
+    Task<IReadOnlyList<AvisosPushToken>> ListarAsync(CancellationToken ct);
+    // Reserva uma unidade do limite global de push; falso se pausado ou no teto do minuto.
+    Task<bool> AutorizarEnvioAsync(CancellationToken ct);
+    Task PausarPorCredenciaisAsync(CancellationToken ct);
+    Task RemoverTokenAsync(Guid instalacaoId, string fingerprint, CancellationToken ct);
+}
+
+public sealed record AvisosPushResultado(
+    string Status, int Destinatarios, int Enviados, int Falhas)
+{
+    public static AvisosPushResultado Bloqueado() => new("bloqueado", 0, 0, 0);
+}
+
+public interface IAvisosPushDispatcher
+{
+    Task<AvisosPushResultado> EnviarAsync(
+        string titulo, string mensagem, object dados,
+        DateTimeOffset? validoAte, CancellationToken ct);
+}
+
+// Dispara push de aviso para todos os tokens confirmados registrados pelo
+// enrollment do Radar, reaproveitando gateway, politica e protecao de token.
+// Falha de push nunca propaga: vira contagem e log sem dado sensivel.
+public sealed class AvisosPushService(
+    IAvisosPushTokenStore tokens,
+    IExpoPushGateway gateway,
+    RadarPushPolicy policy,
+    RadarTokenProtector protector,
+    TimeProvider clock,
+    ILogger<AvisosPushService>? logger = null) : IAvisosPushDispatcher
+{
+    private static readonly TimeSpan TtlMaximo = TimeSpan.FromHours(24);
+
+    public async Task<AvisosPushResultado> EnviarAsync(
+        string titulo, string mensagem, object dados,
+        DateTimeOffset? validoAte, CancellationToken ct)
+    {
+        if (!policy.Enabled)
+        {
+            logger?.LogWarning("Push de aviso bloqueado: politica de push desabilitada.");
+            return AvisosPushResultado.Bloqueado();
+        }
+
+        IReadOnlyList<AvisosPushToken> registrados;
+        try
+        {
+            registrados = await tokens.ListarAsync(ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            logger?.LogError("Push de aviso falhou ao listar tokens: {Categoria}.", e.GetType().Name);
+            return new("indisponivel", 0, 0, 0);
+        }
+
+        // Rede (publico/experimental) so recebe token confirmado e permitido
+        // pela politica; no sandbox de testes nao ha confirmacao.
+        var destinatarios = registrados
+            .Where(t => policy.Allows(t.InstalacaoId) && (!policy.NetworkEnabled || t.Confirmado))
+            .GroupBy(t => t.Fingerprint)
+            .Select(g => g.First())
+            .ToList();
+
+        var agora = clock.GetUtcNow();
+        var expira = validoAte is { } fim && fim < agora + TtlMaximo ? fim : agora + TtlMaximo;
+        var ttl = Math.Max(1, (int)(expira - agora).TotalSeconds);
+
+        var enviados = 0;
+        var falhas = 0;
+        foreach (var destinatario in destinatarios)
+        {
+            ct.ThrowIfCancellationRequested();
+            string token;
+            try
+            {
+                token = protector.Unprotect(destinatario.Criptografado);
+            }
+            catch (Exception)
+            {
+                falhas++;
+                continue;
+            }
+            if (!RadarPushTokens.TokenValido(token))
+            {
+                falhas++;
+                continue;
+            }
+
+            // Canal padrao do Expo e rotulo proprio: nao colapsa com o Radar.
+            var message = new ExpoRadarMessage(token, titulo, mensagem, ttl,
+                expira.ToUnixTimeSeconds(), dados, Canal: "", Rotulo: "noponto-aviso");
+            var resultado = await EnviarComEsperaAsync(message, ct);
+            if (resultado.Status == "ticket")
+            {
+                enviados++;
+                continue;
+            }
+            falhas++;
+            if (resultado.Status == "credentials")
+            {
+                await SeguroAsync(() => tokens.PausarPorCredenciaisAsync(ct));
+                logger?.LogError("Push de aviso pausado: credenciais recusadas pelo provedor.");
+                break;
+            }
+            if (resultado.Status == "device_unregistered")
+                await SeguroAsync(() => tokens.RemoverTokenAsync(
+                    destinatario.InstalacaoId, destinatario.Fingerprint, ct));
+        }
+
+        var status = destinatarios.Count == 0 ? "sem_destinatarios"
+            : falhas == 0 ? "enviado"
+            : enviados > 0 ? "parcial" : "falhou";
+        logger?.LogInformation(
+            "Push de aviso: status={Status} destinatarios={Destinatarios} enviados={Enviados} falhas={Falhas}.",
+            status, destinatarios.Count, enviados, falhas);
+        return new(status, destinatarios.Count, enviados, falhas);
+    }
+
+    // O limite global e compartilhado com o Radar: se o minuto encheu ou o
+    // gateway esta ocupado, espera e tenta de novo poucas vezes.
+    private async Task<ExpoResult> EnviarComEsperaAsync(ExpoRadarMessage message, CancellationToken ct)
+    {
+        for (var espera = 0; ; espera++)
+        {
+            ExpoResult resultado;
+            try
+            {
+                resultado = await gateway.EnviarAsync(
+                    message, token => tokens.AutorizarEnvioAsync(token), ct);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                logger?.LogError("Push de aviso falhou no gateway: {Categoria}.", e.GetType().Name);
+                return new("unknown");
+            }
+            if (resultado.Status == "busy" && espera < 5)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), clock, ct);
+                continue;
+            }
+            if (resultado.Status == "stale_or_limited" && espera < 3)
+            {
+                var agora = clock.GetUtcNow();
+                var proximoMinuto = agora.AddSeconds(61 - agora.Second);
+                if (proximoMinuto.ToUnixTimeSeconds() >= message.Expiration)
+                    return resultado;
+                await Task.Delay(proximoMinuto - agora, clock, ct);
+                continue;
+            }
+            return resultado;
+        }
+    }
+
+    private async Task SeguroAsync(Func<Task> acao)
+    {
+        try { await acao(); }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            logger?.LogWarning("Push de aviso: manutencao de token falhou: {Categoria}.", e.GetType().Name);
+        }
+    }
+}

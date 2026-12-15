@@ -14,6 +14,13 @@ public sealed class AvisosController(AvisosService avisos) : ControllerBase
 
     [HttpGet("avisos")]
     [ProducesResponseType<IReadOnlyList<AvisoDto>>(200)]
-    public async Task<ActionResult<IReadOnlyList<AvisoDto>>> Listar(CancellationToken ct) =>
-        Ok(await avisos.ListarAtivosAsync(ct));
+    public async Task<ActionResult<IReadOnlyList<AvisoDto>>> Listar(
+        [FromQuery] int pagina = 1, [FromQuery] int tamanho = 20, CancellationToken ct = default)
+    {
+        var ativos = await avisos.ListarAtivosAsync(ct);
+        var paginaValida = Math.Max(pagina, 1);
+        var tamanhoValido = Math.Clamp(tamanho, 1, 100);
+        Response.Headers["X-Total-Count"] = ativos.Count.ToString();
+        return Ok(ativos.Skip((paginaValida - 1) * tamanhoValido).Take(tamanhoValido).ToList());
+    }
 }
