@@ -10,7 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Google.Protobuf" Version="3.36.2" />
+    <PackageReference Include="Google.Protobuf" Version="3.37.0" />
     <PackageReference Include="Grpc.Tools" Version="2.84.0" PrivateAssets="all" />
     <Protobuf Include="2-Application/Services/GPS/Proto/gtfs-realtime.proto" GrpcServices="None" />
     <PackageReference Include="DotNetEnv" Version="3.2.0" />
