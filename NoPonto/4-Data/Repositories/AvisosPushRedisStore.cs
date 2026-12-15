@@ -5,13 +5,15 @@ using StackExchange.Redis;
 
 namespace NoPonto.Data.Repositories;
 
-// Le os tokens que o enrollment do Radar guardou no Redis e usa as mesmas
-// travas dele (pausa por credenciais e limite global por minuto).
-// Nao cria nem altera chaves do fluxo do Radar alem dessas travas.
+// Tokens de push de avisos: os do enrollment proprio (chaves noponto:avisos)
+// e os que o enrollment do Radar guardou, usando as mesmas travas dele
+// (pausa por credenciais e limite global por minuto).
 public sealed class AvisosPushRedisStore(
     IConnectionMultiplexer redis, IOptions<RadarPushOptions> options) : IAvisosPushTokenStore
 {
     private const string Prefix = RadarRedisStore.Prefix;
+    private const string PrefixoAvisos = "noponto:avisos:v1:token:";
+    private static readonly TimeSpan TtlProprio = TimeSpan.FromDays(90);
 
     public async Task<IReadOnlyList<AvisosPushToken>> ListarAsync(CancellationToken ct)
     {
@@ -37,8 +39,42 @@ public sealed class AvisosPushRedisStore(
                 resultado.Add(new AvisosPushToken(
                     instalacaoId, campos[0]!, campos[1]!, campos[2] == "1"));
             }
+            // Tokens do enrollment proprio de avisos, chaveados por fingerprint.
+            await foreach (var chave in server.KeysAsync(
+                db.Database, PrefixoAvisos + "*", pageSize: 500).WithCancellation(ct))
+            {
+                ct.ThrowIfCancellationRequested();
+                var fingerprint = chave.ToString()[PrefixoAvisos.Length..];
+                var criptografado = await db.HashGetAsync(chave, "encrypted");
+                if (criptografado.IsNullOrEmpty)
+                    continue;
+                resultado.Add(new AvisosPushToken(
+                    Guid.Empty, criptografado!, fingerprint, Confirmado: true, Proprio: true));
+            }
         }
         return resultado;
+    }
+
+    public async Task RegistrarProprioAsync(
+        string criptografado, string fingerprint, string plataforma, string versaoApp,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var db = redis.GetDatabase();
+        var chave = PrefixoAvisos + fingerprint;
+        await db.HashSetAsync(chave, [
+            new HashEntry("encrypted", criptografado),
+            new HashEntry("plataforma", plataforma),
+            new HashEntry("versaoApp", versaoApp),
+            new HashEntry("atualizadoEm", DateTimeOffset.UtcNow.ToString("O")),
+        ]);
+        await db.KeyExpireAsync(chave, TtlProprio);
+    }
+
+    public async Task RemoverProprioAsync(string fingerprint, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await redis.GetDatabase().KeyDeleteAsync(PrefixoAvisos + fingerprint);
     }
 
     public async Task<bool> AutorizarEnvioAsync(CancellationToken ct)
@@ -57,13 +93,18 @@ public sealed class AvisosPushRedisStore(
             Prefix + "push:halt", "credentials", TimeSpan.FromHours(1));
     }
 
-    public async Task RemoverTokenAsync(Guid instalacaoId, string fingerprint, CancellationToken ct)
+    public async Task RemoverTokenAsync(AvisosPushToken token, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var dono = instalacaoId.ToString("N");
+        if (token.Proprio)
+        {
+            await RemoverProprioAsync(token.Fingerprint, ct);
+            return;
+        }
+        var dono = token.InstalacaoId.ToString("N");
         await redis.GetDatabase().ScriptEvaluateAsync(RemoverScript,
-            [Prefix + "push:token:" + dono, Prefix + "push:owner:" + fingerprint],
-            [instalacaoId.ToString("D"), fingerprint]);
+            [Prefix + "push:token:" + dono, Prefix + "push:owner:" + token.Fingerprint],
+            [token.InstalacaoId.ToString("D"), token.Fingerprint]);
     }
 
     // Mesma contagem global do Radar: janela de um minuto em push:rate.
