@@ -1,5 +1,14 @@
 # Histórico
 
+## 2026-12-15 — Segurança: endurecimento
+
+- Teto global de 60/min nas rotas administrativas, alem do limite por IP (`SEGURANCA__LIMITE_ADMIN_GLOBAL_POR_MINUTO`).
+- Removidos o mount do socket do Docker e os endpoints de containers do admin, que ja estavam quebrados sem o cliente docker registrado; metricas do sistema permanecem.
+- Postgres e Redis publicados apenas em 127.0.0.1 no compose.
+- CORS: sem origens configuradas nenhum CORS e liberado, e curinga nunca combina com credenciais; o website declara a origem em `CORS__ORIGINS__0`.
+- Cabecalhos de seguranca basicos, alerta em log apos 10 falhas de chave por minuto e Dependabot semanal (NuGet e Actions).
+- Para aplicar no servidor: o deploy preserva o ambiente e os mounts do container atual, entao remover o socket e bindar as portas exige recriar a stack a partir do compose atualizado uma vez, com backup da configuracao ativa.
+
 ## 2026-12-15 — Segurança: variáveis no servidor
 
 - `SEGURANCA__CHAVE_ADMIN` e `SEGURANCA__CONFIAR_PROXY` definidas no `.env` do servidor e encaminhadas no compose base de produção (`/opt/stacks/noponto/docker-compose.yml`), que o deploy usa em vez do compose do repositório. Este commit dispara o redeploy que recria o container com as variáveis.
