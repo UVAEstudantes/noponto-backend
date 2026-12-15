@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
 using NoPonto.Application.Avisos;
+using NoPonto.Application.DTOs.Avisos;
 using Xunit;
 
 namespace NoPonto.Tests;
@@ -52,5 +53,23 @@ public sealed class AvisosServiceTests
         Assert.Equal(string.Empty, versao.VersaoMinimaSuportada);
         Assert.Equal("https://exemplo.invalid/app.apk", versao.UrlAtualizacao);
         Assert.Empty(servico.ListarAtivos());
+    }
+
+    [Fact]
+    public void ValidacaoAceitaAvisoCompleto()
+    {
+        var erros = AvisosService.Validar(new CriarAvisoRequest(
+            "manutencao", "Titulo", "Mensagem", "https://exemplo.invalid",
+            "importante", Agora, Agora.AddDays(1), EnviarPush: true));
+        Assert.Empty(erros);
+    }
+
+    [Fact]
+    public void ValidacaoRejeitaCamposInvalidos()
+    {
+        var erros = AvisosService.Validar(new CriarAvisoRequest(
+            null, "", new string('x', 501), "nao-e-url", "urgente",
+            Agora.AddDays(1), Agora));
+        Assert.Equal(5, erros.Count);
     }
 }
