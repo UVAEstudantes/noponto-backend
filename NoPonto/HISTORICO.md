@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-15 — Avisos e versao do app (backend, fatia 1)
+
+- Novos endpoints publicos `GET /app/versao` e `GET /avisos`, sem banco novo: dados vem da configuracao (`AppVersao` e lista `Avisos`), com padroes vazios seguros.
+- Versao configuravel por `APPVERSAO__VERSAORECENTE`, `APPVERSAO__VERSAOMINIMASUPORTADA` e `APPVERSAO__URLATUALIZACAO`; avisos fora da janela de validade nao sao entregues.
+- Push e reporte de problema ficam para as fatias seguintes.
+
+
 ## 2026-12-15 — Segurança: endurecimento
 
 - Teto global de 60/min nas rotas administrativas, alem do limite por IP (`SEGURANCA__LIMITE_ADMIN_GLOBAL_POR_MINUTO`).

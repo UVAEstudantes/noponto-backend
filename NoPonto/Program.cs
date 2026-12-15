@@ -220,6 +220,11 @@ builder.Services.AddOptions<TremCrossSentinelOptions>()
     .Bind(builder.Configuration.GetSection(TremCrossSentinelOptions.SectionName));
 builder.Services.AddOptions<RailRealtimeOptions>()
     .Bind(builder.Configuration.GetSection(RailRealtimeOptions.SectionName));
+builder.Services.AddOptions<NoPonto.Application.Avisos.AppVersaoOptions>()
+    .Bind(builder.Configuration.GetSection(NoPonto.Application.Avisos.AppVersaoOptions.Section));
+builder.Services.AddOptions<List<NoPonto.Application.Avisos.AvisoOptions>>()
+    .Bind(builder.Configuration.GetSection(NoPonto.Application.Avisos.AvisoOptions.Section));
+builder.Services.AddSingleton<NoPonto.Application.Avisos.AvisosService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOptions<NoPonto.Application.Health.HealthStatusOptions>()
     .Bind(builder.Configuration.GetSection(NoPonto.Application.Health.HealthStatusOptions.Section))
