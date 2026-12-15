@@ -14,5 +14,6 @@ public sealed class AvisosController(AvisosService avisos) : ControllerBase
 
     [HttpGet("avisos")]
     [ProducesResponseType<IReadOnlyList<AvisoDto>>(200)]
-    public ActionResult<IReadOnlyList<AvisoDto>> Listar() => Ok(avisos.ListarAtivos());
+    public async Task<ActionResult<IReadOnlyList<AvisoDto>>> Listar(CancellationToken ct) =>
+        Ok(await avisos.ListarAtivosAsync(ct));
 }

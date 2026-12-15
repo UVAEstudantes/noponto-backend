@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-15 — Avisos: persistencia e administracao (fatia 2a)
+
+- Entidade `Aviso` no Postgres com migration `20261215190000_Avisos` (nao aplicada em producao por este agente).
+- `GET /avisos` une avisos vigentes do banco com os de configuracao.
+- Administracao em `/admin/avisos` (secao admin do Swagger, protegida pela chave): POST criar, GET listar todos, DELETE remover.
+- `enviarPush` no POST apenas registra a intencao em log e na resposta; o disparo real e a fatia 2b.
+
 ## 2026-12-15 — Avisos e versao do app (backend, fatia 1)
 
 - Novos endpoints publicos `GET /app/versao` e `GET /avisos`, sem banco novo: dados vem da configuracao (`AppVersao` e lista `Avisos`), com padroes vazios seguros.
