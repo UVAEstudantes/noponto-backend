@@ -160,10 +160,11 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("CorsPadrao", policy =>
     {
-        if (corsOrigins.Length > 0)
+        var origensExplicitas = corsOrigins.Where(origem => origem != "*").ToArray();
+        if (origensExplicitas.Length > 0)
         {
             policy
-                .WithOrigins(corsOrigins)
+                .WithOrigins(origensExplicitas)
                 .AllowAnyHeader()
                 .AllowAnyMethod()
                 .AllowCredentials();
@@ -171,11 +172,16 @@ builder.Services.AddCors(options =>
             return;
         }
 
-        policy
-            .AllowAnyHeader()
-            .AllowAnyMethod()
-            .AllowCredentials()
-            .SetIsOriginAllowed(_ => true);
+        if (corsOrigins.Contains("*"))
+        {
+            // Origem curinga nunca com credenciais.
+            policy
+                .AllowAnyOrigin()
+                .AllowAnyHeader()
+                .AllowAnyMethod();
+        }
+        // Sem origens configuradas, nenhum CORS: o app mobile nao usa CORS e
+        // o website deve declarar a propria origem em CORS__ORIGINS__0.
     });
 });
 
@@ -679,6 +685,7 @@ app.UsarCompressaoPublica();
 app.UsarProxyConfiavelSeConfigurado(builder.Configuration);
 app.UseMiddleware<ExceptionMiddleware>();
 app.UseRateLimiter();
+app.UseMiddleware<CabecalhosSegurancaMiddleware>();
 app.UseMiddleware<ChaveAdminMiddleware>();
 
 app.UseSwagger();

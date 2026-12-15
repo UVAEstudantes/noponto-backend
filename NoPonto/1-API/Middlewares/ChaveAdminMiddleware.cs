@@ -33,6 +33,10 @@ public sealed class ChaveAdminMiddleware
     public const string HeaderChave = "X-Admin-Key";
     public const int TamanhoMinimoChave = 32;
 
+    private static readonly object TravaFalhas = new();
+    private static int _falhasNaJanela;
+    private static DateTimeOffset _inicioJanela = DateTimeOffset.MinValue;
+
     private readonly RequestDelegate _next;
     private readonly byte[]? _chaveEsperada;
     private readonly ILogger<ChaveAdminMiddleware> _logger;
@@ -76,6 +80,7 @@ public sealed class ChaveAdminMiddleware
                 Encoding.UTF8.GetBytes(chaveRecebida), _chaveEsperada);
         if (!valida)
         {
+            RegistrarFalha();
             _logger.LogWarning(
                 "Tentativa administrativa sem chave valida: {metodo} {rota} de {ip}",
                 context.Request.Method, context.Request.Path,
@@ -90,6 +95,23 @@ public sealed class ChaveAdminMiddleware
             context.Request.Method, context.Request.Path,
             context.Connection.RemoteIpAddress);
         await _next(context);
+    }
+
+    // Alerta em nivel de erro ao passar de 10 falhas por minuto, para o log
+    // deixar de ser so registro e virar sinal de possivel ataque.
+    private void RegistrarFalha()
+    {
+        lock (TravaFalhas)
+        {
+            var agora = DateTimeOffset.UtcNow;
+            if (agora - _inicioJanela > TimeSpan.FromMinutes(1))
+            {
+                _inicioJanela = agora;
+                _falhasNaJanela = 0;
+            }
+            if (++_falhasNaJanela == 11)
+                _logger.LogError("Alerta: mais de 10 tentativas administrativas sem chave valida em um minuto.");
+        }
     }
 
     private static async Task Responder(HttpContext context, int status, string titulo)

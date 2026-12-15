@@ -10,7 +10,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - "${POSTGRES_PORT}:5432"
+      - "127.0.0.1:${POSTGRES_PORT}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
@@ -37,7 +37,7 @@ services:
     mem_reservation: ${REDIS_CONTAINER_MEMORY_RESERVATION:-384m}
     pids_limit: 128
     ports:
-      - "${REDIS_PORT}:6379"
+      - "127.0.0.1:${REDIS_PORT}:6379"
     volumes:
       - redis_data:/data
     restart: "on-failure:3"
@@ -57,8 +57,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       ASPNETCORE_ENVIRONMENT: Production
       TZ: America/Sao_Paulo
