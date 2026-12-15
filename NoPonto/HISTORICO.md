@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-15 — Segurança: chave de admin e rate limiting
+
+- Rotas administrativas (`/admin/*` e escritas de tarifas, formas de pagamento e POIs) exigem o header `X-Admin-Key`, comparado em tempo constante com `Seguranca:ChaveAdmin` (variável `SEGURANCA__CHAVE_ADMIN`, mínimo de 32 caracteres). Sem chave configurada, respondem 503 (falha fechada); chave ausente ou inválida, 401. Tentativas e acessos administrativos são registrados em log com método, rota e IP.
+- Rate limiting por IP: 30/min nas rotas administrativas e 600/min nas públicas (configurável em `Seguranca:LimiteAdminPorMinuto` e `Seguranca:LimitePublicoPorMinuto`), com 429 e `Retry-After`; `/health` sem limite. Atrás de túnel/proxy, `SEGURANCA__CONFIAR_PROXY=true` faz o IP real vir de `X-Forwarded-For`.
+- Leitura pública e escrita do app (Radar, com token próprio de instalação) sem mudança de comportamento.
+- Validação: build completo aprovado (6 avisos preexistentes); 13 cenários do middleware executados em harness temporário com os fontes reais, todos aprovados. `dotnet test` não conectou ao testhost neste ambiente, então os testes xUnit novos (`ChaveAdminMiddlewareTests`) ainda precisam rodar no CI/ambiente do desenvolvedor. Nenhum `.env`, Docker ou produção alterados; para ativar, definir `SEGURANCA__CHAVE_ADMIN` no servidor antes do deploy.
+
 ## 2026-11-15
 
 - URLs de ITS, GTFS-RT ônibus/BRT e Expo Push configuráveis pelo .NET, com validação HTTP(S) e fallback para os endereços existentes. Trens RJ reutiliza `TremRealtime:BaseUrl`.
@@ -12,10 +19,10 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - Validação da promoção: 22 testes novos e 10 regressões de Radar/CI aprovados com fakes; preflight real de leitura aprovado, conferindo integridade dos arquivos protegidos e do container. Aplicação e rollback reais não executados.
 
 
-## 2026-11-15 � Etapa 1: validade f�sica expl�cita de ETA
+## 2026-11-15 — Etapa 1: validade física explícita de ETA
 
-- Eventos f�sicos/h�bridos publicam PredictionValidUntilUtc ancorado no TimestampGps + PhysicalEta.MaxAgeSeconds; refresh e substitui��o h�brida preservam o instante. Campo opcional aditivo, sem mudar algoritmos, programa��o ou ferrovia.
-- RadarSelector remoto limita conte�do tamb�m pela expira��o publicada. Testes focados de ETA f�sico, endpoint h�brido e Radar; sem produ��o/deploy. Depend�ncia: frontend novo deve consumir o campo antes de alterar a configura��o temporal.
+- Eventos físicos/híbridos publicam PredictionValidUntilUtc ancorado no TimestampGps + PhysicalEta.MaxAgeSeconds; refresh e substituição híbrida preservam o instante. Campo opcional aditivo, sem mudar algoritmos, programação ou ferrovia.
+- RadarSelector remoto limita conteúdo também pela expiração publicada. Testes focados de ETA físico, endpoint híbrido e Radar; sem produção/deploy. Dependência: frontend novo deve consumir o campo antes de alterar a configuração temporal.
 
 
 ## 2026-11-16 — ETA rodoviário operacional mínimo

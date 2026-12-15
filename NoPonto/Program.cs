@@ -99,6 +99,7 @@ if (!gpsHubRoute.StartsWith('/'))
     gpsHubRoute = $"/{gpsHubRoute}";
 
 builder.Services.AddControllers();
+builder.Services.AdicionarLimiteRequisicoes(builder.Configuration);
 NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Configuration);
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
@@ -128,6 +129,15 @@ builder.Services.AddSwaggerGen(options =>
     {
         options.IncludeXmlComments(xmlPath, includeControllerXmlComments: true);
     }
+
+    options.AddSecurityDefinition("ChaveAdmin", new OpenApiSecurityScheme
+    {
+        Type = SecuritySchemeType.ApiKey,
+        In = ParameterLocation.Header,
+        Name = NoPonto.API.Middlewares.ChaveAdminMiddleware.HeaderChave,
+        Description = "Chave de admin (variavel SEGURANCA__CHAVE_ADMIN no servidor)."
+    });
+    options.OperationFilter<NoPonto.API.SwaggerChaveAdminFilter>();
 
     options.TagActionsBy(NoPonto.API.SwaggerGroups.Tags);
 
@@ -666,7 +676,10 @@ using (var scope = app.Services.CreateScope())
 // --------------------------------------------------------------------
 
 app.UsarCompressaoPublica();
+app.UsarProxyConfiavelSeConfigurado(builder.Configuration);
 app.UseMiddleware<ExceptionMiddleware>();
+app.UseRateLimiter();
+app.UseMiddleware<ChaveAdminMiddleware>();
 
 app.UseSwagger();
 
