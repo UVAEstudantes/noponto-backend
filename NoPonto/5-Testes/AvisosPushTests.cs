@@ -38,6 +38,8 @@ public sealed class AvisosPushTests
         public bool Autoriza { get; set; } = true;
         public bool Pausou { get; private set; }
         public List<Guid> Removidos { get; } = [];
+        public List<string> Registrados { get; } = [];
+        public List<string> RemovidosProprios { get; } = [];
 
         public Task<IReadOnlyList<AvisosPushToken>> ListarAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<AvisosPushToken>>(Tokens);
@@ -47,9 +49,23 @@ public sealed class AvisosPushTests
             Pausou = true;
             return Task.CompletedTask;
         }
-        public Task RemoverTokenAsync(Guid instalacaoId, string fingerprint, CancellationToken ct)
+        public Task RemoverTokenAsync(AvisosPushToken token, CancellationToken ct)
         {
-            Removidos.Add(instalacaoId);
+            Removidos.Add(token.InstalacaoId);
+            return Task.CompletedTask;
+        }
+        public Task RegistrarProprioAsync(
+            string criptografado, string fingerprint, string plataforma, string versaoApp,
+            CancellationToken ct)
+        {
+            Registrados.Add(fingerprint);
+            Tokens.Add(new AvisosPushToken(Guid.Empty, criptografado, fingerprint, true, Proprio: true));
+            return Task.CompletedTask;
+        }
+        public Task RemoverProprioAsync(string fingerprint, CancellationToken ct)
+        {
+            RemovidosProprios.Add(fingerprint);
+            Tokens.RemoveAll(t => t.Proprio && t.Fingerprint == fingerprint);
             return Task.CompletedTask;
         }
     }
@@ -150,6 +166,37 @@ public sealed class AvisosPushTests
         await servico.EnviarAsync("T", "M", new { }, null, default);
 
         Assert.Equal([registro.InstalacaoId], store.Removidos);
+    }
+
+    [Fact]
+    public async Task EnrollmentProprioRegistraERecebePushSemRadar()
+    {
+        var (servico, gateway, store, protector) = Montar();
+        var dispositivos = new AvisosDispositivoService(store, protector);
+
+        Assert.True(await dispositivos.RegistrarAsync(Token, "android", "1.6.0-beta", default));
+        Assert.False(await dispositivos.RegistrarAsync("token-qualquer", "android", "1.6.0", default));
+
+        var resultado = await servico.EnviarAsync("T", "M", new { mode = "aviso" }, null, default);
+        Assert.Equal("enviado", resultado.Status);
+        Assert.Equal(Token, Assert.Single(gateway.Mensagens).To);
+
+        Assert.True(await dispositivos.RemoverAsync(Token, default));
+        Assert.Empty(store.Tokens);
+    }
+
+    [Fact]
+    public async Task TokenProprioEDoRadarNaoDuplicam()
+    {
+        var (servico, gateway, store, protector) = Montar();
+        store.Tokens.Add(Registro(protector));
+        var dispositivos = new AvisosDispositivoService(store, protector);
+        await dispositivos.RegistrarAsync(Token, "android", "1.6.0-beta", default);
+
+        var resultado = await servico.EnviarAsync("T", "M", new { mode = "aviso" }, null, default);
+
+        Assert.Equal(1, resultado.Destinatarios);
+        Assert.Single(gateway.Mensagens);
     }
 
     [Fact]

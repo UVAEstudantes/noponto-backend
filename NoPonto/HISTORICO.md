@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-15 — Avisos: enrollment proprio de dispositivo
+
+- `POST /avisos/dispositivo` publico registra o token Expo do aparelho para push de avisos, independente do Radar; `DELETE /avisos/dispositivo` remove. Corpo: `token`, `plataforma`, `versaoApp`.
+- Tokens proprios ficam no Redis em `noponto:avisos:v1:token:{fingerprint}`, protegidos com o mesmo protetor do Radar, TTL de 90 dias renovado a cada registro.
+- O dispatcher de push de avisos envia para tokens proprios + tokens do Radar, deduplicando por fingerprint; token proprio vale no modo publico/sandbox da politica de push.
+- Validacao de formato do token igual a do Radar; token invalido retorna 400.
+
 ## 2026-12-15 — Avisos: disparo de push (fatia 2b)
 
 - `enviarPush=true` no `POST /admin/avisos` dispara push real para os tokens confirmados registrados pelo enrollment do Radar, reaproveitando gateway Expo, politica, protecao de token e as travas compartilhadas (pausa por credenciais e limite global por minuto). Falha de push nao falha a criacao; a resposta traz `pushEnviado`, `pushDestinatarios` e `pushStatus`.
