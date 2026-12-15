@@ -6,7 +6,7 @@ namespace NoPonto.API.Controllers;
 
 // Leitura publica de versao do app e avisos vigentes.
 [ApiController]
-public sealed class AvisosController(AvisosService avisos) : ControllerBase
+public sealed class AvisosController(AvisosService avisos, AvisosDispositivoService dispositivos) : ControllerBase
 {
     [HttpGet("app/versao")]
     [ProducesResponseType<AppVersaoDto>(200)]
@@ -22,5 +22,27 @@ public sealed class AvisosController(AvisosService avisos) : ControllerBase
         var tamanhoValido = Math.Clamp(tamanho, 1, 100);
         Response.Headers["X-Total-Count"] = ativos.Count.ToString();
         return Ok(ativos.Skip((paginaValida - 1) * tamanhoValido).Take(tamanhoValido).ToList());
+    }
+
+    // Enrollment proprio de avisos: registra o token de push do aparelho.
+    [HttpPost("avisos/dispositivo")]
+    [ProducesResponseType(204)]
+    [ProducesResponseType(400)]
+    public async Task<IActionResult> RegistrarDispositivo(
+        [FromBody] RegistrarDispositivoRequest request, CancellationToken ct)
+    {
+        var ok = await dispositivos.RegistrarAsync(
+            request.Token, request.Plataforma, request.VersaoApp, ct);
+        return ok ? NoContent() : BadRequest(new { erro = "token_invalido" });
+    }
+
+    [HttpDelete("avisos/dispositivo")]
+    [ProducesResponseType(204)]
+    [ProducesResponseType(400)]
+    public async Task<IActionResult> RemoverDispositivo(
+        [FromBody] RegistrarDispositivoRequest request, CancellationToken ct)
+    {
+        var ok = await dispositivos.RemoverAsync(request.Token, ct);
+        return ok ? NoContent() : BadRequest(new { erro = "token_invalido" });
     }
 }

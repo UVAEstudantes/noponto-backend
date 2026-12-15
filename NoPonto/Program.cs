@@ -229,6 +229,7 @@ builder.Services.AddScoped<NoPonto.Application.Avisos.IAvisosPushTokenStore,
 builder.Services.AddScoped<NoPonto.Application.Avisos.IAvisosPushDispatcher,
     NoPonto.Application.Avisos.AvisosPushService>();
 builder.Services.AddScoped<NoPonto.Application.Avisos.AvisosService>();
+builder.Services.AddScoped<NoPonto.Application.Avisos.AvisosDispositivoService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOptions<NoPonto.Application.Health.HealthStatusOptions>()
     .Bind(builder.Configuration.GetSection(NoPonto.Application.Health.HealthStatusOptions.Section))

@@ -52,3 +52,9 @@ public sealed record AnuncioAtualizacaoDto(
     int PushDestinatarios,
     int PushEnviados,
     int PushFalhas);
+
+// Registro do aparelho para push de avisos, independente do Radar.
+public sealed record RegistrarDispositivoRequest(
+    string? Token,
+    string? Plataforma,
+    string? VersaoApp);
