@@ -20,6 +20,16 @@ public sealed class ReportesDiscordTests
         Contexto = "mapa",
         ModeloAparelho = "Redmi Note 10 Pro",
         VersaoSistema = "Android 13",
+        BateriaPercentual = 23,
+        BateriaCarregando = false,
+        ModoEconomiaBateria = true,
+        TipoRede = "dados",
+        UltimaFuncionalidade = "mapa",
+        FluxoLogs = "abriu mapa; tocou parada",
+        PermissaoNotificacao = "concedida",
+        Tema = "escuro",
+        EscalaFonte = 1.15,
+        TamanhoTela = "1080x2400",
         Estado = "novo",
         CriadoEm = new DateTimeOffset(2026, 12, 15, 23, 0, 0, TimeSpan.Zero),
     };
@@ -75,10 +85,13 @@ public sealed class ReportesDiscordTests
             .ToDictionary(c => c.GetProperty("name").GetString()!,
                 c => c.GetProperty("value").GetString());
         Assert.Equal("1.6.0-beta", campos["Versão do app"]);
-        Assert.Equal("android", campos["Plataforma"]);
-        Assert.Equal("mapa", campos["Contexto"]);
         Assert.Equal("Redmi Note 10 Pro", campos["Aparelho"]);
         Assert.Equal("Android 13", campos["Sistema"]);
+        Assert.Equal("Dados móveis", campos["Rede"]);
+        Assert.Equal(4, campos.Count);
+        Assert.DoesNotContain("Bateria", campos.Keys);
+        Assert.DoesNotContain("Plataforma", campos.Keys);
+        Assert.DoesNotContain("Contexto", campos.Keys);
     }
 
     [Fact]

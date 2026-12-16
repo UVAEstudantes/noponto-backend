@@ -1,5 +1,11 @@
 # Histórico
 
+## 2026-12-16 — Reportes: pacote de diagnostico
+
+- Reporte ganha diagnostico opcional em colunas separadas: bateria percentual/carregando/modo economia, tipo de rede, ultima funcionalidade, fluxo de logs (ate 4000), permissao de notificacao, tema, escala da fonte e tamanho da tela; aceitos e validados no `POST /reportes` e expostos no admin.
+- A migration ainda nao aplicada `20261216030000_ReportesAparelho` foi ampliada para criar aparelho, sistema e todo o diagnostico de uma vez, com designer e snapshot atualizados; aplicacao manual em producao continua necessaria antes do deploy.
+- Discord recebe somente o resumo: tipo, titulo, descricao, versao do app, aparelho, sistema e rede. Bateria e demais campos de diagnostico ficam apenas no admin.
+
 ## 2026-12-15 — Reportes: aparelho, sistema e embed do Discord
 
 - Reporte ganha `ModeloAparelho` (ate 80) e `VersaoSistema` (ate 40) opcionais, aceitos no `POST /reportes`, expostos no admin e persistidos pela migration `20261216030000_ReportesAparelho` (aplicacao manual em producao, como as anteriores).
