@@ -1,9 +1,12 @@
 namespace NoPonto.Application.DTOs.Reportes;
 
 // Envio de reporte pelo app; contexto e automatico (tela/linha/parada).
+// Tipo ausente assume "problema". Sem campo de contato: dado sensivel
+// que o projeto decidiu nao coletar.
 public sealed record CriarReporteRequest(
+    string? Tipo,
+    string? Titulo,
     string? Texto,
-    string? Contato,
     string? VersaoApp,
     string? Plataforma,
     string? Contexto);
@@ -14,8 +17,9 @@ public sealed record ReporteCriadoDto(string Id);
 // Reporte como a administracao o ve.
 public sealed record ReporteAdminDto(
     string Id,
+    string Tipo,
+    string Titulo,
     string Texto,
-    string? Contato,
     string? VersaoApp,
     string? Plataforma,
     string? Contexto,
