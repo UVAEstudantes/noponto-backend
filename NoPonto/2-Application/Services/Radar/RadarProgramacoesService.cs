@@ -27,6 +27,17 @@ public sealed record RadarProgramacaoResponse(Guid Id, string Nome, string Fuso,
         p.ProximaExecucaoUtc, p.UltimaOcorrenciaUtc, p.UltimoResultado, p.Revisao);
 }
 
+// OcorrenciaUtc opcional: quando informada (veio do aviso previo), so pula
+// se ela ainda for a proxima; se a programacao foi editada ou a ocorrencia ja
+// comecou, nao pula outra no lugar.
+public sealed record RadarPularOcorrenciaRequest
+{
+    public DateTimeOffset? OcorrenciaUtc { get; init; }
+}
+
+public sealed record RadarPularOcorrenciaResponse(Guid ProgramacaoId, DateTimeOffset? OcorrenciaUtc,
+    bool Pulada, string Estado, DateTimeOffset? ProximaExecucaoUtc);
+
 public sealed class RadarProgramacoesService(IRadarService auth, RadarService radar,
     RadarProgramacoesRepository repository, TimeProvider clock)
 {
@@ -93,6 +104,47 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         repository.Remover(p);
         await repository.SalvarAsync(ct);
         await transaction.CommitAsync(ct);
+    }
+
+    // Silencia so a proxima ocorrencia: marca a linha da ocorrencia como
+    // pulada e o executor, na hora dela, nao ativa a sessao, registra o
+    // resultado e reagenda a seguinte. Idempotente: repetir nao pula outra.
+    public async Task<RadarPularOcorrenciaResponse> PularOcorrenciaAsync(string credential, Guid id,
+        RadarPularOcorrenciaRequest? request, CancellationToken ct)
+    {
+        var owner = await auth.InstalacaoAsync(credential, false, ct);
+        await using var transaction = await repository.BloquearInstalacaoAsync(owner.InstalacaoId, ct);
+        var p = await repository.BuscarAsync(owner.InstalacaoId, id, ct)
+            ?? throw new RadarException(404, "programacao_inexistente");
+        RadarPularOcorrenciaResponse Resposta(bool pulada, DateTimeOffset? ocorrencia)
+            => new(p.Id, ocorrencia, pulada, p.Estado, p.ProximaExecucaoUtc);
+        // Pausada, concluida ou em erro: nada a pular, sem quebrar o fluxo.
+        if (p.Estado != "ativa" || !p.ProximaExecucaoUtc.HasValue)
+            return Resposta(false, request?.OcorrenciaUtc);
+        var proxima = p.ProximaExecucaoUtc.Value;
+        if (request?.OcorrenciaUtc is { } pedida && pedida != proxima)
+            return Resposta(false, pedida);
+        var execucao = await repository.BuscarExecucaoAsync(p.Id, proxima, ct);
+        if (execucao is null)
+        {
+            repository.AdicionarExecucao(new()
+            {
+                ProgramacaoId = p.Id, OcorrenciaUtc = proxima,
+                SessaoId = RadarProgramacoesExecutor.SessaoId(p.Id, proxima), Resultado = "pulada"
+            });
+        }
+        else if (execucao.Resultado == "aviso_previo")
+        {
+            execucao.Resultado = "pulada";
+        }
+        else
+        {
+            // Ja pulada: idempotente. Outro resultado: ocorrencia ja executada.
+            return Resposta(execucao.Resultado == "pulada", proxima);
+        }
+        await repository.SalvarAsync(ct);
+        await transaction.CommitAsync(ct);
+        return Resposta(true, proxima);
     }
 
     internal static RadarAgendaHorario Agenda(RadarProgramacao p)

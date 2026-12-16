@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using NoPonto.API.Middlewares;
 using NoPonto.Application.Radar;
 
@@ -28,6 +29,13 @@ public sealed class RadarProgramacoesController(RadarProgramacoesService service
     [HttpPut("{id:guid}")]
     public async Task<IActionResult> Atualizar(Guid id, RadarProgramacaoRequest request, CancellationToken ct)
         => Ok(await service.SalvarAsync(Credential, id, request, ct));
+
+    // Silencia so a proxima ocorrencia (acao do aviso previo). Corpo opcional.
+    [HttpPost("{id:guid}/pular-ocorrencia")]
+    public async Task<IActionResult> PularOcorrencia(Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RadarPularOcorrenciaRequest? request,
+        CancellationToken ct)
+        => Ok(await service.PularOcorrenciaAsync(Credential, id, request, ct));
 
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Remover(Guid id, [FromQuery] long revisaoEsperada, CancellationToken ct)

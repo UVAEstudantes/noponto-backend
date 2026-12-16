@@ -30,6 +30,14 @@ public sealed class RadarProgramacoesRepository(TransporteDbContext db)
     public Task<RadarProgramacao?> BuscarAsync(Guid instalacaoId, Guid id, CancellationToken ct)
         => db.RadarProgramacoes.SingleOrDefaultAsync(x => x.Id == id && x.InstalacaoId == instalacaoId, ct);
 
+    // Linha da ocorrencia em RadarProgramacaoExecucoes: marca idempotente do
+    // aviso previo e do pular, sem tabela nova.
+    public Task<RadarProgramacaoExecucao?> BuscarExecucaoAsync(Guid programacaoId, DateTimeOffset ocorrenciaUtc, CancellationToken ct)
+        => db.RadarProgramacaoExecucoes.SingleOrDefaultAsync(
+            x => x.ProgramacaoId == programacaoId && x.OcorrenciaUtc == ocorrenciaUtc, ct);
+
+    public void AdicionarExecucao(RadarProgramacaoExecucao execucao) => db.RadarProgramacaoExecucoes.Add(execucao);
+
     public void Adicionar(RadarProgramacao programacao) => db.RadarProgramacoes.Add(programacao);
     public void Remover(RadarProgramacao programacao) => db.RadarProgramacoes.Remove(programacao);
     public Task SalvarAsync(CancellationToken ct) => db.SaveChangesAsync(ct);

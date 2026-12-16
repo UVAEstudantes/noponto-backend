@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using NoPonto.Application.Avisos;
 using NoPonto.Data.Repositories;
 using NoPonto.Domain.Entities;
 
@@ -10,12 +11,79 @@ namespace NoPonto.Application.Radar;
 
 public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgramacoesRepository repository,
     RadarService radar, IRadarStore store, IOptions<RadarOptions> options, TimeProvider clock,
-    ILogger<RadarProgramacoesExecutor> logger)
+    ILogger<RadarProgramacoesExecutor> logger, IAvisosPushDispatcher? push = null)
 {
+    // Antecedencia do aviso de que a programacao vai comecar.
+    internal static readonly TimeSpan AntecedenciaAviso = TimeSpan.FromMinutes(30);
+
     public Task<List<RadarProgramacao>> VencidasAsync(CancellationToken ct)
         => db.RadarProgramacoes.AsNoTracking().Where(x => x.Estado == "ativa"
             && x.ProximaExecucaoUtc <= clock.GetUtcNow())
             .OrderBy(x => x.ProximaExecucaoUtc).ThenBy(x => x.Id).Take(100).ToListAsync(ct);
+
+    public Task<List<RadarProgramacao>> ParaAvisarAsync(CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        return db.RadarProgramacoes.AsNoTracking().Where(x => x.Estado == "ativa"
+            && x.ProximaExecucaoUtc > now && x.ProximaExecucaoUtc <= now + AntecedenciaAviso)
+            .OrderBy(x => x.ProximaExecucaoUtc).ThenBy(x => x.Id).Take(100).ToListAsync(ct);
+    }
+
+    // Aviso previo: marca a ocorrencia como avisada antes de enviar, para nao
+    // duplicar se o worker reiniciar. O envio reaproveita o dispatcher de
+    // avisos (gateway Expo, push:halt e limite global compartilhado) e expira
+    // no inicio da ocorrencia.
+    public async Task AvisarAsync(Guid owner, Guid id, CancellationToken ct)
+    {
+        RadarProgramacao p;
+        DateTimeOffset occurrence;
+        await using (var transaction = await repository.BloquearInstalacaoAsync(owner, ct))
+        {
+            var found = await repository.BuscarAsync(owner, id, ct);
+            var now = clock.GetUtcNow();
+            if (found is null || found.Estado != "ativa" || !found.ProximaExecucaoUtc.HasValue
+                || found.ProximaExecucaoUtc <= now || found.ProximaExecucaoUtc > now + AntecedenciaAviso)
+                return;
+            p = found;
+            occurrence = found.ProximaExecucaoUtc.Value;
+            // Ja avisada, pulada ou executada: nao avisa de novo.
+            if (await repository.BuscarExecucaoAsync(id, occurrence, ct) is not null) return;
+            repository.AdicionarExecucao(new()
+            {
+                ProgramacaoId = id, OcorrenciaUtc = occurrence,
+                SessaoId = SessaoId(id, occurrence), Resultado = "aviso_previo"
+            });
+            await repository.SalvarAsync(ct);
+            await transaction.CommitAsync(ct);
+        }
+        if (push is null) return;
+        // Editada, pausada, excluida ou pulada entre a marca e o envio: nao avisa.
+        db.ChangeTracker.Clear();
+        var atual = await db.RadarProgramacoes.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.Id == id && x.InstalacaoId == owner, ct);
+        var execucao = await db.RadarProgramacaoExecucoes.AsNoTracking()
+            .SingleOrDefaultAsync(x => x.ProgramacaoId == id && x.OcorrenciaUtc == occurrence, ct);
+        if (atual is null || atual.Estado != "ativa" || atual.ProximaExecucaoUtc != occurrence
+            || execucao?.Resultado != "aviso_previo")
+            return;
+        var hora = p.HoraLocal.ToString("HH:mm");
+        var resultado = await push.EnviarParaInstalacaoRadarAsync(owner,
+            "Radar programado",
+            $"\"{p.Nome}\" começa às {hora}. Toque para abrir ou silenciar dessa vez.",
+            new
+            {
+                mode = "radar-aviso-previo",
+                programacaoId = id,
+                nome = p.Nome,
+                horaLocal = hora,
+                ocorrenciaUtc = occurrence,
+                inicioUtc = occurrence
+            },
+            occurrence, $"radar-aviso-{id:N}", ct, categoria: "radar-aviso-previo");
+        logger.LogInformation(
+            "Radar aviso previo programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc}: {Status}.",
+            id, occurrence, resultado.Status);
+    }
 
     public async Task ExecutarAsync(Guid owner, Guid id, CancellationToken ct)
     {
@@ -25,8 +93,13 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         if (p is null || p.Estado != "ativa" || !p.ProximaExecucaoUtc.HasValue || p.ProximaExecucaoUtc > now) return;
         var occurrence = p.ProximaExecucaoUtc.Value;
         var session = SessaoId(p.Id, occurrence);
+        // Linha preexistente da ocorrencia: aviso previo enviado, ocorrencia
+        // pulada pelo usuario ou resultado final de uma tentativa anterior.
+        var execucao = await repository.BuscarExecucaoAsync(id, occurrence, ct);
         string result;
-        if (occurrence.AddHours(1) <= now) result = "perdida";
+        if (execucao?.Resultado == "pulada") result = "pulada";
+        else if (execucao is not null && execucao.Resultado != "aviso_previo") result = execucao.Resultado;
+        else if (occurrence.AddHours(1) <= now) result = "perdida";
         else
         {
             try
@@ -58,8 +131,11 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
             catch (RadarException e) when (e.Status is 400 or 422)
             { result = e.Codigo; p.Estado = "erro"; }
         }
-        db.RadarProgramacaoExecucoes.Add(new() { ProgramacaoId = id, OcorrenciaUtc = occurrence,
-            SessaoId = session, Resultado = result });
+        if (execucao is null)
+            repository.AdicionarExecucao(new() { ProgramacaoId = id, OcorrenciaUtc = occurrence,
+                SessaoId = session, Resultado = result });
+        else
+            execucao.Resultado = result;
         p.UltimaOcorrenciaUtc = occurrence;
         p.UltimoResultado = result;
         p.ProximaExecucaoUtc = p.Estado == "ativa" ? RadarProgramacoesService.Agenda(p).Proxima(now) : null;

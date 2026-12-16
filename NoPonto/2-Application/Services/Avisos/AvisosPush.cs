@@ -28,6 +28,8 @@ public interface IAvisosPushTokenStore
     Task VincularInstalacaoAsync(Guid instalacaoId, string fingerprint, CancellationToken ct);
     // Token proprio vinculado a instalacao, ou null se nao houver.
     Task<AvisosPushToken?> ObterPorInstalacaoAsync(Guid instalacaoId, CancellationToken ct);
+    // Token do enrollment do Radar da instalacao (chaveado por ela), ou null.
+    Task<AvisosPushToken?> ObterTokenRadarAsync(Guid instalacaoId, CancellationToken ct);
 }
 
 public sealed record AvisosPushResultado(
@@ -45,6 +47,12 @@ public interface IAvisosPushDispatcher
     Task<AvisosPushResultado> EnviarParaInstalacoesAsync(
         IReadOnlyCollection<Guid> instalacoes, string titulo, string mensagem,
         object dados, CancellationToken ct);
+    // Push para o token do Radar de uma instalacao (aviso previo de
+    // programacao), valido ate o instante informado.
+    Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
+        Guid instalacaoId, string titulo, string mensagem,
+        object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
+        string? categoria = null);
 }
 
 // Dispara push de aviso para todos os tokens confirmados registrados pelo
@@ -129,9 +137,33 @@ public sealed class AvisosPushService(
             destinatarios, titulo, mensagem, dados, null, ct);
     }
 
+    public async Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
+        Guid instalacaoId, string titulo, string mensagem,
+        object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
+        string? categoria = null)
+    {
+        if (!policy.Enabled || !policy.Allows(instalacaoId))
+            return AvisosPushResultado.Bloqueado();
+        AvisosPushToken? token;
+        try
+        {
+            token = await tokens.ObterTokenRadarAsync(instalacaoId, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            logger?.LogError("Push para instalacao do Radar falhou ao buscar token: {Categoria}.", e.GetType().Name);
+            return new("indisponivel", 0, 0, 0);
+        }
+        if (token is null || policy.NetworkEnabled && !token.Confirmado)
+            return new("sem_destinatarios", 0, 0, 0);
+        return await EnviarParaDestinatariosAsync(
+            [token], titulo, mensagem, dados, validoAte, ct, rotulo, categoria);
+    }
+
     private async Task<AvisosPushResultado> EnviarParaDestinatariosAsync(
         IReadOnlyList<AvisosPushToken> destinatarios, string titulo, string mensagem,
-        object dados, DateTimeOffset? validoAte, CancellationToken ct)
+        object dados, DateTimeOffset? validoAte, CancellationToken ct, string rotulo = "noponto-aviso",
+        string? categoria = null)
     {
         var agora = clock.GetUtcNow();
         var expira = validoAte is { } fim && fim < agora + TtlMaximo ? fim : agora + TtlMaximo;
@@ -160,7 +192,7 @@ public sealed class AvisosPushService(
 
             // Canal padrao do Expo e rotulo proprio: nao colapsa com o Radar.
             var message = new ExpoRadarMessage(token, titulo, mensagem, ttl,
-                expira.ToUnixTimeSeconds(), dados, Canal: "", Rotulo: "noponto-aviso");
+                expira.ToUnixTimeSeconds(), dados, Canal: "", Rotulo: rotulo, Categoria: categoria);
             var resultado = await EnviarComEsperaAsync(message, ct);
             if (resultado.Status == "ticket")
             {
