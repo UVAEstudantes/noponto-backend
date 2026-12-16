@@ -9,7 +9,9 @@ public sealed record CriarReporteRequest(
     string? Texto,
     string? VersaoApp,
     string? Plataforma,
-    string? Contexto);
+    string? Contexto,
+    // UUID de instalacao gerado pelo app, para resposta por push.
+    string? InstalacaoId = null);
 
 // Confirmacao de recebimento devolvida ao app.
 public sealed record ReporteCriadoDto(string Id);
@@ -23,8 +25,14 @@ public sealed record ReporteAdminDto(
     string? VersaoApp,
     string? Plataforma,
     string? Contexto,
+    string? InstalacaoId,
     string Estado,
+    string? Resposta,
+    DateTimeOffset? RespondidoEm,
     DateTimeOffset CriadoEm);
 
 // Mudanca de estado pela administracao: novo, lido ou resolvido.
 public sealed record AtualizarEstadoReporteRequest(string? Estado);
+
+// Resposta da administracao, enviada por push a instalacao do reporte.
+public sealed record ResponderReporteRequest(string? Mensagem);

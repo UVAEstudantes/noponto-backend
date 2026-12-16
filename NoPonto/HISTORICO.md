@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-15 — Reportes: instalacao, resposta e aviso aos devs
+
+- Reporte aceita `instalacaoId` opcional (UUID gerado pelo app, validado); `POST /avisos/dispositivo` aceita o mesmo campo e vincula token e instalacao no Redis (`noponto:avisos:v1:instalacao:*`, TTL de 90 dias).
+- `POST /admin/reportes/{id}/responder` envia push direcionado (mode `reporte-resposta`) so para a instalacao do reporte, registra `Resposta`/`RespondidoEm` e marca `resolvido`; sem instalacao ou sem token responde 409.
+- Reporte novo avisa os desenvolvedores por push (mode `reporte-novo`) nas instalacoes de `Reportes:InstalacoesDev` (env `REPORTES__INSTALACOESDEV`, UUIDs separados por virgula), alem do log estruturado; sem configuracao, nada muda.
+- Migration `20261216020000_ReportesInstalacao`; em producao a aplicacao e manual antes do deploy, como nas anteriores.
+
 ## 2026-12-15 — Reportes: tipo e titulo, sem contato
 
 - Reporte ganha `Tipo` (`problema`/`sugestao`/`outro`, padrao `problema` quando ausente) e `Titulo` obrigatorio ate 120 caracteres; `Texto` segue como descricao obrigatoria ate 1000.

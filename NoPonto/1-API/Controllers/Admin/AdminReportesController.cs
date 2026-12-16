@@ -35,6 +35,27 @@ public sealed class AdminReportesController(ReportesService reportes) : Controll
         return reporte is null ? NotFound() : Ok(reporte);
     }
 
+    // Responde por push a instalacao que enviou o reporte.
+    [HttpPost("{id:guid}/responder")]
+    [ProducesResponseType<ReporteAdminDto>(200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(404)]
+    [ProducesResponseType(409)]
+    [ProducesResponseType(502)]
+    public async Task<ActionResult<ReporteAdminDto>> Responder(
+        Guid id, [FromBody] ResponderReporteRequest pedido, CancellationToken ct)
+    {
+        var (reporte, status) = await reportes.ResponderAsync(id, pedido.Mensagem, ct);
+        return status switch
+        {
+            "ok" => Ok(reporte),
+            "mensagem_invalida" => BadRequest(new { erro = status }),
+            "nao_encontrado" => NotFound(new { erro = status }),
+            "sem_instalacao" or "sem_token" => Conflict(new { erro = status }),
+            _ => StatusCode(502, new { erro = status }),
+        };
+    }
+
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(204)]
     [ProducesResponseType(404)]

@@ -24,6 +24,10 @@ public interface IAvisosPushTokenStore
         string criptografado, string fingerprint, string plataforma, string versaoApp,
         CancellationToken ct);
     Task RemoverProprioAsync(string fingerprint, CancellationToken ct);
+    // Vincula a instalacao do app ao token proprio registrado.
+    Task VincularInstalacaoAsync(Guid instalacaoId, string fingerprint, CancellationToken ct);
+    // Token proprio vinculado a instalacao, ou null se nao houver.
+    Task<AvisosPushToken?> ObterPorInstalacaoAsync(Guid instalacaoId, CancellationToken ct);
 }
 
 public sealed record AvisosPushResultado(
@@ -37,6 +41,10 @@ public interface IAvisosPushDispatcher
     Task<AvisosPushResultado> EnviarAsync(
         string titulo, string mensagem, object dados,
         DateTimeOffset? validoAte, CancellationToken ct);
+    // Push direcionado as instalacoes informadas (resposta a reporte, devs).
+    Task<AvisosPushResultado> EnviarParaInstalacoesAsync(
+        IReadOnlyCollection<Guid> instalacoes, string titulo, string mensagem,
+        object dados, CancellationToken ct);
 }
 
 // Dispara push de aviso para todos os tokens confirmados registrados pelo
@@ -83,6 +91,48 @@ public sealed class AvisosPushService(
             .Select(g => g.First())
             .ToList();
 
+        return await EnviarParaDestinatariosAsync(
+            destinatarios, titulo, mensagem, dados, validoAte, ct);
+    }
+
+    public async Task<AvisosPushResultado> EnviarParaInstalacoesAsync(
+        IReadOnlyCollection<Guid> instalacoes, string titulo, string mensagem,
+        object dados, CancellationToken ct)
+    {
+        if (!policy.Enabled)
+        {
+            logger?.LogWarning("Push direcionado bloqueado: politica de push desabilitada.");
+            return AvisosPushResultado.Bloqueado();
+        }
+        // Token proprio so vale no modo publico/sandbox, como no broadcast.
+        if (!policy.Public && !policy.Sandbox)
+            return AvisosPushResultado.Bloqueado();
+
+        var destinatarios = new List<AvisosPushToken>();
+        try
+        {
+            foreach (var instalacao in instalacoes.Distinct())
+            {
+                var token = await tokens.ObterPorInstalacaoAsync(instalacao, ct);
+                if (token is not null)
+                    destinatarios.Add(token);
+            }
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            logger?.LogError("Push direcionado falhou ao buscar tokens: {Categoria}.", e.GetType().Name);
+            return new("indisponivel", 0, 0, 0);
+        }
+        destinatarios = destinatarios
+            .GroupBy(t => t.Fingerprint).Select(g => g.First()).ToList();
+        return await EnviarParaDestinatariosAsync(
+            destinatarios, titulo, mensagem, dados, null, ct);
+    }
+
+    private async Task<AvisosPushResultado> EnviarParaDestinatariosAsync(
+        IReadOnlyList<AvisosPushToken> destinatarios, string titulo, string mensagem,
+        object dados, DateTimeOffset? validoAte, CancellationToken ct)
+    {
         var agora = clock.GetUtcNow();
         var expira = validoAte is { } fim && fim < agora + TtlMaximo ? fim : agora + TtlMaximo;
         var ttl = Math.Max(1, (int)(expira - agora).TotalSeconds);

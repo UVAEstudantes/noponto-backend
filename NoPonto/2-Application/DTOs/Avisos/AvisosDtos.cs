@@ -57,4 +57,6 @@ public sealed record AnuncioAtualizacaoDto(
 public sealed record RegistrarDispositivoRequest(
     string? Token,
     string? Plataforma,
-    string? VersaoApp);
+    string? VersaoApp,
+    // UUID de instalacao gerado pelo app; vincula token e instalacao.
+    string? InstalacaoId = null);

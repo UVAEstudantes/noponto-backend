@@ -12,6 +12,11 @@ public sealed class Reporte
     public string? Plataforma { get; set; }
     // Contexto automatico em texto livre: tela, linha, parada em uso.
     public string? Contexto { get; set; }
+    // UUID de instalacao gerado pelo app; permite responder por push.
+    public Guid? InstalacaoId { get; set; }
     public string Estado { get; set; } = "novo";
+    // Resposta da administracao enviada por push, quando houver.
+    public string? Resposta { get; set; }
+    public DateTimeOffset? RespondidoEm { get; set; }
     public DateTimeOffset CriadoEm { get; set; }
 }

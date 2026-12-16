@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NoPonto.Application.DTOs.Reportes;
+using NoPonto.Application.Avisos;
 using NoPonto.Domain.Entities;
 
 namespace NoPonto.Application.Reportes;
@@ -31,7 +32,8 @@ public sealed class ReportesService(
     TransporteDbContext? db = null,
     TimeProvider? clock = null,
     INotificadorReportes? notificador = null,
-    ILogger<ReportesService>? logger = null)
+    ILogger<ReportesService>? logger = null,
+    IAvisosPushDispatcher? push = null)
 {
     public static readonly string[] EstadosValidos = ["novo", "lido", "resolvido"];
     public static readonly string[] TiposValidos = ["problema", "sugestao", "outro"];
@@ -57,6 +59,9 @@ public sealed class ReportesService(
             erros.Add("VersaoApp deve ter no maximo 40 caracteres.");
         if (pedido.Plataforma?.Trim().Length > 40)
             erros.Add("Plataforma deve ter no maximo 40 caracteres.");
+        if (!string.IsNullOrWhiteSpace(pedido.InstalacaoId)
+            && !Guid.TryParse(pedido.InstalacaoId.Trim(), out _))
+            erros.Add("InstalacaoId deve ser um UUID valido.");
         return erros;
     }
 
@@ -87,6 +92,8 @@ public sealed class ReportesService(
             VersaoApp = Limpar(pedido.VersaoApp),
             Plataforma = Limpar(pedido.Plataforma),
             Contexto = Limpar(pedido.Contexto),
+            InstalacaoId = Guid.TryParse(pedido.InstalacaoId?.Trim(), out var instalacao)
+                ? instalacao : null,
             Estado = "novo",
             CriadoEm = Clock.GetUtcNow(),
         };
@@ -144,6 +151,47 @@ public sealed class ReportesService(
         return (ParaAdmin(reporte), []);
     }
 
+    // Responde o reporte por push a instalacao que o enviou e registra a
+    // resposta, marcando como resolvido. Status: ok, nao_encontrado,
+    // sem_instalacao, sem_token, push_falhou ou mensagem_invalida.
+    public async Task<(ReporteAdminDto? Reporte, string Status)> ResponderAsync(
+        Guid id, string? mensagem, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(mensagem) || mensagem.Trim().Length > 500)
+            return (null, "mensagem_invalida");
+        if (db is null)
+            return (null, "push_falhou");
+        var reporte = await db.Reportes.FirstOrDefaultAsync(r => r.Id == id, ct);
+        if (reporte is null)
+            return (null, "nao_encontrado");
+        if (reporte.InstalacaoId is not { } instalacao)
+            return (null, "sem_instalacao");
+        if (push is null)
+            return (null, "push_falhou");
+
+        var resultado = await push.EnviarParaInstalacoesAsync(
+            [instalacao],
+            "Resposta ao seu reporte",
+            mensagem.Trim(),
+            new
+            {
+                mode = "reporte-resposta",
+                reporteId = reporte.Id.ToString(),
+                mensagem = mensagem.Trim(),
+            },
+            ct);
+        if (resultado.Status == "sem_destinatarios")
+            return (null, "sem_token");
+        if (resultado.Enviados == 0)
+            return (null, "push_falhou");
+
+        reporte.Resposta = mensagem.Trim();
+        reporte.RespondidoEm = Clock.GetUtcNow();
+        reporte.Estado = "resolvido";
+        await db.SaveChangesAsync(ct);
+        return (ParaAdmin(reporte), "ok");
+    }
+
     public async Task<bool> RemoverAsync(Guid id, CancellationToken ct = default)
     {
         if (db is null)
@@ -161,5 +209,6 @@ public sealed class ReportesService(
 
     private static ReporteAdminDto ParaAdmin(Reporte r) => new(
         r.Id.ToString(), r.Tipo, r.Titulo, r.Texto, r.VersaoApp, r.Plataforma,
-        r.Contexto, r.Estado, r.CriadoEm);
+        r.Contexto, r.InstalacaoId?.ToString(), r.Estado, r.Resposta,
+        r.RespondidoEm, r.CriadoEm);
 }
