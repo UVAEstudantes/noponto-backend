@@ -299,6 +299,44 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Equal(2, await verify.RadarProgramacaoExecucoes.CountAsync());
     }
 
+    [RadarProgramacoesPostgresFact]
+    public async Task PularOcorrenciaSilenciaSoUmaVezEExecutorReagenda()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var service = Service(db);
+        var p = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        var ocorrencia = p.ProximaExecucaoUtc!.Value;
+        // Ocorrencia diferente da proxima nao pula nada.
+        var errada = await service.PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia.AddDays(1) }, default);
+        Assert.False(errada.Pulada);
+        var pulada = await service.PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia }, default);
+        Assert.True(pulada.Pulada);
+        Assert.Equal(ocorrencia, pulada.OcorrenciaUtc);
+        // Repetir e idempotente: nao pula a ocorrencia seguinte.
+        var repetida = await service.PularOcorrenciaAsync(Auth(owner), p.Id, null, default);
+        Assert.True(repetida.Pulada);
+        Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
+        // Na hora da ocorrencia o executor nao ativa sessao e reagenda.
+        clock.Now = ocorrencia.AddSeconds(30);
+        await Run(owner.InstalacaoId, p.Id);
+        Assert.Null(await Radar().ConsultarAsync(Auth(owner), default));
+        var saved = await db.RadarProgramacoes.SingleAsync();
+        Assert.Equal("ativa", saved.Estado);
+        Assert.Equal("pulada", saved.UltimoResultado);
+        Assert.True(saved.ProximaExecucaoUtc > ocorrencia);
+        Assert.Equal("pulada", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+        // Pausada: pular nao quebra e nao marca nada.
+        var atual = await service.BuscarAsync(Auth(owner), p.Id, default);
+        await service.SalvarAsync(Auth(owner), p.Id,
+            Request() with { RevisaoEsperada = atual.Revisao, Ativa = false }, default);
+        var pausada = await service.PularOcorrenciaAsync(Auth(owner), p.Id, null, default);
+        Assert.False(pausada.Pulada);
+        Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
+    }
+
     private sealed class UnavailableStore : IRadarStore
     {
         public Task<RadarStoreResult> ExecutarAsync(RadarCommand command, CancellationToken ct)
