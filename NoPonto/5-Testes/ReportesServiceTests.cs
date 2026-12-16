@@ -11,7 +11,8 @@ public sealed class ReportesServiceTests
     {
         var pedido = new CriarReporteRequest(
             "sugestao", "Mapa mais rapido", "Onibus nao passou",
-            "1.6.0-beta", "android", "linha 855, parada A");
+            "1.6.0-beta", "android", "linha 855, parada A",
+            ModeloAparelho: "Redmi Note 10 Pro", VersaoSistema: "Android 13");
         Assert.Empty(ReportesService.Validar(pedido));
     }
 
@@ -40,8 +41,9 @@ public sealed class ReportesServiceTests
     {
         var pedido = new CriarReporteRequest(
             "problema", new string('a', 121), new string('b', 1001),
-            new string('c', 41), new string('d', 41), new string('e', 501));
-        Assert.Equal(5, ReportesService.Validar(pedido).Count);
+            new string('c', 41), new string('d', 41), new string('e', 501),
+            ModeloAparelho: new string('f', 81), VersaoSistema: new string('g', 41));
+        Assert.Equal(7, ReportesService.Validar(pedido).Count);
     }
 
     [Theory]

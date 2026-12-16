@@ -18,6 +18,7 @@ public sealed class NotificadorReportesDiscord(
     // Limites do embed do Discord, com folga para o corte com reticencias.
     private const int LimiteTitulo = 256;
     private const int LimiteCampo = 1024;
+    private const int LimiteDescricao = 4096;
 
     public async Task NotificarNovoAsync(Reporte reporte, CancellationToken ct = default)
     {
@@ -51,25 +52,28 @@ public sealed class NotificadorReportesDiscord(
         }
     }
 
-    // Payload do webhook: embed com cor e titulo por tipo do reporte.
+    // Payload do webhook: titulo do reporte em destaque com prefixo por
+    // tipo, descricao no corpo do embed e contexto em campos inline.
     public static object MontarPayload(Reporte reporte)
     {
-        var (titulo, cor) = reporte.Tipo switch
+        var (prefixo, cor) = reporte.Tipo switch
         {
-            "sugestao" => ("Nova sugestão no NoPonto", 0xFFC107),
-            "outro" => ("Novo reporte no NoPonto", 0x8E8E93),
-            _ => ("Novo problema reportado no NoPonto", 0xEF4444),
+            "sugestao" => ("Nova sugestão", 0xFFC107),
+            "outro" => ("Novo reporte", 0x8E8E93),
+            _ => ("Novo problema", 0xEF4444),
         };
 
         var campos = new List<object>
         {
-            Campo("Título", Cortar(reporte.Titulo, LimiteCampo)),
-            Campo("Descrição", Cortar(reporte.Texto, LimiteCampo)),
             Campo("Versão do app", Valor(reporte.VersaoApp), inline: true),
             Campo("Plataforma", Valor(reporte.Plataforma), inline: true),
         };
         if (!string.IsNullOrWhiteSpace(reporte.Contexto))
             campos.Add(Campo("Contexto", Cortar(reporte.Contexto, LimiteCampo), inline: true));
+        if (!string.IsNullOrWhiteSpace(reporte.ModeloAparelho))
+            campos.Add(Campo("Aparelho", Cortar(reporte.ModeloAparelho, LimiteCampo), inline: true));
+        if (!string.IsNullOrWhiteSpace(reporte.VersaoSistema))
+            campos.Add(Campo("Sistema", Cortar(reporte.VersaoSistema, LimiteCampo), inline: true));
 
         return new
         {
@@ -80,10 +84,12 @@ public sealed class NotificadorReportesDiscord(
             {
                 new
                 {
-                    title = Cortar(titulo, LimiteTitulo),
+                    author = new { name = prefixo },
+                    title = Cortar(reporte.Titulo, LimiteTitulo),
+                    description = Cortar(reporte.Texto, LimiteDescricao),
                     color = cor,
                     fields = campos,
-                    footer = new { text = $"Reporte {reporte.Id}" },
+                    footer = new { text = $"Reporte {reporte.Id.ToString()[..8]}" },
                     timestamp = reporte.CriadoEm.ToString("o"),
                 },
             },
