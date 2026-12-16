@@ -77,4 +77,33 @@ public sealed class RadarProgramacoesTests
         Assert.NotEqual(first, RadarProgramacoesExecutor.SessaoId(programacao, Now.AddDays(7)));
         Assert.NotEqual(first, RadarProgramacoesExecutor.SessaoId(Guid.NewGuid(), Now));
     }
+
+    [Fact]
+    public void TokenSilenciarValeSoParaAquelaOcorrenciaEAteUmaHoraDepois()
+    {
+        using var protector = new RadarTokenProtector();
+        var instalacao = Guid.NewGuid();
+        var programacao = Guid.NewGuid();
+        var ocorrencia = Now.AddMinutes(30);
+        var token = RadarAvisoPrevioToken.Criar(protector, instalacao, programacao, ocorrencia);
+        Assert.Equal(instalacao, RadarAvisoPrevioToken.Validar(
+            protector, token, programacao, ocorrencia, Now));
+        // Outra programacao, outra ocorrencia ou outra chave: invalido.
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            protector, token, Guid.NewGuid(), ocorrencia, Now));
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            protector, token, programacao, ocorrencia.AddDays(7), Now));
+        using var outraChave = new RadarTokenProtector();
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            outraChave, token, programacao, ocorrencia, Now));
+        // Expira uma hora depois do inicio; adulteracao e lixo nao passam.
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            protector, token, programacao, ocorrencia, ocorrencia.AddHours(1)));
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            protector, token + "x", programacao, ocorrencia, Now));
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            protector, "lixo", programacao, ocorrencia, Now));
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            protector, null, programacao, ocorrencia, Now));
+    }
 }

@@ -37,6 +37,15 @@ public sealed class RadarProgramacoesController(RadarProgramacoesService service
         CancellationToken ct)
         => Ok(await service.PularOcorrenciaAsync(Credential, id, request, ct));
 
+    // Silenciar com o processo morto: o receiver nativo nao tem a
+    // credencial, entao autentica pelo token assinado de escopo unico que
+    // veio nos dados do aviso previo. Mesmo gate/rate limit do controller.
+    [HttpPost("{id:guid}/pular-ocorrencia-assinado")]
+    public async Task<IActionResult> PularOcorrenciaAssinado(Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RadarPularOcorrenciaAssinadoRequest? request,
+        CancellationToken ct)
+        => Ok(await service.PularOcorrenciaAssinadoAsync(id, request, ct));
+
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Remover(Guid id, [FromQuery] long revisaoEsperada, CancellationToken ct)
     {

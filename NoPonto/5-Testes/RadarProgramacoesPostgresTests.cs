@@ -42,13 +42,14 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
 
     private TransporteDbContext Db() => new(new DbContextOptionsBuilder<TransporteDbContext>()
         .UseNpgsql(connection, x => x.UseNetTopologySuite()).Options);
+    private readonly RadarTokenProtector protector = new();
     private RadarService Radar(IRadarStore? target = null) => new(target ?? store, catalog, options);
     private RadarProgramacoesService Service(TransporteDbContext db)
-        => new(Radar(), Radar(), new(db), clock);
+        => new(Radar(), Radar(), new(db), clock, protector);
     private RadarProgramacoesExecutor Executor(TransporteDbContext db, IRadarStore? target = null,
         IAvisosPushDispatcher? push = null)
         => new(db, new(db), Radar(), target ?? store, options, clock,
-            NullLogger<RadarProgramacoesExecutor>.Instance, push);
+            NullLogger<RadarProgramacoesExecutor>.Instance, protector, push);
     private static string Auth(RadarRegistroResponse owner) => "Bearer " + owner.Credencial;
     private RadarProgramacaoRequest Request(int hour = 8) => new()
     { Nome = "Trabalho", Fuso = "America/Sao_Paulo", HoraLocal = new(hour, 0), Dias = [DayOfWeek.Monday], Configuracao = RadarCatalog.Request() };
@@ -470,10 +471,21 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Contains("\"channelId\":\"radar-aviso-previo-v1\"", dados);
         Assert.Contains("\"rotulo\":\"radar-aviso-", dados);
         Assert.Equal("aviso_previo", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
-        // Pular depois do aviso troca a marca; executor nao ativa e reagenda.
-        var pulada = await Service(db).PularOcorrenciaAsync(Auth(owner), p.Id,
-            new() { OcorrenciaUtc = ocorrencia }, default);
+        // Silenciar com processo morto: token assinado do payload pula sem
+        // credencial, repetir nao pula a seguinte e token adulterado da 401.
+        var token = JsonDocument.Parse(dados).RootElement
+            .GetProperty("silenciarToken").GetString()!;
+        var adulterado = await Assert.ThrowsAsync<RadarException>(() =>
+            Service(db).PularOcorrenciaAssinadoAsync(p.Id,
+                new() { OcorrenciaUtc = ocorrencia, Token = token + "x" }, default));
+        Assert.Equal(401, adulterado.Status);
+        var pulada = await Service(db).PularOcorrenciaAssinadoAsync(p.Id,
+            new() { OcorrenciaUtc = ocorrencia, Token = token }, default);
         Assert.True(pulada.Pulada);
+        var repetida = await Service(db).PularOcorrenciaAssinadoAsync(p.Id,
+            new() { OcorrenciaUtc = ocorrencia, Token = token }, default);
+        Assert.True(repetida.Pulada);
+        Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
         clock.Now = ocorrencia.AddSeconds(30);
         await Run(owner.InstalacaoId, p.Id);
         Assert.Null(await Radar().ConsultarAsync(Auth(owner), default));
