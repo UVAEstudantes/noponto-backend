@@ -1,5 +1,18 @@
 # Histórico
 
+## 2026-12-16 — Radar Programado: silenciar reflete na hora e encerra a sessao
+
+- Causa do "silenciei e continua ativo pra hoje": `POST /radar/programacoes/{id}/pular-ocorrencia` so marcava a linha da ocorrencia como `pulada` e mantinha `ProximaExecucaoUtc` nela ate o executor rodar no horario dela. Como lista, card e toast do app derivam de `proximaExecucaoUtc`, a ocorrencia silenciada seguia aparecendo como proximo alerta, embora o executor nao fosse ativar a sessao nela.
+- Pular agora registra `UltimaOcorrenciaUtc`/`UltimoResultado = pulada` e ja avanca `ProximaExecucaoUtc` para a ocorrencia seguinte (data unica sem seguinte conclui), na mesma transacao. A resposta ja traz a nova proxima. Repetir com a mesma `ocorrenciaUtc` continua idempotente e nao pula a seguinte.
+- Silenciar tambem encerra a sessao da ocorrencia silenciada quando ela ja esta ativa (silenciou depois do inicio, ou o executor ativou sem commitar), pelo id deterministico, igual a excluir/pausar: sessao manual ou de outra programacao nao e afetada, e o resultado ja registrado de uma ocorrencia ativada nao e reescrito. Sem migration.
+- Testes em `RadarProgramacoesPostgresTests`: proxima avancada ja na resposta do pulo e na lista, repeticao idempotente com a mesma ocorrencia, silenciar depois do inicio encerra a propria sessao e silenciar nao encerra sessao manual. Build completo aprovado (6 avisos preexistentes); `dotnet test` nao conecta ao testhost neste ambiente, entao os testes ainda precisam rodar no CI/ambiente do desenvolvedor (PostgreSQL e Redis descartaveis).
+
+## 2026-12-16 — Radar Programado: notificacao do aviso previo com botoes
+
+- Causa de a notificacao chegar sem botoes e sem o icone do app: o aviso previo era o unico push fora do padrao do Radar. A categoria de acoes era `radar-aviso-previo`, com hifens, e o expo-notifications nao casa categorias com `-` ou `:` no identificador, entao "Silenciar dessa vez" e "Abrir" nao apareciam; o push ia sem `channelId` (canal generico do Expo) e com prioridade normal, enquanto o Radar ativo e nativo (canal proprio, icone `ic_stat_noponto`, cor #FFC107, prioridade alta).
+- O aviso previo agora envia `categoryId: radar_aviso_previo` (sem hifen; o `mode` nos dados continua `radar-aviso-previo`), `channelId: radar-aviso-previo-v1` e prioridade alta, pelo mesmo dispatcher de avisos. O app registra canal (importancia alta) e categoria na abertura e o plugin do expo-notifications ganhou icone e cor do NoPonto, valendo para todos os pushes do Expo. Sem migration. Requer APK novo (icone/cor sao nativos) aberto ao menos uma vez para registrar canal/categoria antes do proximo aviso.
+- Testes atualizados em `AvisosPushTests` (categoryId/channelId/priority serializados) e `RadarProgramacoesPostgresTests` (categoria, canal e prioridade do aviso). Build conforme validacao da entrega; `dotnet test` nao conecta ao testhost neste ambiente.
+
 ## 2026-12-16 — Radar Programado: correcoes pre-release
 
 - Worker processa ocorrencias vencidas antes dos avisos previos: aviso esperando o limite global de push nao atrasa mais a ativacao da sessao.
