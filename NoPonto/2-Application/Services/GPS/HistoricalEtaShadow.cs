@@ -229,10 +229,10 @@ public sealed class HistoricalEtaShadow : BackgroundService
             Count("comparable_prediction");statistics.Sample("prediction_difference_seconds",historical-current);
             statistics.Sample("absolute_prediction_difference_seconds",Math.Abs(historical-current));
         }
-        if(!Monitor.TryEnter(gate)){Count("sink_contention_drop");return;}
-        try{Purge();while(sink.Count>=options.SinkCapacity){sink.Dequeue();Count("sink_evicted");}sink.Enqueue(new(o.RequestId,o.ObservationId,o.Gps.Ordem,
+        // Lock curto (purge + enqueue): descartar em contencao perdia o
+        // resultado quando um leitor consultava Results no mesmo instante.
+        lock(gate){Purge();while(sink.Count>=options.SinkCapacity){sink.Dequeue();Count("sink_evicted");}sink.Enqueue(new(o.RequestId,o.ObservationId,o.Gps.Ordem,
             o.Gps.TimestampGps,o.Target.Id,o.Target.PadraoVersaoId,o.Lap,status,model,prediction,o.PublicEta,latency,clock.GetUtcNow()));}
-        finally{Monitor.Exit(gate);}
     }
     internal bool CapturePhysicalDiagnostics => options.Enabled;
     public bool TryCapture(PosicaoVeiculoDto gps,ViagemObservadaResultado? trip) => TryCaptureCore(gps,trip,null);

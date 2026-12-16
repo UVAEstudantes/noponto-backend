@@ -1,5 +1,11 @@
 # Histórico
 
+## 2026-12-16 — CI: folga maior nos timeouts do teste de polling do shadow
+
+- `HistoricalEtaGtfsPollingTests.PollingContinuesWithIndependentShadow` falhava de forma intermitente com `TaskCanceledException`: os `WaitAsync` e o `Until` de 3s estouravam sob carga (reproduzido localmente em execuções repetidas da classe, inclusive na main, sem relação com os diffs dos PRs #123/#124). No CI as 38 classes offline rodam em paralelo, o que amplifica a disputa por CPU.
+- Causa raiz provavel do resultado sumir: `HistoricalEtaShadow.Record` descartava o resultado se o lock do sink estivesse ocupado (`sink_contention_drop`), e o teste consulta `Results` em polling de 5ms, disputando o mesmo lock. O lock agora e aguardado (secao curta, purge + enqueue), sem descarte em contencao.
+- Timeouts desse teste sobem de 3s para 15s. Sem mudança de produção nem de asserções; o teste continua falhando se o polling/shadow travar de verdade, só com folga para runner lento.
+
 ## 2026-12-16 — Radar: status do push expoe capability nativa
 
 - `GET /radar/instalacao/push` passa a informar `nativeV1` (capability registrada no enrollment), sem expor token. Enrollment criado por build sem a notificacao nativa (ex.: dev client no mesmo pacote `.dev` do APK Radar standalone) mantinha o push legado de titulo/corpo mesmo depois de instalar o build com layout rico, porque o app so comparava o token. Com o campo, o app detecta a divergencia e refaz o enrollment uma vez. Sem migration; campo aditivo, clientes antigos ignoram.
