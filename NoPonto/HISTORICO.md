@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-16 — Radar Programado: aviso previo somente com dados para os botoes aparecerem
+
+- Causa de os botoes continuarem sem aparecer mesmo com canal e categoria registrados na abertura: o aviso previo ia com titulo/corpo na mensagem Expo, e nesse formato o FCM posta a notificacao direto na bandeja com o app em segundo plano, sem passar pelo servico do app nem pelo builder do expo-notifications, que e quem anexa as acoes da categoria. Icone e canal certos com botoes ausentes era exatamente esse caminho. O Radar ativo nao sofre disso porque o push nativo ja vai somente com dados.
+- O aviso previo agora vai somente com dados e prioridade alta, no mesmo formato do push nativo do Radar: titulo, mensagem, `categoryId: radar_aviso_previo`, `channelId: radar-aviso-previo-v1` e rotulo viajam dentro dos dados, e o servico FCM do app reconstroi a mensagem para o expo-notifications montar a notificacao com "Silenciar dessa vez" e "Abrir". Sem migration.
+- Ordem de publicacao: APK novo primeiro, backend depois. Com o backend novo e APK antigo o aviso em segundo plano nao e exibido (o toast com o app aberto e a ativacao da programacao seguem normais); com APK novo e backend antigo o aviso segue como hoje, sem botoes.
+- Testes atualizados em `AvisosPushTests` (mensagem sem titulo/corpo/canal/categoria/rotulo, dados com titulo/categoria/canal/rotulo) e `RadarProgramacoesPostgresTests` (somente dados, prioridade alta e campos nos dados).
+
 ## 2026-12-16 — Radar Programado: notificacao do aviso previo com botoes
 
 - Causa de a notificacao chegar sem botoes e sem o icone do app: o aviso previo era o unico push fora do padrao do Radar. A categoria de acoes era `radar-aviso-previo`, com hifens, e o expo-notifications nao casa categorias com `-` ou `:` no identificador, entao "Silenciar dessa vez" e "Abrir" nao apareciam; o push ia sem `channelId` (canal generico do Expo) e com prioridade normal, enquanto o Radar ativo e nativo (canal proprio, icone `ic_stat_noponto`, cor #FFC107, prioridade alta).

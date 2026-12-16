@@ -262,24 +262,42 @@ public sealed class AvisosPushTests
 
         var resultado = await servico.EnviarParaInstalacaoRadarAsync(
             registro.InstalacaoId, "Radar programado", "Trabalho comeca as 08:00",
-            new { mode = "radar-aviso-previo" }, Agora.AddMinutes(30),
-            "radar-aviso-teste", default, categoria: "radar_aviso_previo",
-            canal: "radar-aviso-previo-v1", prioridadeAlta: true);
+            new
+            {
+                mode = "radar-aviso-previo",
+                titulo = "Radar programado",
+                mensagem = "Trabalho comeca as 08:00",
+                categoryId = "radar_aviso_previo",
+                channelId = "radar-aviso-previo-v1",
+                rotulo = "radar-aviso-teste"
+            }, Agora.AddMinutes(30),
+            "radar-aviso-teste", default, somenteDados: true, prioridadeAlta: true);
 
         Assert.Equal("enviado", resultado.Status);
         Assert.Equal(1, resultado.Destinatarios);
         var mensagem = Assert.Single(gateway.Mensagens);
-        Assert.Equal("radar-aviso-teste", mensagem.Tag);
         Assert.Equal(1800, mensagem.Ttl);
-        // Categoria sem '-' nem ':' (senao o expo-notifications nao mostra os
-        // botoes), canal proprio do aviso e prioridade alta como o Radar.
-        Assert.Equal("radar_aviso_previo", mensagem.Categoria);
-        Assert.Equal("radar-aviso-previo-v1", mensagem.ChannelId);
         Assert.Equal("high", mensagem.Priority);
+        // Somente dados, como o push nativo do Radar: sem titulo/corpo/canal/
+        // categoria/rotulo na mensagem Expo, senao o FCM posta direto na
+        // bandeja em segundo plano e os botoes da categoria nao aparecem.
+        // Titulo, mensagem, categoria, canal e rotulo viajam nos dados.
+        Assert.Null(mensagem.Title);
+        Assert.Null(mensagem.Body);
+        Assert.Null(mensagem.Categoria);
+        Assert.Null(mensagem.ChannelId);
+        Assert.Null(mensagem.Tag);
+        Assert.Null(mensagem.CollapseId);
         var json = JsonSerializer.Serialize(mensagem);
-        Assert.Contains("\"categoryId\":\"radar_aviso_previo\"", json);
-        Assert.Contains("\"channelId\":\"radar-aviso-previo-v1\"", json);
+        Assert.DoesNotContain("\"title\"", json);
+        Assert.DoesNotContain("\"body\"", json);
+        Assert.DoesNotContain("\"tag\"", json);
         Assert.Contains("\"priority\":\"high\"", json);
+        var dados = JsonSerializer.Serialize(mensagem.Data);
+        Assert.Contains("\"titulo\":\"Radar programado\"", dados);
+        Assert.Contains("\"categoryId\":\"radar_aviso_previo\"", dados);
+        Assert.Contains("\"channelId\":\"radar-aviso-previo-v1\"", dados);
+        Assert.Contains("\"rotulo\":\"radar-aviso-teste\"", dados);
         // Instalacao sem token do Radar nao recebe nada.
         var semToken = await servico.EnviarParaInstalacaoRadarAsync(
             Guid.NewGuid(), "T", "M", new { }, Agora.AddMinutes(30), "x", default);

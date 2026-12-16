@@ -15,10 +15,12 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
 {
     // Antecedencia do aviso de que a programacao vai comecar.
     internal static readonly TimeSpan AntecedenciaAviso = TimeSpan.FromMinutes(30);
-    // Categoria de acoes e canal registrados no app para o aviso previo.
-    // A categoria nao pode ter '-' nem ':' (limitacao do expo-notifications:
-    // com esses caracteres os botoes nao aparecem); o mode nos dados segue
-    // com hifen, pois quem interpreta e o proprio app.
+    // Categoria de acoes e canal registrados no app para o aviso previo,
+    // enviados dentro dos dados: a mensagem Expo vai so com dados (sem
+    // titulo/corpo), senao o FCM posta direto na bandeja em segundo plano
+    // e os botoes da categoria nunca sao anexados. A categoria nao pode
+    // ter '-' nem ':' (limitacao do expo-notifications); o mode nos dados
+    // segue com hifen, pois quem interpreta e o proprio app.
     internal const string CategoriaAvisoPrevio = "radar_aviso_previo";
     internal const string CanalAvisoPrevio = "radar-aviso-previo-v1";
 
@@ -73,9 +75,11 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
             || execucao?.Resultado != "aviso_previo")
             return;
         var hora = p.HoraLocal.ToString("HH:mm");
+        var titulo = "Radar programado";
+        var mensagem = $"\"{p.Nome}\" começa às {hora}. Toque para abrir ou silenciar dessa vez.";
+        var rotulo = $"radar-aviso-{id:N}";
         var resultado = await push.EnviarParaInstalacaoRadarAsync(owner,
-            "Radar programado",
-            $"\"{p.Nome}\" começa às {hora}. Toque para abrir ou silenciar dessa vez.",
+            titulo, mensagem,
             new
             {
                 mode = "radar-aviso-previo",
@@ -83,10 +87,14 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                 nome = p.Nome,
                 horaLocal = hora,
                 ocorrenciaUtc = occurrence,
-                inicioUtc = occurrence
+                inicioUtc = occurrence,
+                titulo,
+                mensagem,
+                categoryId = CategoriaAvisoPrevio,
+                channelId = CanalAvisoPrevio,
+                rotulo
             },
-            occurrence, $"radar-aviso-{id:N}", ct, categoria: CategoriaAvisoPrevio,
-            canal: CanalAvisoPrevio, prioridadeAlta: true);
+            occurrence, rotulo, ct, somenteDados: true, prioridadeAlta: true);
         logger.LogInformation(
             "Radar aviso previo programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc}: {Status}.",
             id, occurrence, resultado.Status);

@@ -48,12 +48,17 @@ public interface IAvisosPushDispatcher
         IReadOnlyCollection<Guid> instalacoes, string titulo, string mensagem,
         object dados, CancellationToken ct);
     // Push para o token do Radar de uma instalacao (aviso previo de
-    // programacao), valido ate o instante informado. Canal/categoria sao os
-    // registrados no app; prioridadeAlta iguala a entrega a do Radar ativo.
+    // programacao), valido ate o instante informado. Com somenteDados o
+    // titulo/mensagem nao vao na mensagem Expo (so dentro dos dados, junto
+    // de categoria/canal/rotulo): com titulo/corpo o FCM posta a
+    // notificacao direto na bandeja em segundo plano, sem passar pelo
+    // builder do expo-notifications, e os botoes da categoria nao aparecem.
+    // Quem monta a notificacao e o servico FCM do app, como no Radar ativo.
+    // prioridadeAlta iguala a entrega a do Radar ativo.
     Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
         Guid instalacaoId, string titulo, string mensagem,
         object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
-        string? categoria = null, string? canal = null, bool prioridadeAlta = false);
+        bool somenteDados = false, bool prioridadeAlta = false);
 }
 
 // Dispara push de aviso para todos os tokens confirmados registrados pelo
@@ -141,7 +146,7 @@ public sealed class AvisosPushService(
     public async Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
         Guid instalacaoId, string titulo, string mensagem,
         object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
-        string? categoria = null, string? canal = null, bool prioridadeAlta = false)
+        bool somenteDados = false, bool prioridadeAlta = false)
     {
         if (!policy.Enabled || !policy.Allows(instalacaoId))
             return AvisosPushResultado.Bloqueado();
@@ -158,13 +163,13 @@ public sealed class AvisosPushService(
         if (token is null || policy.NetworkEnabled && !token.Confirmado)
             return new("sem_destinatarios", 0, 0, 0);
         return await EnviarParaDestinatariosAsync(
-            [token], titulo, mensagem, dados, validoAte, ct, rotulo, categoria, canal, prioridadeAlta);
+            [token], titulo, mensagem, dados, validoAte, ct, rotulo, somenteDados, prioridadeAlta);
     }
 
     private async Task<AvisosPushResultado> EnviarParaDestinatariosAsync(
         IReadOnlyList<AvisosPushToken> destinatarios, string titulo, string mensagem,
         object dados, DateTimeOffset? validoAte, CancellationToken ct, string rotulo = "noponto-aviso",
-        string? categoria = null, string? canal = null, bool prioridadeAlta = false)
+        bool somenteDados = false, bool prioridadeAlta = false)
     {
         var agora = clock.GetUtcNow();
         var expira = validoAte is { } fim && fim < agora + TtlMaximo ? fim : agora + TtlMaximo;
@@ -191,12 +196,17 @@ public sealed class AvisosPushService(
                 continue;
             }
 
-            // Sem canal informado usa o padrao do Expo; rotulo proprio nao
-            // colapsa com o Radar. Canal informado precisa existir no app,
-            // senao o Android cai no canal generico de baixa importancia.
-            var message = new ExpoRadarMessage(token, titulo, mensagem, ttl,
-                expira.ToUnixTimeSeconds(), dados, Canal: canal ?? "", Rotulo: rotulo,
-                Categoria: categoria, PrioridadeAlta: prioridadeAlta);
+            // Sem canal usa o padrao do Expo; rotulo proprio nao colapsa com
+            // o Radar. Somente dados: sem titulo/corpo/canal/categoria/rotulo
+            // na mensagem Expo, no mesmo formato do push nativo do Radar; o
+            // app monta a notificacao a partir dos dados.
+            var message = somenteDados
+                ? new ExpoRadarMessage(token, null, null, ttl,
+                    expira.ToUnixTimeSeconds(), dados, Canal: "", Rotulo: "",
+                    PrioridadeAlta: prioridadeAlta)
+                : new ExpoRadarMessage(token, titulo, mensagem, ttl,
+                    expira.ToUnixTimeSeconds(), dados, Canal: "", Rotulo: rotulo,
+                    PrioridadeAlta: prioridadeAlta);
             var resultado = await EnviarComEsperaAsync(message, ct);
             if (resultado.Status == "ticket")
             {
