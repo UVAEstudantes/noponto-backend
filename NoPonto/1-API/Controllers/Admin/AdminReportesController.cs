@@ -4,7 +4,7 @@ using NoPonto.Application.Reportes;
 
 namespace NoPonto.API.Controllers.Admin;
 
-// Gestao de reportes de problema. Protegido pela chave de admin.
+// Gestao de reportes do usuario. Protegido pela chave de admin.
 [ApiController]
 [ApiExplorerSettings(GroupName = "admin")]
 [Route("admin/reportes")]
@@ -14,9 +14,10 @@ public sealed class AdminReportesController(ReportesService reportes) : Controll
     [ProducesResponseType<IReadOnlyList<ReporteAdminDto>>(200)]
     public async Task<ActionResult<IReadOnlyList<ReporteAdminDto>>> Listar(
         [FromQuery] int pagina = 1, [FromQuery] int tamanho = 20,
-        [FromQuery] string? estado = null, CancellationToken ct = default)
+        [FromQuery] string? estado = null, [FromQuery] string? tipo = null,
+        CancellationToken ct = default)
     {
-        var (itens, total) = await reportes.ListarAsync(pagina, tamanho, estado, ct);
+        var (itens, total) = await reportes.ListarAsync(pagina, tamanho, estado, tipo, ct);
         Response.Headers["X-Total-Count"] = total.ToString();
         return Ok(itens);
     }

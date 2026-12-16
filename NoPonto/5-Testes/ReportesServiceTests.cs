@@ -10,9 +10,19 @@ public sealed class ReportesServiceTests
     public void ValidacaoAceitaReporteCompleto()
     {
         var pedido = new CriarReporteRequest(
-            "Onibus nao passou", "usuario@exemplo.com", "1.6.0-beta", "android",
-            "linha 855, parada A");
+            "sugestao", "Mapa mais rapido", "Onibus nao passou",
+            "1.6.0-beta", "android", "linha 855, parada A");
         Assert.Empty(ReportesService.Validar(pedido));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void ValidacaoRejeitaTituloVazio(string? titulo)
+    {
+        var pedido = new CriarReporteRequest(null, titulo, "Descricao", null, null, null);
+        Assert.NotEmpty(ReportesService.Validar(pedido));
     }
 
     [Theory]
@@ -21,7 +31,7 @@ public sealed class ReportesServiceTests
     [InlineData("   ")]
     public void ValidacaoRejeitaTextoVazio(string? texto)
     {
-        var pedido = new CriarReporteRequest(texto, null, null, null, null);
+        var pedido = new CriarReporteRequest(null, "Titulo", texto, null, null, null);
         Assert.NotEmpty(ReportesService.Validar(pedido));
     }
 
@@ -29,10 +39,36 @@ public sealed class ReportesServiceTests
     public void ValidacaoRejeitaCamposAcimaDoLimite()
     {
         var pedido = new CriarReporteRequest(
-            new string('a', 1001), new string('b', 201), new string('c', 41),
-            new string('d', 41), new string('e', 501));
+            "problema", new string('a', 121), new string('b', 1001),
+            new string('c', 41), new string('d', 41), new string('e', 501));
         Assert.Equal(5, ReportesService.Validar(pedido).Count);
     }
+
+    [Theory]
+    [InlineData("problema", true)]
+    [InlineData("SUGESTAO", true)]
+    [InlineData(" outro ", true)]
+    [InlineData("elogio", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void TipoValidoSomenteOsTres(string? tipo, bool esperado) =>
+        Assert.Equal(esperado, ReportesService.TipoValido(tipo));
+
+    [Fact]
+    public void ValidacaoRejeitaTipoInvalido()
+    {
+        var pedido = new CriarReporteRequest(
+            "elogio", "Titulo", "Descricao", null, null, null);
+        Assert.NotEmpty(ReportesService.Validar(pedido));
+    }
+
+    [Theory]
+    [InlineData(null, "problema")]
+    [InlineData("", "problema")]
+    [InlineData(" SUGESTAO ", "sugestao")]
+    [InlineData("outro", "outro")]
+    public void NormalizarTipoAplicaPadrao(string? tipo, string esperado) =>
+        Assert.Equal(esperado, ReportesService.NormalizarTipo(tipo));
 
     [Theory]
     [InlineData("novo", true)]
@@ -49,7 +85,7 @@ public sealed class ReportesServiceTests
     {
         var servico = new ReportesService();
         var (criado, erros) = await servico.CriarAsync(
-            new CriarReporteRequest("Problema", null, null, null, null));
+            new CriarReporteRequest(null, "Titulo", "Problema", null, null, null));
         Assert.Null(criado);
         Assert.NotEmpty(erros);
     }

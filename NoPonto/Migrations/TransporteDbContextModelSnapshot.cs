@@ -80,10 +80,6 @@ namespace NoPonto.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
-                    b.Property<string>("Contato")
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)");
-
                     b.Property<string>("Contexto")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
@@ -107,6 +103,18 @@ namespace NoPonto.Migrations
                         .HasMaxLength(1000)
                         .HasColumnType("character varying(1000)");
 
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("problema");
+
+                    b.Property<string>("Titulo")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
                     b.Property<string>("VersaoApp")
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
@@ -118,6 +126,7 @@ namespace NoPonto.Migrations
                     b.ToTable("Reportes", null, t =>
                         {
                             t.HasCheckConstraint("CK_Reportes_Estado", "\"Estado\" IN ('novo','lido','resolvido')");
+                            t.HasCheckConstraint("CK_Reportes_Tipo", "\"Tipo\" IN ('problema','sugestao','outro')");
                         });
                 });
 

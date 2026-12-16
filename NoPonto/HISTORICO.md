@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-15 — Reportes: tipo e titulo, sem contato
+
+- Reporte ganha `Tipo` (`problema`/`sugestao`/`outro`, padrao `problema` quando ausente) e `Titulo` obrigatorio ate 120 caracteres; `Texto` segue como descricao obrigatoria ate 1000.
+- Campo `Contato` removido do contrato, da entidade e da tabela: dado sensivel que o projeto decidiu nao coletar.
+- `GET /admin/reportes` aceita filtro opcional `tipo`, alem do filtro `estado` existente.
+- Migration `20261216010000_ReportesTipoTitulo`; em producao a aplicacao e manual antes do deploy, como nas anteriores.
+
 ## 2026-12-15 — Reportes de problema (fatia 3)
 
 - `POST /reportes` publico recebe reporte do usuario (texto obrigatorio ate 1000 caracteres, contato/contexto opcionais com limite, versaoApp/plataforma automaticos) e responde 201 com o id; estado inicial `novo`.

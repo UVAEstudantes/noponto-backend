@@ -19,14 +19,14 @@ public sealed class NotificadorReportesLog(ILogger<NotificadorReportesLog> logge
     public Task NotificarNovoAsync(Reporte reporte, CancellationToken ct = default)
     {
         logger.LogWarning(
-            "Reporte novo {ReporteId} estado={Estado} versaoApp={VersaoApp} plataforma={Plataforma} contexto={Contexto} texto={Texto}",
-            reporte.Id, reporte.Estado, reporte.VersaoApp, reporte.Plataforma,
-            reporte.Contexto, reporte.Texto);
+            "Reporte novo {ReporteId} tipo={Tipo} titulo={Titulo} estado={Estado} versaoApp={VersaoApp} plataforma={Plataforma} contexto={Contexto} texto={Texto}",
+            reporte.Id, reporte.Tipo, reporte.Titulo, reporte.Estado, reporte.VersaoApp,
+            reporte.Plataforma, reporte.Contexto, reporte.Texto);
         return Task.CompletedTask;
     }
 }
 
-// Reportes de problema: escrita publica validada, leitura/gestao administrativa.
+// Reportes do usuario: escrita publica validada, leitura/gestao administrativa.
 public sealed class ReportesService(
     TransporteDbContext? db = null,
     TimeProvider? clock = null,
@@ -34,18 +34,23 @@ public sealed class ReportesService(
     ILogger<ReportesService>? logger = null)
 {
     public static readonly string[] EstadosValidos = ["novo", "lido", "resolvido"];
+    public static readonly string[] TiposValidos = ["problema", "sugestao", "outro"];
 
     private TimeProvider Clock => clock ?? TimeProvider.System;
 
     public static IReadOnlyList<string> Validar(CriarReporteRequest pedido)
     {
         var erros = new List<string>();
+        if (!string.IsNullOrWhiteSpace(pedido.Tipo) && !TipoValido(pedido.Tipo))
+            erros.Add($"Tipo deve ser um de: {string.Join(", ", TiposValidos)}.");
+        if (string.IsNullOrWhiteSpace(pedido.Titulo))
+            erros.Add("Titulo e obrigatorio.");
+        else if (pedido.Titulo.Trim().Length > 120)
+            erros.Add("Titulo deve ter no maximo 120 caracteres.");
         if (string.IsNullOrWhiteSpace(pedido.Texto))
             erros.Add("Texto e obrigatorio.");
         else if (pedido.Texto.Trim().Length > 1000)
             erros.Add("Texto deve ter no maximo 1000 caracteres.");
-        if (pedido.Contato?.Trim().Length > 200)
-            erros.Add("Contato deve ter no maximo 200 caracteres.");
         if (pedido.Contexto?.Trim().Length > 500)
             erros.Add("Contexto deve ter no maximo 500 caracteres.");
         if (pedido.VersaoApp?.Trim().Length > 40)
@@ -58,6 +63,13 @@ public sealed class ReportesService(
     public static bool EstadoValido(string? estado) =>
         estado is not null && EstadosValidos.Contains(estado.Trim().ToLowerInvariant());
 
+    public static bool TipoValido(string? tipo) =>
+        tipo is not null && TiposValidos.Contains(tipo.Trim().ToLowerInvariant());
+
+    // Tipo ausente ou vazio assume o padrao "problema".
+    public static string NormalizarTipo(string? tipo) =>
+        string.IsNullOrWhiteSpace(tipo) ? "problema" : tipo.Trim().ToLowerInvariant();
+
     // Retorna o id criado ou a lista de erros de validacao.
     public async Task<(ReporteCriadoDto? Criado, IReadOnlyList<string> Erros)> CriarAsync(
         CriarReporteRequest pedido, CancellationToken ct = default)
@@ -69,8 +81,9 @@ public sealed class ReportesService(
         var reporte = new Reporte
         {
             Id = Guid.NewGuid(),
+            Tipo = NormalizarTipo(pedido.Tipo),
+            Titulo = pedido.Titulo!.Trim(),
             Texto = pedido.Texto!.Trim(),
-            Contato = Limpar(pedido.Contato),
             VersaoApp = Limpar(pedido.VersaoApp),
             Plataforma = Limpar(pedido.Plataforma),
             Contexto = Limpar(pedido.Contexto),
@@ -94,13 +107,16 @@ public sealed class ReportesService(
     }
 
     public async Task<(IReadOnlyList<ReporteAdminDto> Itens, int Total)> ListarAsync(
-        int pagina = 1, int tamanho = 20, string? estado = null, CancellationToken ct = default)
+        int pagina = 1, int tamanho = 20, string? estado = null, string? tipo = null,
+        CancellationToken ct = default)
     {
         if (db is null)
             return ([], 0);
         var consulta = db.Reportes.AsNoTracking();
         if (EstadoValido(estado))
             consulta = consulta.Where(r => r.Estado == estado!.Trim().ToLowerInvariant());
+        if (TipoValido(tipo))
+            consulta = consulta.Where(r => r.Tipo == tipo!.Trim().ToLowerInvariant());
         var total = await consulta.CountAsync(ct);
         var paginaValida = Math.Max(pagina, 1);
         var tamanhoValido = Math.Clamp(tamanho, 1, 100);
@@ -144,6 +160,6 @@ public sealed class ReportesService(
         string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();
 
     private static ReporteAdminDto ParaAdmin(Reporte r) => new(
-        r.Id.ToString(), r.Texto, r.Contato, r.VersaoApp, r.Plataforma,
+        r.Id.ToString(), r.Tipo, r.Titulo, r.Texto, r.VersaoApp, r.Plataforma,
         r.Contexto, r.Estado, r.CriadoEm);
 }

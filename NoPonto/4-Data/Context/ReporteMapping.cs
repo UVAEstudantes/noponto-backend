@@ -9,11 +9,16 @@ public sealed class ReporteMapping : IEntityTypeConfiguration<Reporte>
     public void Configure(EntityTypeBuilder<Reporte> e)
     {
         e.ToTable("Reportes", t =>
+        {
             t.HasCheckConstraint("CK_Reportes_Estado",
-                "\"Estado\" IN ('novo','lido','resolvido')"));
+                "\"Estado\" IN ('novo','lido','resolvido')");
+            t.HasCheckConstraint("CK_Reportes_Tipo",
+                "\"Tipo\" IN ('problema','sugestao','outro')");
+        });
         e.HasKey(x => x.Id);
+        e.Property(x => x.Tipo).HasMaxLength(20).HasDefaultValue("problema").IsRequired();
+        e.Property(x => x.Titulo).HasMaxLength(120).IsRequired();
         e.Property(x => x.Texto).HasMaxLength(1000).IsRequired();
-        e.Property(x => x.Contato).HasMaxLength(200);
         e.Property(x => x.VersaoApp).HasMaxLength(40);
         e.Property(x => x.Plataforma).HasMaxLength(40);
         e.Property(x => x.Contexto).HasMaxLength(500);
