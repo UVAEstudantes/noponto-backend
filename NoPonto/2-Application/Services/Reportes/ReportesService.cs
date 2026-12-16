@@ -59,6 +59,10 @@ public sealed class ReportesService(
             erros.Add("VersaoApp deve ter no maximo 40 caracteres.");
         if (pedido.Plataforma?.Trim().Length > 40)
             erros.Add("Plataforma deve ter no maximo 40 caracteres.");
+        if (pedido.ModeloAparelho?.Trim().Length > 80)
+            erros.Add("ModeloAparelho deve ter no maximo 80 caracteres.");
+        if (pedido.VersaoSistema?.Trim().Length > 40)
+            erros.Add("VersaoSistema deve ter no maximo 40 caracteres.");
         if (!string.IsNullOrWhiteSpace(pedido.InstalacaoId)
             && !Guid.TryParse(pedido.InstalacaoId.Trim(), out _))
             erros.Add("InstalacaoId deve ser um UUID valido.");
@@ -92,6 +96,8 @@ public sealed class ReportesService(
             VersaoApp = Limpar(pedido.VersaoApp),
             Plataforma = Limpar(pedido.Plataforma),
             Contexto = Limpar(pedido.Contexto),
+            ModeloAparelho = Limpar(pedido.ModeloAparelho),
+            VersaoSistema = Limpar(pedido.VersaoSistema),
             InstalacaoId = Guid.TryParse(pedido.InstalacaoId?.Trim(), out var instalacao)
                 ? instalacao : null,
             Estado = "novo",
@@ -209,6 +215,7 @@ public sealed class ReportesService(
 
     private static ReporteAdminDto ParaAdmin(Reporte r) => new(
         r.Id.ToString(), r.Tipo, r.Titulo, r.Texto, r.VersaoApp, r.Plataforma,
-        r.Contexto, r.InstalacaoId?.ToString(), r.Estado, r.Resposta,
+        r.Contexto, r.ModeloAparelho, r.VersaoSistema,
+        r.InstalacaoId?.ToString(), r.Estado, r.Resposta,
         r.RespondidoEm, r.CriadoEm);
 }

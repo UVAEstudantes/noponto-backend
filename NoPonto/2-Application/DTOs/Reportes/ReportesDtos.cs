@@ -11,7 +11,9 @@ public sealed record CriarReporteRequest(
     string? Plataforma,
     string? Contexto,
     // UUID de instalacao gerado pelo app, para resposta por push.
-    string? InstalacaoId = null);
+    string? InstalacaoId = null,
+    string? ModeloAparelho = null,
+    string? VersaoSistema = null);
 
 // Confirmacao de recebimento devolvida ao app.
 public sealed record ReporteCriadoDto(string Id);
@@ -25,6 +27,8 @@ public sealed record ReporteAdminDto(
     string? VersaoApp,
     string? Plataforma,
     string? Contexto,
+    string? ModeloAparelho,
+    string? VersaoSistema,
     string? InstalacaoId,
     string Estado,
     string? Resposta,

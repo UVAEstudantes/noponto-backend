@@ -104,6 +104,14 @@ namespace NoPonto.Migrations
                         .HasColumnType("character varying(20)")
                         .HasDefaultValue("novo");
 
+                    b.Property<string>("ModeloAparelho")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<string>("VersaoSistema")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<string>("Plataforma")
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");

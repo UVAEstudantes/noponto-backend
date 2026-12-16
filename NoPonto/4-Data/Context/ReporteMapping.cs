@@ -22,6 +22,8 @@ public sealed class ReporteMapping : IEntityTypeConfiguration<Reporte>
         e.Property(x => x.VersaoApp).HasMaxLength(40);
         e.Property(x => x.Plataforma).HasMaxLength(40);
         e.Property(x => x.Contexto).HasMaxLength(500);
+        e.Property(x => x.ModeloAparelho).HasMaxLength(80);
+        e.Property(x => x.VersaoSistema).HasMaxLength(40);
         e.Property(x => x.Resposta).HasMaxLength(500);
         e.Property(x => x.Estado).HasMaxLength(20).HasDefaultValue("novo").IsRequired();
         e.HasIndex(x => new { x.Estado, x.CriadoEm });
