@@ -31,8 +31,11 @@ public sealed class AvisosController(AvisosService avisos, AvisosDispositivoServ
     public async Task<IActionResult> RegistrarDispositivo(
         [FromBody] RegistrarDispositivoRequest request, CancellationToken ct)
     {
+        if (!string.IsNullOrWhiteSpace(request.InstalacaoId)
+            && !Guid.TryParse(request.InstalacaoId.Trim(), out _))
+            return BadRequest(new { erro = "instalacao_invalida" });
         var ok = await dispositivos.RegistrarAsync(
-            request.Token, request.Plataforma, request.VersaoApp, ct);
+            request.Token, request.Plataforma, request.VersaoApp, ct, request.InstalacaoId);
         return ok ? NoContent() : BadRequest(new { erro = "token_invalido" });
     }
 

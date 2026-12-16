@@ -13,6 +13,7 @@ public sealed class AvisosPushRedisStore(
 {
     private const string Prefix = RadarRedisStore.Prefix;
     private const string PrefixoAvisos = "noponto:avisos:v1:token:";
+    private const string PrefixoInstalacao = "noponto:avisos:v1:instalacao:";
     private static readonly TimeSpan TtlProprio = TimeSpan.FromDays(90);
 
     public async Task<IReadOnlyList<AvisosPushToken>> ListarAsync(CancellationToken ct)
@@ -75,6 +76,31 @@ public sealed class AvisosPushRedisStore(
     {
         ct.ThrowIfCancellationRequested();
         await redis.GetDatabase().KeyDeleteAsync(PrefixoAvisos + fingerprint);
+    }
+
+    // Vinculo instalacao -> fingerprint do token, com o mesmo TTL do token.
+    public async Task VincularInstalacaoAsync(
+        Guid instalacaoId, string fingerprint, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        await redis.GetDatabase().StringSetAsync(
+            PrefixoInstalacao + instalacaoId.ToString("N"), fingerprint, TtlProprio);
+    }
+
+    public async Task<AvisosPushToken?> ObterPorInstalacaoAsync(
+        Guid instalacaoId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var db = redis.GetDatabase();
+        var fingerprint = await db.StringGetAsync(
+            PrefixoInstalacao + instalacaoId.ToString("N"));
+        if (fingerprint.IsNullOrEmpty)
+            return null;
+        var criptografado = await db.HashGetAsync(PrefixoAvisos + fingerprint, "encrypted");
+        if (criptografado.IsNullOrEmpty)
+            return null;
+        return new AvisosPushToken(
+            instalacaoId, criptografado!, fingerprint!, Confirmado: true, Proprio: true);
     }
 
     public async Task<bool> AutorizarEnvioAsync(CancellationToken ct)

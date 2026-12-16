@@ -57,6 +57,9 @@ public sealed class ReportesService(
             erros.Add("VersaoApp deve ter no maximo 40 caracteres.");
         if (pedido.Plataforma?.Trim().Length > 40)
             erros.Add("Plataforma deve ter no maximo 40 caracteres.");
+        if (!string.IsNullOrWhiteSpace(pedido.InstalacaoId)
+            && !Guid.TryParse(pedido.InstalacaoId.Trim(), out _))
+            erros.Add("InstalacaoId deve ser um UUID valido.");
         return erros;
     }
 
@@ -87,6 +90,8 @@ public sealed class ReportesService(
             VersaoApp = Limpar(pedido.VersaoApp),
             Plataforma = Limpar(pedido.Plataforma),
             Contexto = Limpar(pedido.Contexto),
+            InstalacaoId = Guid.TryParse(pedido.InstalacaoId?.Trim(), out var instalacao)
+                ? instalacao : null,
             Estado = "novo",
             CriadoEm = Clock.GetUtcNow(),
         };
@@ -161,5 +166,6 @@ public sealed class ReportesService(
 
     private static ReporteAdminDto ParaAdmin(Reporte r) => new(
         r.Id.ToString(), r.Tipo, r.Titulo, r.Texto, r.VersaoApp, r.Plataforma,
-        r.Contexto, r.Estado, r.CriadoEm);
+        r.Contexto, r.InstalacaoId?.ToString(), r.Estado, r.Resposta,
+        r.RespondidoEm, r.CriadoEm);
 }
