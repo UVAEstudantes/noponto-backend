@@ -83,8 +83,8 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         end
         local stored = redis.call('HGET', KEYS[1], 'verifier')
         local expiry = tonumber(redis.call('HGET', KEYS[1], 'expires') or '0')
-        -- Operação interna do worker: nunca recebe credencial nem é exposta por endpoint.
-        local scheduled = op == 'scheduled-activate'
+        -- Operações internas do worker: nunca recebem credencial nem são expostas por endpoint.
+        local scheduled = op == 'scheduled-activate' or op == 'scheduled-push-status'
         if scheduled then verifier = stored or '' end
         -- Comparação de comprimento fixo sem saída antecipada por byte.
         local difference = 0
@@ -94,13 +94,15 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             end
         else difference = 1 end
         if difference ~= 0 or expiry <= now then return {401, 'credencial_invalida'} end
+        local scheduledActivate = op == 'scheduled-activate'
         local function finish(status, payload)
-            if scheduled then
+            if scheduledActivate then
                 redis.call('SET', KEYS[6], cjson.encode({status,payload}), 'EX', 604800)
             end
             return {status,payload}
         end
-        if scheduled then
+        if op == 'scheduled-push-status' then op = 'push-status' end
+        if op == 'scheduled-activate' then
             local previous = redis.call('GET', KEYS[6])
             if previous then return cjson.decode(previous) end
             if tonumber(ARGV[10]) > now or tonumber(ARGV[10])+3600000 <= now then
@@ -206,7 +208,9 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
                     return {409,'push_token_ja_associado'}
                 end
             end
-            local ttl = math.min(86400000,expiry-now)
+            -- Token de push dura 90 dias, igual ao de Avisos: quem so tem programacao
+            -- nao revalida o token abrindo o app, entao 24h matava o alerta em silencio.
+            local ttl = math.min(7776000000,expiry-now)
             if redis.call('HGET',tokenKey,'fingerprint') == p.fingerprint then
                 -- Refresh idempotente: não invalidar claims, deduplicação ou receipts do mesmo destinatário.
                 redis.call('HSET',tokenKey,'encrypted',p.encrypted,'nativeV1',p.nativeV1 and '1' or '0')
@@ -227,6 +231,13 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         if op == 'renew' then
             redis.call('HSET', KEYS[1], 'expires', now+credentialLifetime)
             redis.call('PEXPIRE', KEYS[1], credentialLifetime)
+            -- Renovar a credencial tambem estende o token de push, sem passar de 90 dias.
+            if redis.call('EXISTS',tokenKey)==1 then
+                local ttl = math.min(7776000000,credentialLifetime)
+                redis.call('PEXPIRE',tokenKey,ttl)
+                local fingerprint = redis.call('HGET',tokenKey,'fingerprint')
+                if fingerprint then redis.call('PEXPIRE',prefix .. 'push:owner:' .. fingerprint,ttl) end
+            end
             return {200, tostring(now+credentialLifetime)}
         end
         local raw = redis.call('GET', KEYS[2])

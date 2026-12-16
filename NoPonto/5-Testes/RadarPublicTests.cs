@@ -164,7 +164,7 @@ public sealed class RadarPublicTests
         Assert.Equal("stale_or_limited", (await gateway.EnviarAsync(message, _ => Task.FromResult(false), default)).Status);
         Assert.Empty(fixture.Handler.Bodies);
         var coordinator = new RadarPushCoordinator(fixture.Store, gateway, fixture.Protector, fixture.Contexts,
-            Options.Create(fixture.Radar), policy, fixture.Clock);
+            Options.Create(fixture.Radar), policy, fixture.Clock, NullLogger<RadarPushCoordinator>.Instance);
         var candidate = fixture.Store.Snapshot.Candidate;
         Assert.Equal("stale", await coordinator.ProcessarAsync(candidate with { Revisao = candidate.Revisao + 1 }, default));
         Assert.Empty(fixture.Handler.Bodies);

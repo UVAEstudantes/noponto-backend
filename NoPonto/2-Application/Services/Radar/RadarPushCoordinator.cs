@@ -114,13 +114,23 @@ public static class RadarPushContent
 
 /// <summary>Sem worker/autodispatch: somente chamado explicitamente em testes controlados nesta etapa.</summary>
 public sealed class RadarPushCoordinator(IRadarPushStore store, IExpoPushGateway gateway, RadarTokenProtector protector,
-    IRadarPushContexts contexts, IOptions<RadarOptions> options, RadarPushPolicy policy, TimeProvider clock)
+    IRadarPushContexts contexts, IOptions<RadarOptions> options, RadarPushPolicy policy, TimeProvider clock,
+    ILogger<RadarPushCoordinator> logger)
 {
     public async Task<string> ProcessarAsync(RadarConteudoCandidato expected, CancellationToken ct)
     {
         if (!options.Value.PushEnabled || !options.Value.Enabled || !policy.Enabled || !policy.Allows(expected.InstalacaoId)) return "disabled";
         var snapshot = await store.CarregarAsync(expected.InstalacaoId, ct);
-        if (snapshot is null || snapshot.Candidate.SessaoId != expected.SessaoId || snapshot.Candidate.Revisao != expected.Revisao
+        if (snapshot is null)
+        {
+            // Sem snapshot nao ha envio: token ausente/expirado, sessao encerrada
+            // ou credencial vencida. Debug para nao inundar o log a cada ciclo;
+            // o rastro por ocorrencia fica no resultado da programacao.
+            logger.LogDebug("Radar push descartado sem snapshot: instalacao {InstalacaoId} sessao {SessaoId}.",
+                expected.InstalacaoId, expected.SessaoId);
+            return "stale";
+        }
+        if (snapshot.Candidate.SessaoId != expected.SessaoId || snapshot.Candidate.Revisao != expected.Revisao
             || snapshot.Candidate.ParadaId != expected.ParadaId || snapshot.Candidate.ConsultadoEm != expected.ConsultadoEm) return "stale";
         if (!RadarPushContent.Relevante(snapshot.Candidate, snapshot.PreviousTokenRevision == snapshot.TokenRevision ? snapshot.Previous : null, clock.GetUtcNow())) return "unchanged";
         if (!await contexts.ValidarAsync(snapshot.Session, ct)) return "context_invalid";

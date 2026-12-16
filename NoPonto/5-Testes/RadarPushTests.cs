@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NoPonto.API.Controllers;
 using NoPonto.API.Extensions;
@@ -550,7 +551,7 @@ internal sealed class PushFixture : IDisposable
         Store.Snapshot = new(candidate, session, JsonSerializer.Serialize(candidate, RadarService.Json), Protector.Protect(Token), RadarTokenProtector.Fingerprint(Token), 1, null, 0);
         var policy = new RadarPushPolicy(new PushEnvironment("Testing"), Microsoft.Extensions.Options.Options.Create(Options));
         Gateway = new(new PushClientFactory(Handler), Microsoft.Extensions.Options.Options.Create(Options), policy, new ExpoNoAccessToken(), Clock, Delay, Metrics);
-        Coordinator = new(Store, Gateway, Protector, Contexts, Microsoft.Extensions.Options.Options.Create(Radar), policy, Clock);
+        Coordinator = new(Store, Gateway, Protector, Contexts, Microsoft.Extensions.Options.Options.Create(Radar), policy, Clock, NullLogger<RadarPushCoordinator>.Instance);
     }
     public static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK) { Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json") };
     public static HttpResponseMessage Ticket() => Json("{\"data\":{\"status\":\"ok\",\"id\":\"ticket-" + Guid.NewGuid().ToString("N") + "\"}}");

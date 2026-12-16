@@ -186,6 +186,11 @@ public sealed class RadarPushRedisStore(IConnectionMultiplexer redis, IOptions<R
         redis.call('HSET',KEYS[5],'claim',ARGV[11],'claimUntil',now+10000,'status','sending','last',candidate,
             'tokenRevision',revision,'attemptAt',now,'reservation',reservation)
         redis.call('PEXPIRE',KEYS[5],math.min(3660000,s.expiraEmMs-now+60000))
+        -- Uso real do token renova o prazo dele (90 dias, limitado pela credencial),
+        -- para programacao recorrente nao perder o push sem o app revalidar.
+        local ttl = math.min(7776000000,expiry-now)
+        redis.call('PEXPIRE',KEYS[4],ttl)
+        redis.call('PEXPIRE',prefix .. 'push:owner:' .. fp,ttl)
         return 1
         """;
 }
