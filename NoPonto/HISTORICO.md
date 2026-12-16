@@ -191,3 +191,10 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - Main integra exclusivamente os commits de calendario, schema e implementacao das Semi-Rotinas. Build Release completo aprovado (seis avisos preexistentes), 258/258 testes Radar aprovados no Linux, sem ignorados, com PostgreSQL e Redis reais descartaveis; snapshot EF sem diferencas pendentes.
 - SQL idempotente validado em duas aplicacoes locais. Migration 20261116180000_RadarProgramacoes aplicada manualmente em producao antes da troca de imagem, sob lock de deploy e com backup privado do schema. As 24 migrations anteriores foram preservadas; tabelas novas vazias e API anterior saudavel apos a aplicacao.
 - Publicacao segue o workflow existente da main; nenhum frontend, segredo, Compose ou configuracao de producao alterado nesta implementacao. Smoke posterior e identidade da imagem serao conferidos no workflow/servidor.
+
+## 2026-12-16 - Aviso previo: silenciar assinado com processo morto (backend)
+
+- O push do aviso previo passa a carregar `silenciarToken`: token HMAC de escopo unico (instalacao, programacao e ocorrencia fixas, validade ate 1h apos o inicio), assinado com subchave derivada da chave protegida existente do Radar, sem nova variavel de ambiente nem exposicao da credencial da instalacao.
+- Novo `POST /radar/programacoes/{id}/pular-ocorrencia-assinado` com o mesmo gate/rate limit do controller: verifica assinatura e validade e reusa o nucleo idempotente de pulo; repetir nao pula a ocorrencia seguinte e token adulterado/expirado retorna 401 generico. Se a sessao da ocorrencia ja estiver ativa, encerra somente ela via operacao interna `scheduled-end` do store, no mesmo padrao das operacoes `scheduled-*` existentes.
+- Compatibilidade: app antigo ignora o campo novo; o caminho com credencial nao muda. Sem migration, Docker ou producao nesta etapa; deploy do backend deve preceder o APK com receiver nativo.
+- Testes: unidade do token (escopo, expiracao, adulteracao, outra chave) e integracao Postgres/Redis do aviso usando o token do payload. Compilacao/testes nao executados neste ambiente (sem SDK .NET); validar no CI.
