@@ -5,6 +5,24 @@ namespace NoPonto.Application.Radar;
 /// <summary>Texto remoto do Radar. Não altera seleção, validade, deduplicação nem payload técnico.</summary>
 internal static class RadarPushText
 {
+    // Aviso previo do Radar Programado, no mesmo espirito do titulo do Radar
+    // ativo ("Radar · parada") e da notificacao de alarme do Android: titulo
+    // curto com o essencial (nome da programacao e horario), corpo curto e
+    // uma acao so (Silenciar dessa vez, registrada no app). Tocar na
+    // notificacao abre a lista, entao nao ha botao Abrir nem instrucao no
+    // texto. Parada e linhas nao entram: a configuracao guarda so os GUIDs.
+    public static (string Title, string Body) FormatAvisoPrevio(string? nome, string horaLocal, int minutos)
+    {
+        var nomeSeguro = Safe((nome ?? "").Trim(), 64);
+        // Nome padrao gerado pelo app ("Radar 08:00") ou vazio: nao repete o
+        // horario no titulo.
+        var title = nomeSeguro.Length == 0 || nomeSeguro == $"Radar {horaLocal}"
+            ? $"Radar Programado · {horaLocal}"
+            : $"{nomeSeguro} · {horaLocal}";
+        var body = $"Radar Programado começa em {Math.Clamp(minutos, 1, 30)} min";
+        return (title, body);
+    }
+
     public static (string Title, string Body) Format(RadarConteudoCandidato candidate, RadarSessaoResponse session,
         DateTimeOffset now)
     {

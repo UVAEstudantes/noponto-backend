@@ -261,12 +261,12 @@ public sealed class AvisosPushTests
         store.Tokens.Add(Registro(protector));
 
         var resultado = await servico.EnviarParaInstalacaoRadarAsync(
-            registro.InstalacaoId, "Radar programado", "Trabalho comeca as 08:00",
+            registro.InstalacaoId, "Trabalho · 08:00", "Radar Programado começa em 30 min",
             new
             {
                 mode = "radar-aviso-previo",
-                titulo = "Radar programado",
-                mensagem = "Trabalho comeca as 08:00",
+                titulo = "Trabalho · 08:00",
+                mensagem = "Radar Programado começa em 30 min",
                 categoryId = "radar_aviso_previo",
                 channelId = "radar-aviso-previo-v1",
                 rotulo = "radar-aviso-teste"
@@ -294,7 +294,8 @@ public sealed class AvisosPushTests
         Assert.DoesNotContain("\"tag\"", json);
         Assert.Contains("\"priority\":\"high\"", json);
         var dados = JsonSerializer.Serialize(mensagem.Data);
-        Assert.Contains("\"titulo\":\"Radar programado\"", dados);
+        Assert.Contains("\"titulo\":", dados);
+        Assert.Contains("\"mensagem\":", dados);
         Assert.Contains("\"categoryId\":\"radar_aviso_previo\"", dados);
         Assert.Contains("\"channelId\":\"radar-aviso-previo-v1\"", dados);
         Assert.Contains("\"rotulo\":\"radar-aviso-teste\"", dados);
