@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-16 — Radar Programado: excluir ou pausar encerra a sessao da ocorrencia
+
+- Excluir uma programacao cuja ocorrencia ja ativou a sessao de 1h agora encerra essa sessao na hora; antes ela seguia enviando push ate expirar mesmo sem a programacao existir. Pausar (`ativa=false`) faz o mesmo, pelo mesmo caminho.
+- O encerramento usa o id deterministico da sessao da ultima ocorrencia (e o da ocorrencia vencida ainda nao registrada, se o executor falhou entre ativar no Redis e commitar no Postgres) via `IRadarService.EncerrarAsync`: o store so encerra se a sessao corrente tiver exatamente esse id, entao sessao manual ou de outra programacao nao e afetada.
+- O encerramento roda depois do commit da exclusao/pausa e falha nele nao desfaz nem bloqueia a operacao (loga aviso; no pior caso a sessao expira sozinha em ate 1h). Sem migration.
+- Testes novos em `RadarProgramacoesPostgresTests`: excluir encerra a propria sessao e nao afeta outra programacao, excluir nao encerra sessao manual, pausar encerra a propria sessao. Build aprovado (6 avisos preexistentes); `dotnet test` nao conectou ao testhost neste ambiente, entao os testes ainda precisam rodar no CI/ambiente do desenvolvedor (requerem PostgreSQL e Redis descartaveis).
+
 ## 2026-12-16 — Radar Programado: aviso previo e silenciar ocorrencia
 
 - Trinta minutos antes de uma ocorrencia ativa, o worker envia push de aviso previo (mode `radar-aviso-previo`, com programacaoId, nome, hora local e ocorrencia) para o token do Radar da instalacao, reaproveitando gateway Expo, `push:halt` e o limite global compartilhado; o push expira no inicio da ocorrencia e usa rotulo proprio por programacao.
