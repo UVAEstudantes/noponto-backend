@@ -80,6 +80,9 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         if (r.Ativa && existentes.Any(x => x.Id != p.Id && x.Estado == "ativa"
             && RadarAgendaConflitos.Sobrepoe(agenda, Agenda(x), now)))
             throw new RadarException(409, "horarios_sobrepostos");
+        // Pausar tambem encerra a sessao da ocorrencia ja ativada, igual a
+        // excluir; capturado antes de sobrescrever a proxima execucao.
+        var sessoes = id.HasValue && !r.Ativa ? SessoesDaProgramacao(p, now) : [];
         p.Nome = r.Nome.Trim();
         p.Fuso = r.Fuso;
         p.HoraLocal = r.HoraLocal;
@@ -92,6 +95,8 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         else repository.Adicionar(p);
         await repository.SalvarAsync(ct);
         await transaction.CommitAsync(ct);
+        if (sessoes.Length > 0)
+            await EncerrarSessaoDaProgramacaoAsync(credential, p.Id, sessoes, ct);
         return RadarProgramacaoResponse.From(p);
     }
 
@@ -128,8 +133,8 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         Guid[] sessoes, CancellationToken ct)
     {
         // O store so encerra se a sessao corrente tiver exatamente esse id:
-        // sessao manual ou de outra programacao nao e afetada. A exclusao ja
-        // foi commitada, entao falha aqui nao desfaz nem bloqueia a operacao;
+        // sessao manual ou de outra programacao nao e afetada. A exclusao ou
+        // pausa ja foi commitada, entao falha aqui nao desfaz nem bloqueia;
         // no pior caso a sessao expira sozinha em ate 1h.
         foreach (var sessao in sessoes)
         {

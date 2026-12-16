@@ -94,7 +94,7 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
     }
 
     [RadarProgramacoesPostgresFact]
-    public async Task CrudIsolaInstalacoesPreservaRevisaoEPausaSemEncerrarSessao()
+    public async Task CrudIsolaInstalacoesPreservaRevisaoEPausa()
     {
         var owner = await Register();
         var other = await Register();
@@ -257,6 +257,30 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         var corrente = await Radar().ConsultarAsync(Auth(owner), default);
         Assert.Equal(manual.SessaoId, corrente!.SessaoId);
         Assert.Equal("ativa", corrente.Estado);
+    }
+
+    [RadarProgramacoesPostgresFact]
+    public async Task PausarEncerraSessaoDaPropriaOcorrencia()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var service = Service(db);
+        var p = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        clock.Now = DateTimeOffset.UtcNow;
+        var occurrence = clock.Now.AddSeconds(-30);
+        await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, occurrence));
+        db.ChangeTracker.Clear();
+        await Run(owner.InstalacaoId, p.Id);
+        var session = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal("ativa", session!.Estado);
+        var atual = await service.BuscarAsync(Auth(owner), p.Id, default);
+        var pausada = await service.SalvarAsync(Auth(owner), p.Id,
+            Request() with { RevisaoEsperada = atual.Revisao, Ativa = false }, default);
+        Assert.Equal("pausada", pausada.Estado);
+        var encerrada = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(session.SessaoId, encerrada!.SessaoId);
+        Assert.Equal("encerrada", encerrada.Estado);
     }
 
     [RadarProgramacoesPostgresFact]
