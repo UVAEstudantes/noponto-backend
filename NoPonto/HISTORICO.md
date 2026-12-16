@@ -6,6 +6,10 @@
 - Causa raiz provavel do resultado sumir: `HistoricalEtaShadow.Record` descartava o resultado se o lock do sink estivesse ocupado (`sink_contention_drop`), e o teste consulta `Results` em polling de 5ms, disputando o mesmo lock. O lock agora e aguardado (secao curta, purge + enqueue), sem descarte em contencao.
 - Timeouts desse teste sobem de 3s para 15s. Sem mudança de produção nem de asserções; o teste continua falhando se o polling/shadow travar de verdade, só com folga para runner lento.
 
+## 2026-12-16 — Radar: status do push expoe capability nativa
+
+- `GET /radar/instalacao/push` passa a informar `nativeV1` (capability registrada no enrollment), sem expor token. Enrollment criado por build sem a notificacao nativa (ex.: dev client no mesmo pacote `.dev` do APK Radar standalone) mantinha o push legado de titulo/corpo mesmo depois de instalar o build com layout rico, porque o app so comparava o token. Com o campo, o app detecta a divergencia e refaz o enrollment uma vez. Sem migration; campo aditivo, clientes antigos ignoram.
+
 ## 2026-12-16 — Radar Programado: aviso previo somente com dados para os botoes aparecerem
 
 - Causa de os botoes continuarem sem aparecer mesmo com canal e categoria registrados na abertura: o aviso previo ia com titulo/corpo na mensagem Expo, e nesse formato o FCM posta a notificacao direto na bandeja com o app em segundo plano, sem passar pelo servico do app nem pelo builder do expo-notifications, que e quem anexa as acoes da categoria. Icone e canal certos com botoes ausentes era exatamente esse caminho. O Radar ativo nao sofre disso porque o push nativo ja vai somente com dados.

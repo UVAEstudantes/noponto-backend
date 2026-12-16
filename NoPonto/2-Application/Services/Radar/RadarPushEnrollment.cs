@@ -22,8 +22,10 @@ public sealed record RadarPushConfirmationRequest
     [Required, RegularExpression("^[A-F0-9]{64}$")] public string Proof { get; init; } = "";
     public override string ToString() => "RadarPushConfirmationRequest(redacted)";
 }
-/// <summary>Estado mínimo de associação sem token ou challenge.</summary>
-public sealed record RadarPushStatus(bool Registered, bool PossessionConfirmed, long Revision);
+/// <summary>Estado mínimo de associação sem token ou challenge. NativeV1
+/// permite ao app refazer o enrollment quando a capability registrada
+/// diverge da do build atual, sem expor o token.</summary>
+public sealed record RadarPushStatus(bool Registered, bool PossessionConfirmed, long Revision, bool NativeV1 = false);
 
 public sealed class RadarPushEnrollment(IRadarStore store, RadarTokenProtector protector, IExpoPushGateway gateway,
     RadarPushPolicy policy, IOptions<RadarPushOptions> options, TimeProvider clock, IOptions<RadarOptions> radarOptions,
