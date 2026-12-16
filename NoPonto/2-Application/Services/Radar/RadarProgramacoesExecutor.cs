@@ -140,7 +140,9 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         p.UltimoResultado = result;
         p.ProximaExecucaoUtc = p.Estado == "ativa" ? RadarProgramacoesService.Agenda(p).Proxima(now) : null;
         if (p.Estado == "ativa" && p.ProximaExecucaoUtc is null) p.Estado = "concluida";
-        p.Revisao++;
+        // Revisao e da configuracao, nao da execucao: incrementar aqui quebrava
+        // editar/excluir com a lista aberta (revisao_desatualizada). A protecao
+        // contra edicao concorrente segue no servico, sob o mesmo lock.
         await repository.SalvarAsync(ct);
         await transaction.CommitAsync(ct);
     }

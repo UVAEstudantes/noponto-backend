@@ -158,6 +158,9 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         var saved = await db.RadarProgramacoes.SingleAsync();
         Assert.Equal("ativada_sem_push", saved.UltimoResultado);
         Assert.True(saved.ProximaExecucaoUtc > clock.Now);
+        // Execucao nao incrementa a revisao da configuracao: editar com a
+        // revisao que a lista ja tinha continua funcionando.
+        Assert.Equal(p.Revisao, saved.Revisao);
     }
 
     private async Task Run(Guid owner, Guid id)
