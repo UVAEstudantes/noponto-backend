@@ -185,6 +185,35 @@ public sealed class RadarPushTextTests
         Assert.Equal("838 em 3 min · 838 em 7 min", body);
     }
 
+    [Fact]
+    public void AvisoPrevioDestacaNomeEHorarioComCorpoCurto()
+    {
+        var (title, body) = RadarPushText.FormatAvisoPrevio("Teste", "19:50", 30);
+        Assert.Equal("Teste · 19:50", title);
+        Assert.Equal("Radar Programado começa em 30 min", body);
+    }
+
+    [Fact]
+    public void AvisoPrevioComNomePadraoNaoRepeteHorario()
+    {
+        // Nome padrao gerado pelo app quando o usuario nao nomeia.
+        var (title, _) = RadarPushText.FormatAvisoPrevio("Radar 08:00", "08:00", 30);
+        Assert.Equal("Radar Programado · 08:00", title);
+        var (semNome, _) = RadarPushText.FormatAvisoPrevio("  ", "08:00", 30);
+        Assert.Equal("Radar Programado · 08:00", semNome);
+    }
+
+    [Fact]
+    public void AvisoPrevioLimitaMinutosRestantesAJanela()
+    {
+        Assert.Equal("Radar Programado começa em 12 min",
+            RadarPushText.FormatAvisoPrevio("Trabalho", "08:00", 12).Body);
+        Assert.Equal("Radar Programado começa em 30 min",
+            RadarPushText.FormatAvisoPrevio("Trabalho", "08:00", 45).Body);
+        Assert.Equal("Radar Programado começa em 1 min",
+            RadarPushText.FormatAvisoPrevio("Trabalho", "08:00", 0).Body);
+    }
+
     private static RadarConteudoCandidato Select(RadarSessaoResponse session, EventoParadaDto[] events)
         => new RadarSelector(Options.Create(new PhysicalEtaOptions { MaxAgeSeconds = 90 }))
             .Selecionar(session, "Fragoso", events, Now, Now, 45);

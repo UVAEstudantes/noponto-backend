@@ -75,8 +75,10 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
             || execucao?.Resultado != "aviso_previo")
             return;
         var hora = p.HoraLocal.ToString("HH:mm");
-        var titulo = "Radar programado";
-        var mensagem = $"\"{p.Nome}\" começa às {hora}. Toque para abrir ou silenciar dessa vez.";
+        // Minutos restantes de verdade: se o worker atrasar, o corpo nao
+        // promete 30 min que ja passaram.
+        var minutos = (int)Math.Ceiling((occurrence - clock.GetUtcNow()).TotalMinutes);
+        var (titulo, mensagem) = RadarPushText.FormatAvisoPrevio(p.Nome, hora, minutos);
         var rotulo = $"radar-aviso-{id:N}";
         var resultado = await push.EnviarParaInstalacaoRadarAsync(owner,
             titulo, mensagem,

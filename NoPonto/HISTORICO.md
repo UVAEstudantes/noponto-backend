@@ -1,5 +1,11 @@
 # Histórico
 
+## 2026-12-16 — Radar Programado: texto curto e um botao so no aviso previo
+
+- O aviso previo trocou o titulo generico "Radar programado" e o corpo com instrucao ("\"Teste\" começa às 19:50. Toque para abrir ou silenciar dessa vez.") por titulo curto com nome e horario ("Teste · 19:50") e corpo curto ("Radar Programado começa em 30 min", com os minutos restantes de verdade se o worker atrasar), no espirito do titulo do Radar ativo ("Radar · parada") e da notificacao de alarme do Android. Nome padrao do app ("Radar 08:00") nao repete o horario: vira "Radar Programado · 08:00". Parada e linhas nao entram no texto porque a configuracao guarda so os GUIDs.
+- O botao "Abrir" sai da categoria registrada no app: tocar na notificacao ja abre a lista do Radar Programado, e a unica acao fica "Silenciar dessa vez". Payload inalterado alem de titulo/mensagem (mesmos mode, categoryId, channelId e rotulo nos dados), entao app antigo mostra o texto novo com os dois botoes e backend antigo com app novo mostra o texto antigo com um botao so. Sem migration.
+- Testes: texto em `RadarPushTextTests` (nome/horario, nome padrao, minutos limitados a janela), payload em `RadarProgramacoesPostgresTests` e exemplo atualizado em `AvisosPushTests`.
+
 ## 2026-12-16 — CI: folga maior nos timeouts do teste de polling do shadow
 
 - `HistoricalEtaGtfsPollingTests.PollingContinuesWithIndependentShadow` falhava de forma intermitente com `TaskCanceledException`: os `WaitAsync` e o `Until` de 3s estouravam sob carga (reproduzido localmente em execuções repetidas da classe, inclusive na main, sem relação com os diffs dos PRs #123/#124). No CI as 38 classes offline rodam em paralelo, o que amplifica a disputa por CPU.

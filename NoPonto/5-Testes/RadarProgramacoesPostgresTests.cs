@@ -455,17 +455,21 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         await Executor(db, push: push).AvisarAsync(owner.InstalacaoId, p.Id, default);
         var aviso = Assert.Single(push.Avisos);
         Assert.Equal(owner.InstalacaoId, aviso.InstalacaoId);
-        Assert.Contains("Trabalho", aviso.Mensagem);
-        Assert.Contains("08:00", aviso.Mensagem);
+        // Titulo curto com nome e horario, corpo curto: sem instrucao de
+        // toque, porque tocar na notificacao ja abre a lista e a unica
+        // acao registrada no app e Silenciar dessa vez.
+        Assert.Equal("Trabalho · 08:00", aviso.Titulo);
+        Assert.Equal("Radar Programado começa em 30 min", aviso.Mensagem);
         Assert.Equal(ocorrencia, aviso.ValidoAte);
         var dados = JsonSerializer.Serialize(aviso.Dados);
         Assert.Contains("radar-aviso-previo", dados);
         // Somente dados com prioridade alta, como o Radar ativo: titulo,
         // mensagem, categoria sem hifen, canal e rotulo viajam nos dados
-        // para o app montar a notificacao com os botoes.
+        // para o app montar a notificacao com o botao de silenciar.
         Assert.True(aviso.SomenteDados);
         Assert.True(aviso.PrioridadeAlta);
-        Assert.Contains("\"titulo\":\"Radar programado\"", dados);
+        Assert.Contains("\"titulo\":", dados);
+        Assert.Contains("\"mensagem\":", dados);
         Assert.Contains("\"categoryId\":\"radar_aviso_previo\"", dados);
         Assert.Contains("\"channelId\":\"radar-aviso-previo-v1\"", dados);
         Assert.Contains("\"rotulo\":\"radar-aviso-", dados);
