@@ -139,8 +139,13 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         p.UltimaOcorrenciaUtc = occurrence;
         p.UltimoResultado = result;
         p.ProximaExecucaoUtc = p.Estado == "ativa" ? RadarProgramacoesService.Agenda(p).Proxima(now) : null;
-        if (p.Estado == "ativa" && p.ProximaExecucaoUtc is null) p.Estado = "concluida";
-        p.Revisao++;
+        if (p.Estado == "ativa" && p.ProximaExecucaoUtc is null)
+            // Sem proxima ocorrencia, falha que impediu a ativacao nao e
+            // conclusao: fica em erro visivel para o usuario corrigir/repetir.
+            p.Estado = result is "credencial_invalida" or "sessao_ja_ativa" or "perdida" ? "erro" : "concluida";
+        // Revisao e da configuracao, nao da execucao: incrementar aqui quebrava
+        // editar/excluir com a lista aberta (revisao_desatualizada). A protecao
+        // contra edicao concorrente segue no servico, sob o mesmo lock.
         await repository.SalvarAsync(ct);
         await transaction.CommitAsync(ct);
     }

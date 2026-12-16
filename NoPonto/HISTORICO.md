@@ -1,5 +1,14 @@
 # Histórico
 
+## 2026-12-16 — Radar Programado: correcoes pre-release
+
+- Worker processa ocorrencias vencidas antes dos avisos previos: aviso esperando o limite global de push nao atrasa mais a ativacao da sessao.
+- Receipts de push nao queimam cota ociosa: a consulta so cobra quando ha receipt devido, e cobra 1 (uma requisicao ao provedor) em vez de MaxAttempts. Teto padrao de receipts pendentes sobe de 256 para 1024, para a vazao sustentada acompanhar a cota de 60/min.
+- Executor nao incrementa mais a revisao da programacao a cada ocorrencia: revisao e da configuracao, entao editar/excluir com a lista aberta nao quebra mais com `revisao_desatualizada` depois que uma ocorrencia roda. A protecao contra edicao concorrente segue no servico, sob o mesmo lock por instalacao.
+- Programacao de data unica cuja ocorrencia nao ativou (`credencial_invalida`, `sessao_ja_ativa` ou `perdida`) fica em estado `erro` visivel, nao `concluida`.
+- Compose do repositorio alinhado com o servidor: Redis com `--appendonly yes` sem `--save`, e `APPVERSAO__*`, `REPORTES__DISCORDWEBHOOKURL` e `REPORTES__INSTALACOESDEV` declaradas com default vazio. Valores reais continuam so no servidor. Sem migration.
+- Testes: novo cenario Redis de cota de receipts, revisao estavel apos execucao e data unica em erro atualizados. Build completo aprovado (6 avisos preexistentes); `dotnet test` nao conectou ao testhost neste ambiente, entao os testes ainda precisam rodar no CI/ambiente do desenvolvedor (PostgreSQL e Redis descartaveis).
+
 ## 2026-12-16 — Radar Programado: excluir ou pausar encerra a sessao da ocorrencia
 
 - Excluir uma programacao cuja ocorrencia ja ativou a sessao de 1h agora encerra essa sessao na hora; antes ela seguia enviando push ate expirar mesmo sem a programacao existir. Pausar (`ativa=false`) faz o mesmo, pelo mesmo caminho.

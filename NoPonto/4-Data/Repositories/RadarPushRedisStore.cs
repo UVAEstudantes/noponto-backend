@@ -90,8 +90,9 @@ public sealed class RadarPushRedisStore(IConnectionMultiplexer redis, IOptions<R
         if op == 'receipts' then
             prune()
             if redis.call('EXISTS',prefix .. 'push:halt') == 1 then return {} end
-            if not redis.call('SET',prefix .. 'push:receipt-lease',ARGV[8],'NX','PX',30000) then return {} end
-            if not rate(tonumber(ARGV[7])) then return {} end
+            -- Coleta os devidos antes de cobrar cota: polling sem receipt
+            -- devido nao consome o limite global de push.
+            local due = {}
             local result = {}
             for _,id in ipairs(redis.call('ZRANGEBYSCORE',pending,'-inf',now,'LIMIT',0,50)) do
                 local key = prefix .. 'push:receipt:' .. id
@@ -99,10 +100,15 @@ public sealed class RadarPushRedisStore(IConnectionMultiplexer redis, IOptions<R
                 if not who then redis.call('ZREM',pending,id)
                 elseif string.sub(id,1,2) == 'c:' then remove(id,who)
                 else
+                    table.insert(due,id)
                     table.insert(result,{string.sub(id,3),who,redis.call('HGET',key,'fingerprint'),tonumber(redis.call('HGET',key,'revision'))})
-                    redis.call('ZADD',pending,now+60000,id)
                 end
             end
+            if #result == 0 then return {} end
+            if not redis.call('SET',prefix .. 'push:receipt-lease',ARGV[8],'NX','PX',30000) then return {} end
+            -- Uma consulta de receipts e uma requisicao ao provedor: cobra 1.
+            if not rate(1) then return {} end
+            for _,id in ipairs(due) do redis.call('ZADD',pending,now+60000,id) end
             return result
         end
         if op == 'resolve' then

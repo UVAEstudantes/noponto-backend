@@ -158,6 +158,9 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         var saved = await db.RadarProgramacoes.SingleAsync();
         Assert.Equal("ativada_sem_push", saved.UltimoResultado);
         Assert.True(saved.ProximaExecucaoUtc > clock.Now);
+        // Execucao nao incrementa a revisao da configuracao: editar com a
+        // revisao que a lista ja tinha continua funcionando.
+        Assert.Equal(p.Revisao, saved.Revisao);
     }
 
     private async Task Run(Guid owner, Guid id)
@@ -189,7 +192,7 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
     }
 
     [RadarProgramacoesPostgresFact]
-    public async Task SessaoManualConflitaSemSubstituirEDataUnicaConclui()
+    public async Task SessaoManualConflitaSemSubstituirEDataUnicaFicaEmErro()
     {
         var owner = await Register();
         var manual = await Radar().ConfigurarAsync(Auth(owner), RadarCatalog.Request(), true, default);
@@ -203,7 +206,8 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Equal(manual.SessaoId, current!.SessaoId);
         Assert.Equal(manual.ExpiraEm, current.ExpiraEm);
         Assert.Equal("sessao_ja_ativa", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
-        Assert.Equal("concluida", (await db.RadarProgramacoes.SingleAsync()).Estado);
+        // Data unica que nao ativou nao conclui: fica em erro visivel.
+        Assert.Equal("erro", (await db.RadarProgramacoes.SingleAsync()).Estado);
     }
 
     [RadarProgramacoesPostgresFact]

@@ -25,7 +25,9 @@ public sealed class RadarPushOptions
     public Guid ProjectId { get; set; }
     public Guid[] AllowedInstallationIds { get; set; } = [];
     public int MaxRequestsPerMinute { get; set; } = 60;
-    public int MaxPendingReceipts { get; set; } = 256;
+    // Receipt so vence 15 min apos o envio; 1024 pendentes sustentam a cota
+    // de 60/min sem o teto virar o limite de vazao do push.
+    public int MaxPendingReceipts { get; set; } = 1024;
     public int MaxAttempts { get; set; } = 3;
     public int MaxConcurrency { get; set; } = 2;
     public int MinIntervalSeconds { get; set; } = 30;

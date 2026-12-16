@@ -279,6 +279,22 @@ public sealed class RadarPushRedisTests : IAsyncLifetime
     }
 
     [RadarRedisFact]
+    public async Task ReceiptsSemDevidosNaoConsomemCotaEConsultaCobraUm()
+    {
+        await Db.KeyDeleteAsync([Prefix + "push:pending", Prefix + "push:rate", Prefix + "push:receipt-lease"]);
+        Assert.Empty(await store.ReceiptsAsync("idle", default));
+        Assert.False(await Db.KeyExistsAsync(Prefix + "push:rate"));
+        var (_, _, c) = await Create();
+        using var handler = new PushHandler { Response = (_, _) => Task.FromResult(PushFixture.Json("""{"data":{"status":"ok","id":"receipt-rate"}}""")) };
+        Assert.Equal("ticket", await Coordinator(store, handler).ProcessarAsync(c, default));
+        await Db.SortedSetAddAsync(Prefix + "push:pending", "r:receipt-rate", 1);
+        await Db.KeyDeleteAsync([Prefix + "push:rate", Prefix + "push:receipt-lease"]);
+        var receipts = await store.ReceiptsAsync("due", default);
+        Assert.Single(receipts);
+        Assert.Equal(1, (long)await Db.HashGetAsync(Prefix + "push:rate", "count"));
+    }
+
+    [RadarRedisFact]
     public async Task VolumeGlobalRedisEIntervaloMinimoLimitamTentativas()
     {
         options.MaxRequestsPerMinute = 1;
