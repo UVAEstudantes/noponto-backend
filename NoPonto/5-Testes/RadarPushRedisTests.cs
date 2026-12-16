@@ -109,7 +109,7 @@ public sealed class RadarPushRedisTests : IAsyncLifetime
         var stored = await Db.HashGetAsync(Key("push:token", a.InstalacaoId), "encrypted");
         Assert.DoesNotContain(Token(a), stored.ToString());
         Assert.Equal(Token(a), protector.Unprotect(stored.ToString()));
-        Assert.InRange((await Db.KeyTimeToLiveAsync(Key("push:token", a.InstalacaoId)))!.Value.TotalHours, 23.9, 24);
+        Assert.InRange((await Db.KeyTimeToLiveAsync(Key("push:token", a.InstalacaoId)))!.Value.TotalDays, 89.9, 90);
         var collision = await Assert.ThrowsAsync<RadarException>(() => tokens.AssociarAsync(Auth(b), new() { ExpoPushToken = Token(a) }, default));
         Assert.Equal(409, collision.Status);
         Assert.Equal(RadarTokenProtector.Fingerprint(Token(b)), (await store.CarregarAsync(b.InstalacaoId, default))!.Fingerprint);
@@ -119,6 +119,19 @@ public sealed class RadarPushRedisTests : IAsyncLifetime
         await tokens.RemoverAsync(Auth(a), default); await tokens.RemoverAsync(Auth(a), default);
         Assert.False(await Db.KeyExistsAsync(Key("push:token", a.InstalacaoId)));
         Assert.Null(await store.CarregarAsync(a.InstalacaoId, default));
+    }
+
+    [RadarRedisFact]
+    public async Task ClaimDeEnvioRenovaPrazoDoToken()
+    {
+        var (a, _, _) = await Create();
+        var snapshot = (await store.CarregarAsync(a.InstalacaoId, default))!;
+        // Simula token perto de vencer: o uso no dispatch deve devolver os 90 dias.
+        await Db.KeyExpireAsync(Key("push:token", a.InstalacaoId), TimeSpan.FromHours(1));
+        await Db.KeyExpireAsync(Prefix + "push:owner:" + snapshot.Fingerprint, TimeSpan.FromHours(1));
+        Assert.True(await store.ClaimAsync(snapshot, "ttl-renew", default));
+        Assert.InRange((await Db.KeyTimeToLiveAsync(Key("push:token", a.InstalacaoId)))!.Value.TotalDays, 89.9, 90);
+        Assert.InRange((await Db.KeyTimeToLiveAsync(Prefix + "push:owner:" + snapshot.Fingerprint))!.Value.TotalDays, 89.9, 90);
     }
 
     [RadarRedisFact]

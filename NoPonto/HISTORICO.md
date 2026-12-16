@@ -1,5 +1,9 @@
 # Histórico
 
+## 2026-12-16 — Radar Programado: resiliencia a expiracao e restart do Redis
+
+- Token de push do Radar passa de 24h para 90 dias de TTL (igual ao token de Avisos), limitado pela validade da credencial da instalacao; renovar a credencial e usar o token num envio (claim do dispatch) renovam o prazo. Quem so tem programacao e nao abre o app nao perde mais o push em silencio apos um dia.
+
 ## 2026-12-16 — Reportes: pacote de diagnostico
 
 - Reporte ganha diagnostico opcional em colunas separadas: bateria percentual/carregando/modo economia, tipo de rede, ultima funcionalidade, fluxo de logs (ate 4000), permissao de notificacao, tema, escala da fonte e tamanho da tela; aceitos e validados no `POST /reportes` e expostos no admin.
