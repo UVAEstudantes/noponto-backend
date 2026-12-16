@@ -39,7 +39,8 @@ public sealed record RadarPularOcorrenciaResponse(Guid ProgramacaoId, DateTimeOf
     bool Pulada, string Estado, DateTimeOffset? ProximaExecucaoUtc);
 
 public sealed class RadarProgramacoesService(IRadarService auth, RadarService radar,
-    RadarProgramacoesRepository repository, TimeProvider clock)
+    RadarProgramacoesRepository repository, TimeProvider clock,
+    ILogger<RadarProgramacoesService>? logger = null)
 {
     public async Task<RadarProgramacaoResponse> BuscarAsync(string credential, Guid id, CancellationToken ct)
     {
@@ -79,6 +80,9 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         if (r.Ativa && existentes.Any(x => x.Id != p.Id && x.Estado == "ativa"
             && RadarAgendaConflitos.Sobrepoe(agenda, Agenda(x), now)))
             throw new RadarException(409, "horarios_sobrepostos");
+        // Pausar tambem encerra a sessao da ocorrencia ja ativada, igual a
+        // excluir; capturado antes de sobrescrever a proxima execucao.
+        var sessoes = id.HasValue && !r.Ativa ? SessoesDaProgramacao(p, now) : [];
         p.Nome = r.Nome.Trim();
         p.Fuso = r.Fuso;
         p.HoraLocal = r.HoraLocal;
@@ -91,6 +95,8 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         else repository.Adicionar(p);
         await repository.SalvarAsync(ct);
         await transaction.CommitAsync(ct);
+        if (sessoes.Length > 0)
+            await EncerrarSessaoDaProgramacaoAsync(credential, p.Id, sessoes, ct);
         return RadarProgramacaoResponse.From(p);
     }
 
@@ -101,9 +107,45 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         var p = await repository.BuscarAsync(owner.InstalacaoId, id, ct);
         if (p is null) return;
         if (p.Revisao != revisao) throw new RadarException(409, "revisao_desatualizada");
+        var sessoes = SessoesDaProgramacao(p, clock.GetUtcNow());
         repository.Remover(p);
         await repository.SalvarAsync(ct);
         await transaction.CommitAsync(ct);
+        // Excluir tambem encerra a sessao da ocorrencia ja ativada, senao ela
+        // segue enviando push ate expirar mesmo sem a programacao existir.
+        await EncerrarSessaoDaProgramacaoAsync(credential, id, sessoes, ct);
+    }
+
+    // Sessao deterministica da ultima ocorrencia registrada e, se houver
+    // ocorrencia vencida ainda nao registrada (falha entre ativar no Redis e
+    // commitar no Postgres), tambem a dela.
+    private static Guid[] SessoesDaProgramacao(RadarProgramacao p, DateTimeOffset now)
+    {
+        var sessoes = new List<Guid>();
+        if (p.UltimaOcorrenciaUtc is { } ultima)
+            sessoes.Add(RadarProgramacoesExecutor.SessaoId(p.Id, ultima));
+        if (p.ProximaExecucaoUtc is { } proxima && proxima <= now && proxima != p.UltimaOcorrenciaUtc)
+            sessoes.Add(RadarProgramacoesExecutor.SessaoId(p.Id, proxima));
+        return [.. sessoes];
+    }
+
+    private async Task EncerrarSessaoDaProgramacaoAsync(string credential, Guid programacaoId,
+        Guid[] sessoes, CancellationToken ct)
+    {
+        // O store so encerra se a sessao corrente tiver exatamente esse id:
+        // sessao manual ou de outra programacao nao e afetada. A exclusao ou
+        // pausa ja foi commitada, entao falha aqui nao desfaz nem bloqueia;
+        // no pior caso a sessao expira sozinha em ate 1h.
+        foreach (var sessao in sessoes)
+        {
+            try { await auth.EncerrarAsync(credential, sessao, ct); }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                logger?.LogWarning(e,
+                    "Radar programacao {ProgramacaoId}: falha ao encerrar sessao da ocorrencia.",
+                    programacaoId);
+            }
+        }
     }
 
     // Silencia so a proxima ocorrencia: marca a linha da ocorrencia como
