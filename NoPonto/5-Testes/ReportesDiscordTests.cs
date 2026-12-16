@@ -18,6 +18,18 @@ public sealed class ReportesDiscordTests
         VersaoApp = "1.6.0-beta",
         Plataforma = "android",
         Contexto = "mapa",
+        ModeloAparelho = "Redmi Note 10 Pro",
+        VersaoSistema = "Android 13",
+        BateriaPercentual = 23,
+        BateriaCarregando = false,
+        ModoEconomiaBateria = true,
+        TipoRede = "dados",
+        UltimaFuncionalidade = "mapa",
+        FluxoLogs = "abriu mapa; tocou parada",
+        PermissaoNotificacao = "concedida",
+        Tema = "escuro",
+        EscalaFonte = 1.15,
+        TamanhoTela = "1080x2400",
         Estado = "novo",
         CriadoEm = new DateTimeOffset(2026, 12, 15, 23, 0, 0, TimeSpan.Zero),
     };
@@ -50,9 +62,9 @@ public sealed class ReportesDiscordTests
             Options.Create(new ReportesOptions { DiscordWebhookUrl = url }));
 
     [Theory]
-    [InlineData("problema", "Novo problema reportado no NoPonto", 0xEF4444)]
-    [InlineData("sugestao", "Nova sugestão no NoPonto", 0xFFC107)]
-    [InlineData("outro", "Novo reporte no NoPonto", 0x8E8E93)]
+    [InlineData("problema", "Novo problema", 0xEF4444)]
+    [InlineData("sugestao", "Nova sugestão", 0xFFC107)]
+    [InlineData("outro", "Novo reporte", 0x8E8E93)]
     public void PayloadTemTituloECorPorTipo(string tipo, string titulo, int cor)
     {
         var reporte = ReporteExemplo(tipo);
@@ -62,31 +74,36 @@ public sealed class ReportesDiscordTests
         Assert.Equal("NoPonto Reportes", raiz.GetProperty("username").GetString());
         Assert.Empty(raiz.GetProperty("allowed_mentions").GetProperty("parse").EnumerateArray());
         var embed = raiz.GetProperty("embeds")[0];
-        Assert.Equal(titulo, embed.GetProperty("title").GetString());
+        Assert.Equal(titulo, embed.GetProperty("author").GetProperty("name").GetString());
+        Assert.Equal("Onibus nao passou", embed.GetProperty("title").GetString());
+        Assert.Equal("Esperei 40 minutos na parada.",
+            embed.GetProperty("description").GetString());
         Assert.Equal(cor, embed.GetProperty("color").GetInt32());
-        Assert.Contains(reporte.Id.ToString(),
+        Assert.Contains(reporte.Id.ToString()[..8],
             embed.GetProperty("footer").GetProperty("text").GetString());
         var campos = embed.GetProperty("fields").EnumerateArray()
             .ToDictionary(c => c.GetProperty("name").GetString()!,
                 c => c.GetProperty("value").GetString());
-        Assert.Equal("Onibus nao passou", campos["Título"]);
         Assert.Equal("1.6.0-beta", campos["Versão do app"]);
-        Assert.Equal("android", campos["Plataforma"]);
-        Assert.Equal("mapa", campos["Contexto"]);
+        Assert.Equal("Redmi Note 10 Pro", campos["Aparelho"]);
+        Assert.Equal("Android 13", campos["Sistema"]);
+        Assert.Equal("Dados móveis", campos["Rede"]);
+        Assert.Equal(4, campos.Count);
+        Assert.DoesNotContain("Bateria", campos.Keys);
+        Assert.DoesNotContain("Plataforma", campos.Keys);
+        Assert.DoesNotContain("Contexto", campos.Keys);
     }
 
     [Fact]
     public void PayloadTruncaDescricaoLonga()
     {
         var reporte = ReporteExemplo();
-        reporte.Texto = new string('a', 2000);
+        reporte.Texto = new string('a', 5000);
         using var doc = JsonDocument.Parse(
             JsonSerializer.Serialize(NotificadorReportesDiscord.MontarPayload(reporte)));
         var descricao = doc.RootElement.GetProperty("embeds")[0]
-            .GetProperty("fields").EnumerateArray()
-            .First(c => c.GetProperty("name").GetString() == "Descrição")
-            .GetProperty("value").GetString()!;
-        Assert.True(descricao.Length <= 1024);
+            .GetProperty("description").GetString()!;
+        Assert.True(descricao.Length <= 4096);
         Assert.EndsWith("…", descricao);
     }
 

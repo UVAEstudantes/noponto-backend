@@ -11,7 +11,13 @@ public sealed class ReportesServiceTests
     {
         var pedido = new CriarReporteRequest(
             "sugestao", "Mapa mais rapido", "Onibus nao passou",
-            "1.6.0-beta", "android", "linha 855, parada A");
+            "1.6.0-beta", "android", "linha 855, parada A",
+            ModeloAparelho: "Redmi Note 10 Pro", VersaoSistema: "Android 13",
+            BateriaPercentual: 23, BateriaCarregando: false,
+            ModoEconomiaBateria: true, TipoRede: "wifi",
+            UltimaFuncionalidade: "mapa", FluxoLogs: "abriu mapa; tocou parada",
+            PermissaoNotificacao: "concedida", Tema: "escuro",
+            EscalaFonte: 1.15, TamanhoTela: "1080x2400");
         Assert.Empty(ReportesService.Validar(pedido));
     }
 
@@ -40,8 +46,14 @@ public sealed class ReportesServiceTests
     {
         var pedido = new CriarReporteRequest(
             "problema", new string('a', 121), new string('b', 1001),
-            new string('c', 41), new string('d', 41), new string('e', 501));
-        Assert.Equal(5, ReportesService.Validar(pedido).Count);
+            new string('c', 41), new string('d', 41), new string('e', 501),
+            ModeloAparelho: new string('f', 81), VersaoSistema: new string('g', 41),
+            BateriaPercentual: 101, TipoRede: "satelite",
+            UltimaFuncionalidade: new string('h', 121),
+            FluxoLogs: new string('i', 4001),
+            PermissaoNotificacao: new string('j', 31), Tema: "azul",
+            EscalaFonte: 4, TamanhoTela: new string('k', 31));
+        Assert.Equal(15, ReportesService.Validar(pedido).Count);
     }
 
     [Theory]
