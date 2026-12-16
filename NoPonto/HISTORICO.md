@@ -1,5 +1,10 @@
 # Histórico
 
+## 2026-12-15 — Reportes: aparelho, sistema e embed do Discord
+
+- Reporte ganha `ModeloAparelho` (ate 80) e `VersaoSistema` (ate 40) opcionais, aceitos no `POST /reportes`, expostos no admin e persistidos pela migration `20261216030000_ReportesAparelho` (aplicacao manual em producao, como as anteriores).
+- Embed do Discord reorganizado: prefixo por tipo no autor, titulo do reporte como titulo, descricao no corpo do embed e campos inline de versao do app, plataforma, contexto, aparelho e sistema; rodape com ID curto. Cor por tipo, mencoes desativadas e truncamentos seguros mantidos.
+
 ## 2026-12-15 — Reportes: aviso no Discord via webhook
 
 - Reporte novo tambem avisa um canal do Discord por webhook (`Reportes:DiscordWebhookUrl`, env `REPORTES__DISCORDWEBHOOKURL`), alem do log estruturado e do push as instalacoes dev; sem URL configurada, nada muda.
