@@ -49,6 +49,19 @@ public sealed class RadarTokenProtector : IDisposable
         { throw new RadarException(409, "push_token_exige_novo_cadastro"); }
     }
     public static string Fingerprint(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    // HMAC com subchave por dominio: assinar nao reusa a chave de
+    // criptografia dos tokens de push nem vaza material dela.
+    internal byte[] AssinarDominio(string dominio, string valor)
+    {
+        using var derivacao = new HMACSHA256(key);
+        var subchave = derivacao.ComputeHash(Encoding.UTF8.GetBytes(dominio));
+        try
+        {
+            using var hmac = new HMACSHA256(subchave);
+            return hmac.ComputeHash(Encoding.UTF8.GetBytes(valor));
+        }
+        finally { CryptographicOperations.ZeroMemory(subchave); }
+    }
     public void Dispose() => CryptographicOperations.ZeroMemory(key);
 }
 

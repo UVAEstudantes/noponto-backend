@@ -38,8 +38,19 @@ public sealed record RadarPularOcorrenciaRequest
 public sealed record RadarPularOcorrenciaResponse(Guid ProgramacaoId, DateTimeOffset? OcorrenciaUtc,
     bool Pulada, string Estado, DateTimeOffset? ProximaExecucaoUtc);
 
+// Pulo pelo botao Silenciar com o processo morto: sem credencial, o token
+// assinado do aviso previo autoriza somente esta ocorrencia (ver
+// RadarAvisoPrevioToken). ToString redigido para o token nao ir a log.
+public sealed record RadarPularOcorrenciaAssinadoRequest
+{
+    public DateTimeOffset OcorrenciaUtc { get; init; }
+    public string Token { get; init; } = "";
+    public override string ToString() => "RadarPularOcorrenciaAssinadoRequest(redacted)";
+}
+
 public sealed class RadarProgramacoesService(IRadarService auth, RadarService radar,
     RadarProgramacoesRepository repository, TimeProvider clock,
+    RadarTokenProtector protector,
     ILogger<RadarProgramacoesService>? logger = null)
 {
     public async Task<RadarProgramacaoResponse> BuscarAsync(string credential, Guid id, CancellationToken ct)
@@ -129,8 +140,13 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         return [.. sessoes];
     }
 
-    private async Task EncerrarSessaoDaProgramacaoAsync(string credential, Guid programacaoId,
+    private Task EncerrarSessaoDaProgramacaoAsync(string credential, Guid programacaoId,
         Guid[] sessoes, CancellationToken ct)
+        => EncerrarSessaoDaProgramacaoAsync(
+            sessao => auth.EncerrarAsync(credential, sessao, ct), programacaoId, sessoes);
+
+    private async Task EncerrarSessaoDaProgramacaoAsync(Func<Guid, Task> encerrar,
+        Guid programacaoId, Guid[] sessoes)
     {
         // O store so encerra se a sessao corrente tiver exatamente esse id:
         // sessao manual ou de outra programacao nao e afetada. A exclusao ou
@@ -138,7 +154,7 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         // no pior caso a sessao expira sozinha em ate 1h.
         foreach (var sessao in sessoes)
         {
-            try { await auth.EncerrarAsync(credential, sessao, ct); }
+            try { await encerrar(sessao); }
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 logger?.LogWarning(e,
@@ -160,11 +176,35 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         RadarPularOcorrenciaRequest? request, CancellationToken ct)
     {
         var owner = await auth.InstalacaoAsync(credential, false, ct);
+        return await PularOcorrenciaCoreAsync(owner.InstalacaoId, id, request,
+            sessao => auth.EncerrarAsync(credential, sessao, ct), ct);
+    }
+
+    // Mesmo pulo, autenticado pelo token assinado do aviso previo: o
+    // receiver nativo chama com o processo morto, sem a credencial. O
+    // token fixa instalacao, programacao e ocorrencia; fora disso, 401
+    // generico sem revelar qual parte falhou.
+    public async Task<RadarPularOcorrenciaResponse> PularOcorrenciaAssinadoAsync(Guid id,
+        RadarPularOcorrenciaAssinadoRequest? request, CancellationToken ct)
+    {
+        var instalacaoId = request is null ? null
+            : RadarAvisoPrevioToken.Validar(protector, request.Token, id,
+                request.OcorrenciaUtc, clock.GetUtcNow());
+        if (instalacaoId is not { } owner || request is null)
+            throw new RadarException(401, "token_silenciar_invalido");
+        return await PularOcorrenciaCoreAsync(owner, id,
+            new() { OcorrenciaUtc = request.OcorrenciaUtc },
+            sessao => auth.EncerrarSessaoProgramacaoAsync(owner, sessao, ct), ct);
+    }
+
+    private async Task<RadarPularOcorrenciaResponse> PularOcorrenciaCoreAsync(Guid ownerId, Guid id,
+        RadarPularOcorrenciaRequest? request, Func<Guid, Task> encerrarSessao, CancellationToken ct)
+    {
         RadarPularOcorrenciaResponse resposta;
         Guid? sessaoParaEncerrar = null;
-        await using (var transaction = await repository.BloquearInstalacaoAsync(owner.InstalacaoId, ct))
+        await using (var transaction = await repository.BloquearInstalacaoAsync(ownerId, ct))
         {
-            var p = await repository.BuscarAsync(owner.InstalacaoId, id, ct)
+            var p = await repository.BuscarAsync(ownerId, id, ct)
                 ?? throw new RadarException(404, "programacao_inexistente");
             RadarPularOcorrenciaResponse Resposta(bool pulada, DateTimeOffset? ocorrencia)
                 => new(p.Id, ocorrencia, pulada, p.Estado, p.ProximaExecucaoUtc);
@@ -228,7 +268,7 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
             }
         }
         if (sessaoParaEncerrar is { } sessao)
-            await EncerrarSessaoDaProgramacaoAsync(credential, id, [sessao], ct);
+            await EncerrarSessaoDaProgramacaoAsync(encerrarSessao, id, [sessao]);
         return resposta;
     }
 

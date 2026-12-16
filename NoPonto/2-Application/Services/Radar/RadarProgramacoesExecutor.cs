@@ -11,7 +11,8 @@ namespace NoPonto.Application.Radar;
 
 public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgramacoesRepository repository,
     RadarService radar, IRadarStore store, IOptions<RadarOptions> options, TimeProvider clock,
-    ILogger<RadarProgramacoesExecutor> logger, IAvisosPushDispatcher? push = null)
+    ILogger<RadarProgramacoesExecutor> logger, RadarTokenProtector protector,
+    IAvisosPushDispatcher? push = null)
 {
     // Antecedencia do aviso de que a programacao vai comecar.
     internal static readonly TimeSpan AntecedenciaAviso = TimeSpan.FromMinutes(30);
@@ -92,7 +93,11 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                 mensagem,
                 categoryId = CategoriaAvisoPrevio,
                 channelId = CanalAvisoPrevio,
-                rotulo
+                rotulo,
+                // Token escopado so para pular esta ocorrencia: o receiver
+                // nativo executa o Silenciar com o processo morto, sem a
+                // credencial da instalacao. App antigo ignora o campo.
+                silenciarToken = RadarAvisoPrevioToken.Criar(protector, owner, id, occurrence)
             },
             occurrence, rotulo, ct, somenteDados: true, prioridadeAlta: true);
         logger.LogInformation(

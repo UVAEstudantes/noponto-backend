@@ -57,6 +57,10 @@ public interface IRadarService
     Task<RadarSessaoResponse?> ConsultarAsync(string authorization, CancellationToken ct);
     Task<RadarSessaoResponse> ConfigurarAsync(string authorization, RadarConfigurarRequest request, bool ativar, CancellationToken ct);
     Task EncerrarAsync(string authorization, Guid sessaoId, CancellationToken ct);
+    // Interno: encerra somente a sessao deterministica de uma ocorrencia
+    // silenciada pelo token assinado do aviso previo, sem credencial. Nunca
+    // exposto por endpoint; quem chama ja verificou a assinatura.
+    Task EncerrarSessaoProgramacaoAsync(Guid instalacaoId, Guid sessaoId, CancellationToken ct);
     Task RevogarAsync(string authorization, CancellationToken ct);
 }
 
@@ -105,6 +109,8 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
 
     public async Task EncerrarAsync(string authorization, Guid sessaoId, CancellationToken ct)
         => await Call(Parse(authorization) with { Operacao = "end", SessaoId = sessaoId }, ct);
+    public async Task EncerrarSessaoProgramacaoAsync(Guid instalacaoId, Guid sessaoId, CancellationToken ct)
+        => await Call(new("scheduled-end", instalacaoId, "", SessaoId: sessaoId), ct);
     public async Task RevogarAsync(string authorization, CancellationToken ct)
         => await Call(Parse(authorization) with { Operacao = "revoke" }, ct);
 
