@@ -25,17 +25,21 @@ public sealed class ReportesOptions
             .ToList();
 }
 
-// Avisa os desenvolvedores de reporte novo: log estruturado sempre e push
-// direcionado as instalacoes dev configuradas, sem bloquear a criacao.
+// Avisa os desenvolvedores de reporte novo: log estruturado sempre, push
+// direcionado as instalacoes dev e webhook do Discord, quando configurados,
+// sem bloquear a criacao.
 public sealed class NotificadorReportesPush(
     NotificadorReportesLog log,
     IAvisosPushDispatcher push,
     IOptions<ReportesOptions> options,
+    NotificadorReportesDiscord? discord = null,
     ILogger<NotificadorReportesPush>? logger = null) : INotificadorReportes
 {
     public async Task NotificarNovoAsync(Reporte reporte, CancellationToken ct = default)
     {
         await log.NotificarNovoAsync(reporte, ct);
+        if (discord is not null)
+            await discord.NotificarNovoAsync(reporte, ct);
         var devs = options.Value.InstalacoesDevValidas();
         if (devs.Count == 0)
             return;
