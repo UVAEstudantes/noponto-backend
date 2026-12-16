@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-15 — Reportes de problema (fatia 3)
+
+- `POST /reportes` publico recebe reporte do usuario (texto obrigatorio ate 1000 caracteres, contato/contexto opcionais com limite, versaoApp/plataforma automaticos) e responde 201 com o id; estado inicial `novo`.
+- Gestao na secao admin do Swagger: `GET /admin/reportes` paginado (`pagina`/`tamanho`, total em `X-Total-Count`, filtro opcional `estado`), `PATCH /admin/reportes/{id}` para `novo`/`lido`/`resolvido` e `DELETE /admin/reportes/{id}`.
+- Tabela `Reportes` com migration `20261215210000_Reportes`; em producao a migration e manual (a API bloqueia startup com migration pendente).
+- Notificacao aos desenvolvedores: ponto de extensao `INotificadorReportes`; a implementacao atual escreve log estruturado em nivel de aviso, sem canal externo configurado.
+
 ## 2026-12-15 — Avisos: enrollment proprio de dispositivo
 
 - `POST /avisos/dispositivo` publico registra o token Expo do aparelho para push de avisos, independente do Radar; `DELETE /avisos/dispositivo` remove. Corpo: `token`, `plataforma`, `versaoApp`.
