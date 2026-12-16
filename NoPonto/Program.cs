@@ -230,6 +230,8 @@ builder.Services.AddScoped<NoPonto.Application.Avisos.IAvisosPushDispatcher,
     NoPonto.Application.Avisos.AvisosPushService>();
 builder.Services.AddScoped<NoPonto.Application.Avisos.AvisosService>();
 builder.Services.AddScoped<NoPonto.Application.Avisos.AvisosDispositivoService>();
+builder.Services.AddScoped<NoPonto.Application.Reportes.ReportesService>();
+builder.Services.AddSingleton<NoPonto.Application.Reportes.INotificadorReportes, NoPonto.Application.Reportes.NotificadorReportesLog>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddOptions<NoPonto.Application.Health.HealthStatusOptions>()
     .Bind(builder.Configuration.GetSection(NoPonto.Application.Health.HealthStatusOptions.Section))
