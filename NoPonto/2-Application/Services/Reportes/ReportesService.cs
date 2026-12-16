@@ -1,0 +1,149 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using NoPonto.Application.DTOs.Reportes;
+using NoPonto.Domain.Entities;
+
+namespace NoPonto.Application.Reportes;
+
+// Ponto de extensao para avisar os desenvolvedores de reporte novo.
+// Hoje a implementacao registrada so escreve log estruturado; trocar por
+// e-mail/push/issue nao muda o fluxo de criacao.
+public interface INotificadorReportes
+{
+    Task NotificarNovoAsync(Reporte reporte, CancellationToken ct = default);
+}
+
+public sealed class NotificadorReportesLog(ILogger<NotificadorReportesLog> logger)
+    : INotificadorReportes
+{
+    public Task NotificarNovoAsync(Reporte reporte, CancellationToken ct = default)
+    {
+        logger.LogWarning(
+            "Reporte novo {ReporteId} estado={Estado} versaoApp={VersaoApp} plataforma={Plataforma} contexto={Contexto} texto={Texto}",
+            reporte.Id, reporte.Estado, reporte.VersaoApp, reporte.Plataforma,
+            reporte.Contexto, reporte.Texto);
+        return Task.CompletedTask;
+    }
+}
+
+// Reportes de problema: escrita publica validada, leitura/gestao administrativa.
+public sealed class ReportesService(
+    TransporteDbContext? db = null,
+    TimeProvider? clock = null,
+    INotificadorReportes? notificador = null,
+    ILogger<ReportesService>? logger = null)
+{
+    public static readonly string[] EstadosValidos = ["novo", "lido", "resolvido"];
+
+    private TimeProvider Clock => clock ?? TimeProvider.System;
+
+    public static IReadOnlyList<string> Validar(CriarReporteRequest pedido)
+    {
+        var erros = new List<string>();
+        if (string.IsNullOrWhiteSpace(pedido.Texto))
+            erros.Add("Texto e obrigatorio.");
+        else if (pedido.Texto.Trim().Length > 1000)
+            erros.Add("Texto deve ter no maximo 1000 caracteres.");
+        if (pedido.Contato?.Trim().Length > 200)
+            erros.Add("Contato deve ter no maximo 200 caracteres.");
+        if (pedido.Contexto?.Trim().Length > 500)
+            erros.Add("Contexto deve ter no maximo 500 caracteres.");
+        if (pedido.VersaoApp?.Trim().Length > 40)
+            erros.Add("VersaoApp deve ter no maximo 40 caracteres.");
+        if (pedido.Plataforma?.Trim().Length > 40)
+            erros.Add("Plataforma deve ter no maximo 40 caracteres.");
+        return erros;
+    }
+
+    public static bool EstadoValido(string? estado) =>
+        estado is not null && EstadosValidos.Contains(estado.Trim().ToLowerInvariant());
+
+    // Retorna o id criado ou a lista de erros de validacao.
+    public async Task<(ReporteCriadoDto? Criado, IReadOnlyList<string> Erros)> CriarAsync(
+        CriarReporteRequest pedido, CancellationToken ct = default)
+    {
+        var erros = Validar(pedido);
+        if (erros.Count > 0 || db is null)
+            return (null, erros.Count > 0 ? erros : ["Banco indisponivel."]);
+
+        var reporte = new Reporte
+        {
+            Id = Guid.NewGuid(),
+            Texto = pedido.Texto!.Trim(),
+            Contato = Limpar(pedido.Contato),
+            VersaoApp = Limpar(pedido.VersaoApp),
+            Plataforma = Limpar(pedido.Plataforma),
+            Contexto = Limpar(pedido.Contexto),
+            Estado = "novo",
+            CriadoEm = Clock.GetUtcNow(),
+        };
+        db.Reportes.Add(reporte);
+        await db.SaveChangesAsync(ct);
+
+        // Falha ao notificar nao desfaz o reporte.
+        try
+        {
+            if (notificador is not null)
+                await notificador.NotificarNovoAsync(reporte, ct);
+        }
+        catch (Exception ex)
+        {
+            logger?.LogWarning(ex, "Falha ao notificar reporte novo {ReporteId}.", reporte.Id);
+        }
+        return (new ReporteCriadoDto(reporte.Id.ToString()), []);
+    }
+
+    public async Task<(IReadOnlyList<ReporteAdminDto> Itens, int Total)> ListarAsync(
+        int pagina = 1, int tamanho = 20, string? estado = null, CancellationToken ct = default)
+    {
+        if (db is null)
+            return ([], 0);
+        var consulta = db.Reportes.AsNoTracking();
+        if (EstadoValido(estado))
+            consulta = consulta.Where(r => r.Estado == estado!.Trim().ToLowerInvariant());
+        var total = await consulta.CountAsync(ct);
+        var paginaValida = Math.Max(pagina, 1);
+        var tamanhoValido = Math.Clamp(tamanho, 1, 100);
+        var itens = await consulta
+            .OrderByDescending(r => r.CriadoEm)
+            .Skip((paginaValida - 1) * tamanhoValido)
+            .Take(tamanhoValido)
+            .ToListAsync(ct);
+        return (itens.Select(ParaAdmin).ToList(), total);
+    }
+
+    // Retorna o reporte atualizado, null se nao existe; erros se estado invalido.
+    public async Task<(ReporteAdminDto? Reporte, IReadOnlyList<string> Erros)> AtualizarEstadoAsync(
+        Guid id, string? estado, CancellationToken ct = default)
+    {
+        if (!EstadoValido(estado))
+            return (null, [$"Estado deve ser um de: {string.Join(", ", EstadosValidos)}."]);
+        if (db is null)
+            return (null, ["Banco indisponivel."]);
+        var reporte = await db.Reportes.FirstOrDefaultAsync(r => r.Id == id, ct);
+        if (reporte is null)
+            return (null, []);
+        reporte.Estado = estado!.Trim().ToLowerInvariant();
+        await db.SaveChangesAsync(ct);
+        return (ParaAdmin(reporte), []);
+    }
+
+    public async Task<bool> RemoverAsync(Guid id, CancellationToken ct = default)
+    {
+        if (db is null)
+            return false;
+        var reporte = await db.Reportes.FirstOrDefaultAsync(r => r.Id == id, ct);
+        if (reporte is null)
+            return false;
+        db.Reportes.Remove(reporte);
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    private static string? Limpar(string? valor) =>
+        string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();
+
+    private static ReporteAdminDto ParaAdmin(Reporte r) => new(
+        r.Id.ToString(), r.Texto, r.Contato, r.VersaoApp, r.Plataforma,
+        r.Contexto, r.Estado, r.CriadoEm);
+}

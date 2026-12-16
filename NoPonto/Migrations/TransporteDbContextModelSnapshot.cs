@@ -74,6 +74,53 @@ namespace NoPonto.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NoPonto.Domain.Entities.Reporte", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Contato")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Contexto")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("novo");
+
+                    b.Property<string>("Plataforma")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Texto")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("VersaoApp")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Estado", "CriadoEm");
+
+                    b.ToTable("Reportes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Reportes_Estado", "\"Estado\" IN ('novo','lido','resolvido')");
+                        });
+                });
+
             modelBuilder.Entity("NoPonto.Domain.Entities.EventoViagemPersistido", b =>
                 {
                     b.Property<string>("EventId")

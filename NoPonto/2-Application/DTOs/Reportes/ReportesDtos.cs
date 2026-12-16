@@ -1,0 +1,26 @@
+namespace NoPonto.Application.DTOs.Reportes;
+
+// Envio de reporte pelo app; contexto e automatico (tela/linha/parada).
+public sealed record CriarReporteRequest(
+    string? Texto,
+    string? Contato,
+    string? VersaoApp,
+    string? Plataforma,
+    string? Contexto);
+
+// Confirmacao de recebimento devolvida ao app.
+public sealed record ReporteCriadoDto(string Id);
+
+// Reporte como a administracao o ve.
+public sealed record ReporteAdminDto(
+    string Id,
+    string Texto,
+    string? Contato,
+    string? VersaoApp,
+    string? Plataforma,
+    string? Contexto,
+    string Estado,
+    DateTimeOffset CriadoEm);
+
+// Mudanca de estado pela administracao: novo, lido ou resolvido.
+public sealed record AtualizarEstadoReporteRequest(string? Estado);
