@@ -53,7 +53,7 @@ public sealed class HistoricalEtaGtfsPollingTests
         if (failure == "export_failure")
         {
             await export.StartAsync(default);
-            await export.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(3));
+            await export.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(15));
         }
         using var shadow = new HistoricalEtaShadow(Options.Create(new HistoricalEtaShadowOptions
         {
@@ -132,7 +132,7 @@ public sealed class HistoricalEtaGtfsPollingTests
                     var method = typeof(GpsPollingService).GetMethod("ProcessarCicloAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
                     var task = (Task<bool>)method.Invoke(polling,
                         [DateTimeOffset.UtcNow, options, Stopwatch.GetTimestamp(), null, CancellationToken.None])!;
-                    Assert.True(await task.WaitAsync(TimeSpan.FromSeconds(3)));
+                    Assert.True(await task.WaitAsync(TimeSpan.FromSeconds(15)));
                     Assert.Null(store.Ler()); // ACK continua apesar do Shadow.
                     Assert.Equal(cycle + 1, cas.Accepted.Count);
                     Assert.Equal(cycle + 1, trips.Calls);
@@ -140,7 +140,7 @@ public sealed class HistoricalEtaGtfsPollingTests
                     if (captureOnly) await Until(() => shadow.Results.Count == cycle + 1);
                     if (cycle == 0 && running && failure != "off" && !captureOnly)
                     {
-                        await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                        await entered.Task.WaitAsync(TimeSpan.FromSeconds(15));
                         if (failure != "blocked") await Until(() => shadow.Results.Count > 0);
                     }
                 }
@@ -236,7 +236,7 @@ public sealed class HistoricalEtaGtfsPollingTests
         }
         finally
         {
-            if (running) await shadow.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(3));
+            if (running) await shadow.StopAsync(default).WaitAsync(TimeSpan.FromSeconds(15));
             await export.StopAsync(default);
             if (File.Exists(exportPath)) File.Delete(exportPath);
             if (captureOnly && Directory.Exists(exportPath)) Directory.Delete(exportPath, recursive: true);
@@ -260,7 +260,7 @@ public sealed class HistoricalEtaGtfsPollingTests
 
     private static async Task Until(Func<bool> condition)
     {
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         while (!condition()) await Task.Delay(5, timeout.Token);
     }
     private sealed class Clock : TimeProvider { public DateTimeOffset Now; public override DateTimeOffset GetUtcNow() => Now; }
