@@ -17,7 +17,20 @@ public sealed class RadarProgramacoesWorker(IServiceScopeFactory scopes, IOption
                 try
                 {
                     await using var scope = scopes.CreateAsyncScope();
-                    var due = await scope.ServiceProvider.GetRequiredService<RadarProgramacoesExecutor>().VencidasAsync(stoppingToken);
+                    var executor = scope.ServiceProvider.GetRequiredService<RadarProgramacoesExecutor>();
+                    // Aviso previo de 30 minutos, no mesmo ciclo das vencidas.
+                    foreach (var p in await executor.ParaAvisarAsync(stoppingToken))
+                    {
+                        try
+                        {
+                            await using var aviso = scopes.CreateAsyncScope();
+                            await aviso.ServiceProvider.GetRequiredService<RadarProgramacoesExecutor>()
+                                .AvisarAsync(p.InstalacaoId, p.Id, stoppingToken);
+                        }
+                        catch (Exception) when (!stoppingToken.IsCancellationRequested)
+                        { logger.LogWarning("Radar aviso previo indisponível; nova tentativa no próximo ciclo."); }
+                    }
+                    var due = await executor.VencidasAsync(stoppingToken);
                     foreach (var p in due)
                     {
                         try

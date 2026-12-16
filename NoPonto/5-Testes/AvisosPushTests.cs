@@ -74,6 +74,8 @@ public sealed class AvisosPushTests
             Vinculos[instalacaoId] = fingerprint;
             return Task.CompletedTask;
         }
+        public Task<AvisosPushToken?> ObterTokenRadarAsync(Guid instalacaoId, CancellationToken ct) =>
+            Task.FromResult(Tokens.FirstOrDefault(t => !t.Proprio && t.InstalacaoId == instalacaoId));
         public Task<AvisosPushToken?> ObterPorInstalacaoAsync(Guid instalacaoId, CancellationToken ct) =>
             Task.FromResult(Vinculos.TryGetValue(instalacaoId, out var fingerprint)
                 ? Tokens.FirstOrDefault(t => t.Proprio && t.Fingerprint == fingerprint) is { } token
@@ -248,6 +250,31 @@ public sealed class AvisosPushTests
             Options.Create(new List<AvisoOptions>()),
             TimeProvider.System);
         Assert.Null(await servico.AnunciarAtualizacaoAsync());
+    }
+
+    [Fact]
+    public async Task EnviaParaTokenDoRadarDaInstalacaoComRotuloProprio()
+    {
+        var (servico, gateway, store, protector) = Montar();
+        var registro = Registro(protector);
+        store.Tokens.Add(registro);
+        store.Tokens.Add(Registro(protector));
+
+        var resultado = await servico.EnviarParaInstalacaoRadarAsync(
+            registro.InstalacaoId, "Radar programado", "Trabalho comeca as 08:00",
+            new { mode = "radar-aviso-previo" }, Agora.AddMinutes(30),
+            "radar-aviso-teste", default);
+
+        Assert.Equal("enviado", resultado.Status);
+        Assert.Equal(1, resultado.Destinatarios);
+        var mensagem = Assert.Single(gateway.Mensagens);
+        Assert.Equal("radar-aviso-teste", mensagem.Tag);
+        Assert.Equal(1800, mensagem.Ttl);
+        // Instalacao sem token do Radar nao recebe nada.
+        var semToken = await servico.EnviarParaInstalacaoRadarAsync(
+            Guid.NewGuid(), "T", "M", new { }, Agora.AddMinutes(30), "x", default);
+        Assert.Equal("sem_destinatarios", semToken.Status);
+        Assert.Single(gateway.Mensagens);
     }
 
     [Fact]

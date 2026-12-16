@@ -103,6 +103,19 @@ public sealed class AvisosPushRedisStore(
             instalacaoId, criptografado!, fingerprint!, Confirmado: true, Proprio: true);
     }
 
+    public async Task<AvisosPushToken?> ObterTokenRadarAsync(
+        Guid instalacaoId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var campos = await redis.GetDatabase().HashGetAsync(
+            Prefix + "push:token:" + instalacaoId.ToString("N"),
+            ["encrypted", "fingerprint", "confirmed"]);
+        if (campos[0].IsNullOrEmpty || campos[1].IsNullOrEmpty)
+            return null;
+        return new AvisosPushToken(
+            instalacaoId, campos[0]!, campos[1]!, campos[2] == "1");
+    }
+
     public async Task<bool> AutorizarEnvioAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

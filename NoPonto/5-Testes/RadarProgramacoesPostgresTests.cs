@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using NoPonto.Application.Avisos;
 using NoPonto.Application.Radar;
 using NoPonto.API.Controllers;
 using NoPonto.API.Extensions;
@@ -44,8 +45,10 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
     private RadarService Radar(IRadarStore? target = null) => new(target ?? store, catalog, options);
     private RadarProgramacoesService Service(TransporteDbContext db)
         => new(Radar(), Radar(), new(db), clock);
-    private RadarProgramacoesExecutor Executor(TransporteDbContext db, IRadarStore? target = null)
-        => new(db, new(db), Radar(), target ?? store, options, clock, NullLogger<RadarProgramacoesExecutor>.Instance);
+    private RadarProgramacoesExecutor Executor(TransporteDbContext db, IRadarStore? target = null,
+        IAvisosPushDispatcher? push = null)
+        => new(db, new(db), Radar(), target ?? store, options, clock,
+            NullLogger<RadarProgramacoesExecutor>.Instance, push);
     private static string Auth(RadarRegistroResponse owner) => "Bearer " + owner.Credencial;
     private RadarProgramacaoRequest Request(int hour = 8) => new()
     { Nome = "Trabalho", Fuso = "America/Sao_Paulo", HoraLocal = new(hour, 0), Dias = [DayOfWeek.Monday], Configuracao = RadarCatalog.Request() };
@@ -335,6 +338,55 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         var pausada = await service.PularOcorrenciaAsync(Auth(owner), p.Id, null, default);
         Assert.False(pausada.Pulada);
         Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
+    }
+
+    private sealed class FakePush : IAvisosPushDispatcher
+    {
+        public List<(Guid InstalacaoId, string Titulo, string Mensagem, object Dados, DateTimeOffset ValidoAte)> Avisos { get; } = [];
+        public Task<AvisosPushResultado> EnviarAsync(string titulo, string mensagem, object dados,
+            DateTimeOffset? validoAte, CancellationToken ct) => throw new NotSupportedException();
+        public Task<AvisosPushResultado> EnviarParaInstalacoesAsync(IReadOnlyCollection<Guid> instalacoes,
+            string titulo, string mensagem, object dados, CancellationToken ct) => throw new NotSupportedException();
+        public Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(Guid instalacaoId, string titulo,
+            string mensagem, object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct)
+        {
+            Avisos.Add((instalacaoId, titulo, mensagem, dados, validoAte));
+            return Task.FromResult(new AvisosPushResultado("enviado", 1, 1, 0));
+        }
+    }
+
+    [RadarProgramacoesPostgresFact]
+    public async Task AvisoPrevioMarcaOcorrenciaNaoDuplicaEExecucaoAtualizaResultado()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var p = await Service(db).SalvarAsync(Auth(owner), null, Request(), default);
+        var ocorrencia = p.ProximaExecucaoUtc!.Value;
+        var push = new FakePush();
+        // Fora da janela de 30 minutos nao avisa.
+        clock.Now = ocorrencia.AddMinutes(-31);
+        await Executor(db, push: push).AvisarAsync(owner.InstalacaoId, p.Id, default);
+        Assert.Empty(push.Avisos);
+        // Dentro da janela avisa uma vez, mesmo repetindo (restart do worker).
+        clock.Now = ocorrencia.AddMinutes(-30);
+        await Executor(db, push: push).AvisarAsync(owner.InstalacaoId, p.Id, default);
+        await Executor(db, push: push).AvisarAsync(owner.InstalacaoId, p.Id, default);
+        var aviso = Assert.Single(push.Avisos);
+        Assert.Equal(owner.InstalacaoId, aviso.InstalacaoId);
+        Assert.Contains("Trabalho", aviso.Mensagem);
+        Assert.Contains("08:00", aviso.Mensagem);
+        Assert.Equal(ocorrencia, aviso.ValidoAte);
+        Assert.Contains("radar-aviso-previo", JsonSerializer.Serialize(aviso.Dados));
+        Assert.Equal("aviso_previo", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+        // Pular depois do aviso troca a marca; executor nao ativa e reagenda.
+        var pulada = await Service(db).PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia }, default);
+        Assert.True(pulada.Pulada);
+        clock.Now = ocorrencia.AddSeconds(30);
+        await Run(owner.InstalacaoId, p.Id);
+        Assert.Null(await Radar().ConsultarAsync(Auth(owner), default));
+        Assert.Equal("pulada", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+        Assert.Equal("pulada", (await db.RadarProgramacoes.SingleAsync()).UltimoResultado);
     }
 
     private sealed class UnavailableStore : IRadarStore
