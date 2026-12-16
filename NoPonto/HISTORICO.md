@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-15 — Reportes: aviso no Discord via webhook
+
+- Reporte novo tambem avisa um canal do Discord por webhook (`Reportes:DiscordWebhookUrl`, env `REPORTES__DISCORDWEBHOOKURL`), alem do log estruturado e do push as instalacoes dev; sem URL configurada, nada muda.
+- Mensagem e um embed com titulo e cor por tipo (problema vermelho, sugestao amarelo, outro cinza), campos de titulo, descricao truncada, versao do app, plataforma e contexto, rodape com o ID do reporte e horario; mencoes desativadas para o texto do usuario nao pingar o canal.
+- A URL do webhook e segredo: fica so em variavel de ambiente no servidor, o cliente HTTP nao registra logs e as falhas sao logadas sem a URL nem a excecao; falha no Discord nao bloqueia nem desfaz o reporte.
+- Para ativar no servidor: definir a variavel no `.env`, injetar no `ci-active.json` e recriar a API, como nas variaveis anteriores.
+
 ## 2026-12-15 — Reportes: instalacao, resposta e aviso aos devs
 
 - Reporte aceita `instalacaoId` opcional (UUID gerado pelo app, validado); `POST /avisos/dispositivo` aceita o mesmo campo e vincula token e instalacao no Redis (`noponto:avisos:v1:instalacao:*`, TTL de 90 dias).
