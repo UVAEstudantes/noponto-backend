@@ -1,5 +1,9 @@
 # Histórico
 
+## 2026-12-16 — Radar: status do push expoe capability nativa
+
+- `GET /radar/instalacao/push` passa a informar `nativeV1` (capability registrada no enrollment), sem expor token. Enrollment criado por build sem a notificacao nativa (ex.: dev client no mesmo pacote `.dev` do APK Radar standalone) mantinha o push legado de titulo/corpo mesmo depois de instalar o build com layout rico, porque o app so comparava o token. Com o campo, o app detecta a divergencia e refaz o enrollment uma vez. Sem migration; campo aditivo, clientes antigos ignoram.
+
 ## 2026-12-16 — Radar Programado: notificacao do aviso previo com botoes
 
 - Causa de a notificacao chegar sem botoes e sem o icone do app: o aviso previo era o unico push fora do padrao do Radar. A categoria de acoes era `radar-aviso-previo`, com hifens, e o expo-notifications nao casa categorias com `-` ou `:` no identificador, entao "Silenciar dessa vez" e "Abrir" nao apareciam; o push ia sem `channelId` (canal generico do Expo) e com prioridade normal, enquanto o Radar ativo e nativo (canal proprio, icone `ic_stat_noponto`, cor #FFC107, prioridade alta).

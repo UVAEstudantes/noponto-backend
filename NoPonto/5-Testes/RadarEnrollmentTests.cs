@@ -89,6 +89,7 @@ public sealed class RadarEnrollmentTests : IAsyncLifetime
         var result = await Enrollment.ConfirmarAsync(Auth(owner), proof, default);
         Assert.True(result.PossessionConfirmed); Assert.Equal("experimental", result.Mode);
         Assert.True((await Enrollment.ConsultarAsync(Auth(owner), default)).PossessionConfirmed);
+        Assert.False((await Enrollment.ConsultarAsync(Auth(owner), default)).NativeV1);
         Assert.Equal(409, (await Assert.ThrowsAsync<RadarException>(() => Enrollment.ConfirmarAsync(Auth(owner), proof, default))).Status);
         Assert.False(await Db.KeyExistsAsync(Key("push:challenge", owner.InstalacaoId)));
     }
@@ -100,6 +101,8 @@ public sealed class RadarEnrollmentTests : IAsyncLifetime
         Assert.False(await Db.KeyExistsAsync(Key("push:token", owner.InstalacaoId)));
         Assert.True((await Enrollment.ConfirmarAsync(Auth(owner), proof, default)).PossessionConfirmed);
         Assert.Equal("1", (string?)await Db.HashGetAsync(Key("push:token", owner.InstalacaoId), "nativeV1"));
+        // O status expoe a capability para o app detectar enrollment legado.
+        Assert.True((await Enrollment.ConsultarAsync(Auth(owner), default)).NativeV1);
         Assert.DoesNotContain(request.ExpoPushToken, (await Db.HashGetAllAsync(Key("push:token", owner.InstalacaoId)))
             .Select(x => x.Value.ToString()));
     }
