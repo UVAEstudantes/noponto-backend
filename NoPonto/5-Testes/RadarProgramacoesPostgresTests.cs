@@ -207,6 +207,59 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
     }
 
     [RadarProgramacoesPostgresFact]
+    public async Task ExcluirEncerraSessaoDaPropriaOcorrenciaENaoAfetaOutra()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var service = Service(db);
+        var a = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        var outra = await service.SalvarAsync(Auth(owner), null, Request(9), default);
+        clock.Now = DateTimeOffset.UtcNow;
+        var occurrence = clock.Now.AddSeconds(-30);
+        await db.RadarProgramacoes.Where(x => x.Id == a.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, occurrence));
+        db.ChangeTracker.Clear();
+        await Run(owner.InstalacaoId, a.Id);
+        var session = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal("ativa", session!.Estado);
+        Assert.Equal(RadarProgramacoesExecutor.SessaoId(a.Id, occurrence), session.SessaoId);
+        // Excluir outra programacao nao encerra a sessao desta ocorrencia.
+        await service.RemoverAsync(Auth(owner), outra.Id, outra.Revisao, default);
+        Assert.Equal("ativa", (await Radar().ConsultarAsync(Auth(owner), default))!.Estado);
+        // Excluir a dona da ocorrencia encerra a sessao na hora, sem esperar expirar.
+        var atual = await service.BuscarAsync(Auth(owner), a.Id, default);
+        await service.RemoverAsync(Auth(owner), a.Id, atual.Revisao, default);
+        var encerrada = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(session.SessaoId, encerrada!.SessaoId);
+        Assert.Equal("encerrada", encerrada.Estado);
+        Assert.Empty(await service.ListarAsync(Auth(owner), default));
+    }
+
+    [RadarProgramacoesPostgresFact]
+    public async Task ExcluirNaoEncerraSessaoManual()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var service = Service(db);
+        var p = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        clock.Now = DateTimeOffset.UtcNow;
+        var occurrence = clock.Now.AddSeconds(-30);
+        await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, occurrence));
+        db.ChangeTracker.Clear();
+        await Run(owner.InstalacaoId, p.Id);
+        var daOcorrencia = await Radar().ConsultarAsync(Auth(owner), default);
+        // Usuario encerra a sessao da ocorrencia e ativa uma manual no lugar.
+        await Radar().EncerrarAsync(Auth(owner), daOcorrencia!.SessaoId, default);
+        var manual = await Radar().ConfigurarAsync(Auth(owner), RadarCatalog.Request(), true, default);
+        var atual = await service.BuscarAsync(Auth(owner), p.Id, default);
+        await service.RemoverAsync(Auth(owner), p.Id, atual.Revisao, default);
+        var corrente = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(manual.SessaoId, corrente!.SessaoId);
+        Assert.Equal("ativa", corrente.Estado);
+    }
+
+    [RadarProgramacoesPostgresFact]
     public async Task RestAutenticaInstalacaoECobreCriacaoConsultaAtualizacaoERemocao()
     {
         var owner = await Register();
