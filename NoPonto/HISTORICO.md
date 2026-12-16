@@ -1,5 +1,11 @@
 # Histórico
 
+## 2026-12-16 — CI: folga maior nos timeouts do teste de polling do shadow
+
+- `HistoricalEtaGtfsPollingTests.PollingContinuesWithIndependentShadow` falhava de forma intermitente com `TaskCanceledException`: os `WaitAsync` e o `Until` de 3s estouravam sob carga (reproduzido localmente em execuções repetidas da classe, inclusive na main, sem relação com os diffs dos PRs #123/#124). No CI as 38 classes offline rodam em paralelo, o que amplifica a disputa por CPU.
+- Causa raiz provavel do resultado sumir: `HistoricalEtaShadow.Record` descartava o resultado se o lock do sink estivesse ocupado (`sink_contention_drop`), e o teste consulta `Results` em polling de 5ms, disputando o mesmo lock. O lock agora e aguardado (secao curta, purge + enqueue), sem descarte em contencao.
+- Timeouts desse teste sobem de 3s para 15s. Sem mudança de produção nem de asserções; o teste continua falhando se o polling/shadow travar de verdade, só com folga para runner lento.
+
 ## 2026-12-16 — Radar Programado: aviso previo somente com dados para os botoes aparecerem
 
 - Causa de os botoes continuarem sem aparecer mesmo com canal e categoria registrados na abertura: o aviso previo ia com titulo/corpo na mensagem Expo, e nesse formato o FCM posta a notificacao direto na bandeja com o app em segundo plano, sem passar pelo servico do app nem pelo builder do expo-notifications, que e quem anexa as acoes da categoria. Icone e canal certos com botoes ausentes era exatamente esse caminho. O Radar ativo nao sofre disso porque o push nativo ja vai somente com dados.
