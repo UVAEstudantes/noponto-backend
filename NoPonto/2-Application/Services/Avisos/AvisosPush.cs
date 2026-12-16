@@ -48,11 +48,12 @@ public interface IAvisosPushDispatcher
         IReadOnlyCollection<Guid> instalacoes, string titulo, string mensagem,
         object dados, CancellationToken ct);
     // Push para o token do Radar de uma instalacao (aviso previo de
-    // programacao), valido ate o instante informado.
+    // programacao), valido ate o instante informado. Canal/categoria sao os
+    // registrados no app; prioridadeAlta iguala a entrega a do Radar ativo.
     Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
         Guid instalacaoId, string titulo, string mensagem,
         object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
-        string? categoria = null);
+        string? categoria = null, string? canal = null, bool prioridadeAlta = false);
 }
 
 // Dispara push de aviso para todos os tokens confirmados registrados pelo
@@ -140,7 +141,7 @@ public sealed class AvisosPushService(
     public async Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
         Guid instalacaoId, string titulo, string mensagem,
         object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
-        string? categoria = null)
+        string? categoria = null, string? canal = null, bool prioridadeAlta = false)
     {
         if (!policy.Enabled || !policy.Allows(instalacaoId))
             return AvisosPushResultado.Bloqueado();
@@ -157,13 +158,13 @@ public sealed class AvisosPushService(
         if (token is null || policy.NetworkEnabled && !token.Confirmado)
             return new("sem_destinatarios", 0, 0, 0);
         return await EnviarParaDestinatariosAsync(
-            [token], titulo, mensagem, dados, validoAte, ct, rotulo, categoria);
+            [token], titulo, mensagem, dados, validoAte, ct, rotulo, categoria, canal, prioridadeAlta);
     }
 
     private async Task<AvisosPushResultado> EnviarParaDestinatariosAsync(
         IReadOnlyList<AvisosPushToken> destinatarios, string titulo, string mensagem,
         object dados, DateTimeOffset? validoAte, CancellationToken ct, string rotulo = "noponto-aviso",
-        string? categoria = null)
+        string? categoria = null, string? canal = null, bool prioridadeAlta = false)
     {
         var agora = clock.GetUtcNow();
         var expira = validoAte is { } fim && fim < agora + TtlMaximo ? fim : agora + TtlMaximo;
@@ -190,9 +191,12 @@ public sealed class AvisosPushService(
                 continue;
             }
 
-            // Canal padrao do Expo e rotulo proprio: nao colapsa com o Radar.
+            // Sem canal informado usa o padrao do Expo; rotulo proprio nao
+            // colapsa com o Radar. Canal informado precisa existir no app,
+            // senao o Android cai no canal generico de baixa importancia.
             var message = new ExpoRadarMessage(token, titulo, mensagem, ttl,
-                expira.ToUnixTimeSeconds(), dados, Canal: "", Rotulo: rotulo, Categoria: categoria);
+                expira.ToUnixTimeSeconds(), dados, Canal: canal ?? "", Rotulo: rotulo,
+                Categoria: categoria, PrioridadeAlta: prioridadeAlta);
             var resultado = await EnviarComEsperaAsync(message, ct);
             if (resultado.Status == "ticket")
             {

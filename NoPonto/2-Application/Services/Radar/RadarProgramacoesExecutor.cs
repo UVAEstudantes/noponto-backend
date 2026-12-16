@@ -15,6 +15,12 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
 {
     // Antecedencia do aviso de que a programacao vai comecar.
     internal static readonly TimeSpan AntecedenciaAviso = TimeSpan.FromMinutes(30);
+    // Categoria de acoes e canal registrados no app para o aviso previo.
+    // A categoria nao pode ter '-' nem ':' (limitacao do expo-notifications:
+    // com esses caracteres os botoes nao aparecem); o mode nos dados segue
+    // com hifen, pois quem interpreta e o proprio app.
+    internal const string CategoriaAvisoPrevio = "radar_aviso_previo";
+    internal const string CanalAvisoPrevio = "radar-aviso-previo-v1";
 
     public Task<List<RadarProgramacao>> VencidasAsync(CancellationToken ct)
         => db.RadarProgramacoes.AsNoTracking().Where(x => x.Estado == "ativa"
@@ -79,7 +85,8 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                 ocorrenciaUtc = occurrence,
                 inicioUtc = occurrence
             },
-            occurrence, $"radar-aviso-{id:N}", ct, categoria: "radar-aviso-previo");
+            occurrence, $"radar-aviso-{id:N}", ct, categoria: CategoriaAvisoPrevio,
+            canal: CanalAvisoPrevio, prioridadeAlta: true);
         logger.LogInformation(
             "Radar aviso previo programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc}: {Status}.",
             id, occurrence, resultado.Status);

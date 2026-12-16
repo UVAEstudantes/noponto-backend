@@ -1,5 +1,11 @@
 # Histórico
 
+## 2026-12-16 — Radar Programado: notificacao do aviso previo com botoes
+
+- Causa de a notificacao chegar sem botoes e sem o icone do app: o aviso previo era o unico push fora do padrao do Radar. A categoria de acoes era `radar-aviso-previo`, com hifens, e o expo-notifications nao casa categorias com `-` ou `:` no identificador, entao "Silenciar dessa vez" e "Abrir" nao apareciam; o push ia sem `channelId` (canal generico do Expo) e com prioridade normal, enquanto o Radar ativo e nativo (canal proprio, icone `ic_stat_noponto`, cor #FFC107, prioridade alta).
+- O aviso previo agora envia `categoryId: radar_aviso_previo` (sem hifen; o `mode` nos dados continua `radar-aviso-previo`), `channelId: radar-aviso-previo-v1` e prioridade alta, pelo mesmo dispatcher de avisos. O app registra canal (importancia alta) e categoria na abertura e o plugin do expo-notifications ganhou icone e cor do NoPonto, valendo para todos os pushes do Expo. Sem migration. Requer APK novo (icone/cor sao nativos) aberto ao menos uma vez para registrar canal/categoria antes do proximo aviso.
+- Testes atualizados em `AvisosPushTests` (categoryId/channelId/priority serializados) e `RadarProgramacoesPostgresTests` (categoria, canal e prioridade do aviso). Build conforme validacao da entrega; `dotnet test` nao conecta ao testhost neste ambiente.
+
 ## 2026-12-16 — Radar Programado: correcoes pre-release
 
 - Worker processa ocorrencias vencidas antes dos avisos previos: aviso esperando o limite global de push nao atrasa mais a ativacao da sessao.

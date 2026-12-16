@@ -59,10 +59,15 @@ public sealed record ExpoRadarMessage(
     [property: JsonIgnore] string? Canal = null,
     [property: JsonIgnore] string? Rotulo = null,
     // Categoria de acoes registrada no app (expo-notifications); null omite.
+    // O identificador nao pode ter '-' nem ':': com esses caracteres o
+    // expo-notifications nao casa a categoria e os botoes nao aparecem.
     [property: JsonPropertyName("categoryId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    string? Categoria = null)
+    string? Categoria = null,
+    // Prioridade alta sem ser o Radar nativo (ex.: aviso previo, que precisa
+    // acordar o aparelho como a notificacao do Radar ativo).
+    [property: JsonIgnore] bool PrioridadeAlta = false)
 {
-    [JsonPropertyName("priority")] public string Priority => NativeV1 ? "high" : "normal";
+    [JsonPropertyName("priority")] public string Priority => NativeV1 || PrioridadeAlta ? "high" : "normal";
     [JsonPropertyName("channelId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ChannelId => Canal is null
         ? NativeV1 ? null : "radar-espera-updates-v1"
