@@ -148,45 +148,88 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         }
     }
 
-    // Silencia so a proxima ocorrencia: marca a linha da ocorrencia como
-    // pulada e o executor, na hora dela, nao ativa a sessao, registra o
-    // resultado e reagenda a seguinte. Idempotente: repetir nao pula outra.
+    // Silencia so a ocorrencia pedida (ou a proxima, sem corpo): marca a
+    // linha dela como pulada e ja avanca ProximaExecucaoUtc para a seguinte,
+    // para a lista do app refletir o pulo na hora em vez de seguir mostrando
+    // a ocorrencia silenciada como proxima ate o executor rodar nela.
+    // Idempotente: repetir com a mesma ocorrencia nao pula outra. Se a
+    // sessao dessa ocorrencia ja estiver ativa (silenciou depois do inicio
+    // ou o executor ativou sem commitar), encerra essa sessao, igual a
+    // excluir/pausar; sessao manual ou de outra programacao nao e afetada.
     public async Task<RadarPularOcorrenciaResponse> PularOcorrenciaAsync(string credential, Guid id,
         RadarPularOcorrenciaRequest? request, CancellationToken ct)
     {
         var owner = await auth.InstalacaoAsync(credential, false, ct);
-        await using var transaction = await repository.BloquearInstalacaoAsync(owner.InstalacaoId, ct);
-        var p = await repository.BuscarAsync(owner.InstalacaoId, id, ct)
-            ?? throw new RadarException(404, "programacao_inexistente");
-        RadarPularOcorrenciaResponse Resposta(bool pulada, DateTimeOffset? ocorrencia)
-            => new(p.Id, ocorrencia, pulada, p.Estado, p.ProximaExecucaoUtc);
-        // Pausada, concluida ou em erro: nada a pular, sem quebrar o fluxo.
-        if (p.Estado != "ativa" || !p.ProximaExecucaoUtc.HasValue)
-            return Resposta(false, request?.OcorrenciaUtc);
-        var proxima = p.ProximaExecucaoUtc.Value;
-        if (request?.OcorrenciaUtc is { } pedida && pedida != proxima)
-            return Resposta(false, pedida);
-        var execucao = await repository.BuscarExecucaoAsync(p.Id, proxima, ct);
-        if (execucao is null)
+        RadarPularOcorrenciaResponse resposta;
+        Guid? sessaoParaEncerrar = null;
+        await using (var transaction = await repository.BloquearInstalacaoAsync(owner.InstalacaoId, ct))
         {
-            repository.AdicionarExecucao(new()
+            var p = await repository.BuscarAsync(owner.InstalacaoId, id, ct)
+                ?? throw new RadarException(404, "programacao_inexistente");
+            RadarPularOcorrenciaResponse Resposta(bool pulada, DateTimeOffset? ocorrencia)
+                => new(p.Id, ocorrencia, pulada, p.Estado, p.ProximaExecucaoUtc);
+
+            if (request?.OcorrenciaUtc is { } pedida && pedida != p.ProximaExecucaoUtc)
             {
-                ProgramacaoId = p.Id, OcorrenciaUtc = proxima,
-                SessaoId = RadarProgramacoesExecutor.SessaoId(p.Id, proxima), Resultado = "pulada"
-            });
+                var anterior = await repository.BuscarExecucaoAsync(p.Id, pedida, ct);
+                // Repeticao do mesmo pulo: sucesso sem pular a seguinte.
+                if (anterior?.Resultado == "pulada")
+                {
+                    sessaoParaEncerrar = RadarProgramacoesExecutor.SessaoId(p.Id, pedida);
+                    resposta = Resposta(true, pedida);
+                }
+                // Silenciou depois do inicio: a ocorrencia ja ativou e a
+                // proxima ja avancou; encerra a sessao dela sem reescrever o
+                // resultado registrado.
+                else if (pedida == p.UltimaOcorrenciaUtc
+                    && anterior?.Resultado is "ativada" or "ativada_sem_push")
+                {
+                    sessaoParaEncerrar = RadarProgramacoesExecutor.SessaoId(p.Id, pedida);
+                    resposta = Resposta(true, pedida);
+                }
+                // Editada ou ocorrencia antiga: nao pula outra no lugar.
+                else resposta = Resposta(false, pedida);
+            }
+            // Pausada, concluida ou em erro: nada a pular, sem quebrar o fluxo.
+            else if (p.Estado != "ativa" || !p.ProximaExecucaoUtc.HasValue)
+                resposta = Resposta(false, request?.OcorrenciaUtc);
+            else
+            {
+                var proxima = p.ProximaExecucaoUtc.Value;
+                var execucao = await repository.BuscarExecucaoAsync(p.Id, proxima, ct);
+                if (execucao is not null && execucao.Resultado != "aviso_previo")
+                {
+                    // Ja pulada: idempotente. Outro resultado: ja executada.
+                    if (execucao.Resultado == "pulada")
+                        sessaoParaEncerrar = RadarProgramacoesExecutor.SessaoId(p.Id, proxima);
+                    resposta = Resposta(execucao.Resultado == "pulada", proxima);
+                }
+                else
+                {
+                    if (execucao is null)
+                        repository.AdicionarExecucao(new()
+                        {
+                            ProgramacaoId = p.Id, OcorrenciaUtc = proxima,
+                            SessaoId = RadarProgramacoesExecutor.SessaoId(p.Id, proxima),
+                            Resultado = "pulada"
+                        });
+                    else execucao.Resultado = "pulada";
+                    p.UltimaOcorrenciaUtc = proxima;
+                    p.UltimoResultado = "pulada";
+                    // Estritamente depois da pulada: Proxima(now) devolveria
+                    // a propria ocorrencia silenciada.
+                    p.ProximaExecucaoUtc = Agenda(p).Proxima(proxima);
+                    if (p.ProximaExecucaoUtc is null) p.Estado = "concluida";
+                    await repository.SalvarAsync(ct);
+                    await transaction.CommitAsync(ct);
+                    sessaoParaEncerrar = RadarProgramacoesExecutor.SessaoId(p.Id, proxima);
+                    resposta = Resposta(true, proxima);
+                }
+            }
         }
-        else if (execucao.Resultado == "aviso_previo")
-        {
-            execucao.Resultado = "pulada";
-        }
-        else
-        {
-            // Ja pulada: idempotente. Outro resultado: ocorrencia ja executada.
-            return Resposta(execucao.Resultado == "pulada", proxima);
-        }
-        await repository.SalvarAsync(ct);
-        await transaction.CommitAsync(ct);
-        return Resposta(true, proxima);
+        if (sessaoParaEncerrar is { } sessao)
+            await EncerrarSessaoDaProgramacaoAsync(credential, id, [sessao], ct);
+        return resposta;
     }
 
     internal static RadarAgendaHorario Agenda(RadarProgramacao p)

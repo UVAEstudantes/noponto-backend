@@ -399,18 +399,27 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
             new() { OcorrenciaUtc = ocorrencia }, default);
         Assert.True(pulada.Pulada);
         Assert.Equal(ocorrencia, pulada.OcorrenciaUtc);
-        // Repetir e idempotente: nao pula a ocorrencia seguinte.
-        var repetida = await service.PularOcorrenciaAsync(Auth(owner), p.Id, null, default);
+        // A proxima ja avanca na hora do pulo: a lista nao segue mostrando a
+        // ocorrencia silenciada como proximo alerta.
+        Assert.True(pulada.ProximaExecucaoUtc > ocorrencia);
+        var aposPulo = await service.BuscarAsync(Auth(owner), p.Id, default);
+        Assert.Equal(pulada.ProximaExecucaoUtc, aposPulo.ProximaExecucaoUtc);
+        Assert.Equal(ocorrencia, aposPulo.UltimaOcorrenciaUtc);
+        Assert.Equal("pulada", aposPulo.UltimoResultado);
+        // Repetir com a mesma ocorrencia e idempotente: nao pula a seguinte.
+        var repetida = await service.PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia }, default);
         Assert.True(repetida.Pulada);
+        Assert.Equal(pulada.ProximaExecucaoUtc, repetida.ProximaExecucaoUtc);
         Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
-        // Na hora da ocorrencia o executor nao ativa sessao e reagenda.
+        // Na hora da ocorrencia silenciada o executor nao ativa sessao.
         clock.Now = ocorrencia.AddSeconds(30);
         await Run(owner.InstalacaoId, p.Id);
         Assert.Null(await Radar().ConsultarAsync(Auth(owner), default));
         var saved = await db.RadarProgramacoes.SingleAsync();
         Assert.Equal("ativa", saved.Estado);
         Assert.Equal("pulada", saved.UltimoResultado);
-        Assert.True(saved.ProximaExecucaoUtc > ocorrencia);
+        Assert.Equal(pulada.ProximaExecucaoUtc, saved.ProximaExecucaoUtc);
         Assert.Equal("pulada", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
         // Pausada: pular nao quebra e nao marca nada.
         var atual = await service.BuscarAsync(Auth(owner), p.Id, default);
@@ -421,18 +430,64 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
     }
 
+    [RadarProgramacoesPostgresFact]
+    public async Task PularDepoisDoInicioEncerraSessaoDaOcorrencia()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var service = Service(db);
+        var p = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        clock.Now = DateTimeOffset.UtcNow;
+        var occurrence = clock.Now.AddSeconds(-30);
+        await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, occurrence));
+        db.ChangeTracker.Clear();
+        await Run(owner.InstalacaoId, p.Id);
+        var session = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal("ativa", session!.Estado);
+        Assert.Equal(RadarProgramacoesExecutor.SessaoId(p.Id, occurrence), session.SessaoId);
+        var antes = await service.BuscarAsync(Auth(owner), p.Id, default);
+        // Silenciar a ocorrencia ja ativada encerra a sessao dela na hora,
+        // sem pular a seguinte nem reescrever o resultado registrado.
+        var pulada = await service.PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = occurrence }, default);
+        Assert.True(pulada.Pulada);
+        Assert.Equal(antes.ProximaExecucaoUtc, pulada.ProximaExecucaoUtc);
+        var encerrada = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(session.SessaoId, encerrada!.SessaoId);
+        Assert.Equal("encerrada", encerrada.Estado);
+        Assert.NotEqual("pulada", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+    }
+
+    [RadarProgramacoesPostgresFact]
+    public async Task PularNaoEncerraSessaoManual()
+    {
+        var owner = await Register();
+        var manual = await Radar().ConfigurarAsync(Auth(owner), RadarCatalog.Request(), true, default);
+        await using var db = Db();
+        var service = Service(db);
+        var p = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        var pulada = await service.PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = p.ProximaExecucaoUtc }, default);
+        Assert.True(pulada.Pulada);
+        Assert.True(pulada.ProximaExecucaoUtc > p.ProximaExecucaoUtc);
+        var corrente = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(manual.SessaoId, corrente!.SessaoId);
+        Assert.Equal("ativa", corrente.Estado);
+    }
+
     private sealed class FakePush : IAvisosPushDispatcher
     {
-        public List<(Guid InstalacaoId, string Titulo, string Mensagem, object Dados, DateTimeOffset ValidoAte, string? Categoria)> Avisos { get; } = [];
+        public List<(Guid InstalacaoId, string Titulo, string Mensagem, object Dados, DateTimeOffset ValidoAte, string? Categoria, string? Canal, bool PrioridadeAlta)> Avisos { get; } = [];
         public Task<AvisosPushResultado> EnviarAsync(string titulo, string mensagem, object dados,
             DateTimeOffset? validoAte, CancellationToken ct) => throw new NotSupportedException();
         public Task<AvisosPushResultado> EnviarParaInstalacoesAsync(IReadOnlyCollection<Guid> instalacoes,
             string titulo, string mensagem, object dados, CancellationToken ct) => throw new NotSupportedException();
         public Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(Guid instalacaoId, string titulo,
             string mensagem, object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
-            string? categoria = null)
+            string? categoria = null, string? canal = null, bool prioridadeAlta = false)
         {
-            Avisos.Add((instalacaoId, titulo, mensagem, dados, validoAte, categoria));
+            Avisos.Add((instalacaoId, titulo, mensagem, dados, validoAte, categoria, canal, prioridadeAlta));
             return Task.FromResult(new AvisosPushResultado("enviado", 1, 1, 0));
         }
     }
@@ -459,12 +514,18 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Contains("08:00", aviso.Mensagem);
         Assert.Equal(ocorrencia, aviso.ValidoAte);
         Assert.Contains("radar-aviso-previo", JsonSerializer.Serialize(aviso.Dados));
-        Assert.Equal("radar-aviso-previo", aviso.Categoria);
+        // Categoria sem hifen, canal proprio e prioridade alta: mesmo padrao
+        // de entrega da notificacao do Radar ativo.
+        Assert.Equal("radar_aviso_previo", aviso.Categoria);
+        Assert.Equal("radar-aviso-previo-v1", aviso.Canal);
+        Assert.True(aviso.PrioridadeAlta);
         Assert.Equal("aviso_previo", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
-        // Pular depois do aviso troca a marca; executor nao ativa e reagenda.
+        // Pular depois do aviso troca a marca e ja reagenda a seguinte;
+        // na hora da ocorrencia o executor nao ativa sessao.
         var pulada = await Service(db).PularOcorrenciaAsync(Auth(owner), p.Id,
             new() { OcorrenciaUtc = ocorrencia }, default);
         Assert.True(pulada.Pulada);
+        Assert.True(pulada.ProximaExecucaoUtc > ocorrencia);
         clock.Now = ocorrencia.AddSeconds(30);
         await Run(owner.InstalacaoId, p.Id);
         Assert.Null(await Radar().ConsultarAsync(Auth(owner), default));
