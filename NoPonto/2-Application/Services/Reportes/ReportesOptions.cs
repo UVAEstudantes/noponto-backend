@@ -8,10 +8,13 @@ namespace NoPonto.Application.Reportes;
 // Configuracao de reportes. InstalacoesDev: UUIDs de instalacao dos
 // desenvolvedores, separados por virgula (REPORTES__INSTALACOESDEV);
 // recebem push quando um reporte novo chega. Vazio desliga o aviso.
+// DiscordWebhookUrl: webhook do canal de reportes no Discord
+// (REPORTES__DISCORDWEBHOOKURL); e segredo e vazio desliga o aviso.
 public sealed class ReportesOptions
 {
     public const string Section = "Reportes";
     public string? InstalacoesDev { get; set; }
+    public string? DiscordWebhookUrl { get; set; }
 
     public IReadOnlyList<Guid> InstalacoesDevValidas() =>
         (InstalacoesDev ?? string.Empty)

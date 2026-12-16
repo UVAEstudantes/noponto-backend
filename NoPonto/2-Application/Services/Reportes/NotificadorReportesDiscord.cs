@@ -1,0 +1,110 @@
+using System.Net.Http.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using NoPonto.Domain.Entities;
+
+namespace NoPonto.Application.Reportes;
+
+// Avisa um canal do Discord de reporte novo via webhook. A URL e segredo
+// (REPORTES__DISCORDWEBHOOKURL): nunca vai para log nem para o repositorio.
+// Sem URL configurada, nao faz nada. Falha aqui nunca desfaz o reporte.
+public sealed class NotificadorReportesDiscord(
+    IHttpClientFactory httpClients,
+    IOptions<ReportesOptions> options,
+    ILogger<NotificadorReportesDiscord>? logger = null) : INotificadorReportes
+{
+    public const string ClientName = "reportes-discord";
+
+    // Limites do embed do Discord, com folga para o corte com reticencias.
+    private const int LimiteTitulo = 256;
+    private const int LimiteCampo = 1024;
+
+    public async Task NotificarNovoAsync(Reporte reporte, CancellationToken ct = default)
+    {
+        var url = options.Value.DiscordWebhookUrl?.Trim();
+        if (string.IsNullOrWhiteSpace(url))
+            return;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var destino)
+            || destino.Scheme != Uri.UriSchemeHttps)
+        {
+            logger?.LogWarning(
+                "Webhook do Discord mal configurado; reporte {ReporteId} nao avisado no Discord.",
+                reporte.Id);
+            return;
+        }
+
+        try
+        {
+            var http = httpClients.CreateClient(ClientName);
+            using var resposta = await http.PostAsJsonAsync(destino, MontarPayload(reporte), ct);
+            if (!resposta.IsSuccessStatusCode)
+                logger?.LogWarning(
+                    "Discord recusou o aviso do reporte {ReporteId}: HTTP {Status}.",
+                    reporte.Id, (int)resposta.StatusCode);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Sem a excecao no log: a mensagem pode carregar a URL do webhook.
+            logger?.LogWarning(
+                "Falha ao avisar o Discord do reporte {ReporteId}: {TipoErro}.",
+                reporte.Id, ex.GetType().Name);
+        }
+    }
+
+    // Payload do webhook: embed com cor e titulo por tipo do reporte.
+    public static object MontarPayload(Reporte reporte)
+    {
+        var (titulo, cor) = reporte.Tipo switch
+        {
+            "sugestao" => ("Nova sugestão no NoPonto", 0xFFC107),
+            "outro" => ("Novo reporte no NoPonto", 0x8E8E93),
+            _ => ("Novo problema reportado no NoPonto", 0xEF4444),
+        };
+
+        var campos = new List<object>
+        {
+            Campo("Título", Cortar(reporte.Titulo, LimiteCampo)),
+            Campo("Descrição", Cortar(reporte.Texto, LimiteCampo)),
+            Campo("Versão do app", Valor(reporte.VersaoApp), inline: true),
+            Campo("Plataforma", Valor(reporte.Plataforma), inline: true),
+        };
+        if (!string.IsNullOrWhiteSpace(reporte.Contexto))
+            campos.Add(Campo("Contexto", Cortar(reporte.Contexto, LimiteCampo), inline: true));
+
+        return new
+        {
+            username = "NoPonto Reportes",
+            // Texto do usuario nunca dispara mencao no canal.
+            allowed_mentions = new { parse = Array.Empty<string>() },
+            embeds = new[]
+            {
+                new
+                {
+                    title = Cortar(titulo, LimiteTitulo),
+                    color = cor,
+                    fields = campos,
+                    footer = new { text = $"Reporte {reporte.Id}" },
+                    timestamp = reporte.CriadoEm.ToString("o"),
+                },
+            },
+        };
+    }
+
+    private static object Campo(string nome, string valor, bool inline = false) =>
+        new { name = nome, value = valor, inline };
+
+    private static string Valor(string? valor) =>
+        string.IsNullOrWhiteSpace(valor) ? "não informado" : Cortar(valor.Trim(), LimiteCampo);
+
+    // Corta respeitando o limite, sem partir par de surrogates.
+    private static string Cortar(string texto, int limite)
+    {
+        texto = texto.Trim();
+        if (texto.Length <= limite)
+            return texto;
+        var corte = limite - 1;
+        if (char.IsHighSurrogate(texto[corte - 1]))
+            corte--;
+        return texto[..corte] + "…";
+    }
+}
