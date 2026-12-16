@@ -39,7 +39,13 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                     OcorrenciaMs: occurrence.ToUnixTimeMilliseconds()), ct);
                 if (response.Status is 429 or >= 500) throw new RadarException(503, "execucao_temporariamente_indisponivel");
                 result = response.Status < 400 ? "ativada" : response.Payload;
-                if (response.Status == 401) p.Estado = "erro";
+                // Credencial invalida costuma ser o Redis sem persistencia perdendo
+                // a instalacao num restart: transitorio, nao suspende a programacao.
+                // Ela segue ativa, reagenda a proxima ocorrencia e volta a funcionar
+                // quando o app revalidar a credencial.
+                if (response.Status == 401)
+                    logger.LogWarning("Radar programacao {ProgramacaoId} sem credencial valida na ocorrencia {OcorrenciaUtc}; mantida ativa para a proxima.",
+                        id, occurrence);
                 // Sessao ativada sem token de push nao avisa ninguem: registrar o
                 // resultado proprio em vez de mascarar como "ativada".
                 if (result == "ativada" && !await TemTokenPushAsync(owner, ct))

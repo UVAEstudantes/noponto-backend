@@ -247,7 +247,7 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
     }
 
     [RadarProgramacoesPostgresFact]
-    public async Task RevogacaoImpedeSessaoEContextoInvalidoSuspendeProgramacao()
+    public async Task CredencialInvalidaNaoSuspendeProgramacaoEContextoInvalidoSuspende()
     {
         var revoked = await Register();
         var invalid = await Register();
@@ -262,9 +262,15 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         catalog.Invalid = "parada";
         await Run(invalid.InstalacaoId, b.Id);
         var saved = await db.RadarProgramacoes.OrderBy(x => x.UltimoResultado).ToListAsync();
-        Assert.All(saved, p => { Assert.Equal("erro", p.Estado); Assert.Null(p.ProximaExecucaoUtc); });
-        Assert.Contains(saved, p => p.UltimoResultado == "credencial_invalida");
-        Assert.Contains(saved, p => p.UltimoResultado == "parada_inexistente");
+        // Credencial perdida (ex.: restart do Redis) e transitoria: segue ativa
+        // e reagendada, sem criar sessao nesta ocorrencia.
+        var semCredencial = Assert.Single(saved, p => p.UltimoResultado == "credencial_invalida");
+        Assert.Equal("ativa", semCredencial.Estado);
+        Assert.True(semCredencial.ProximaExecucaoUtc > clock.Now);
+        // Contexto invalido continua suspendendo ate o usuario corrigir.
+        var contextoInvalido = Assert.Single(saved, p => p.UltimoResultado == "parada_inexistente");
+        Assert.Equal("erro", contextoInvalido.Estado);
+        Assert.Null(contextoInvalido.ProximaExecucaoUtc);
         Assert.Null(await Radar().ConsultarAsync(Auth(invalid), default));
         Assert.Equal(2, await db.RadarProgramacaoExecucoes.CountAsync());
     }
