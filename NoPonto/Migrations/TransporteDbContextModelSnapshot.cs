@@ -112,6 +112,42 @@ namespace NoPonto.Migrations
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
 
+                    b.Property<int?>("BateriaPercentual")
+                        .HasColumnType("integer");
+
+                    b.Property<bool?>("BateriaCarregando")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool?>("ModoEconomiaBateria")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("TipoRede")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("UltimaFuncionalidade")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("FluxoLogs")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<string>("PermissaoNotificacao")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Tema")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<double?>("EscalaFonte")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("TamanhoTela")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
                     b.Property<string>("Plataforma")
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
