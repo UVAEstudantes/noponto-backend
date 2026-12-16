@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NoPonto.Application.Radar;
 using NoPonto.API.Controllers;
@@ -44,7 +45,7 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
     private RadarProgramacoesService Service(TransporteDbContext db)
         => new(Radar(), Radar(), new(db), clock);
     private RadarProgramacoesExecutor Executor(TransporteDbContext db, IRadarStore? target = null)
-        => new(db, new(db), Radar(), target ?? store, options, clock);
+        => new(db, new(db), Radar(), target ?? store, options, clock, NullLogger<RadarProgramacoesExecutor>.Instance);
     private static string Auth(RadarRegistroResponse owner) => "Bearer " + owner.Credencial;
     private RadarProgramacaoRequest Request(int hour = 8) => new()
     { Nome = "Trabalho", Fuso = "America/Sao_Paulo", HoraLocal = new(hour, 0), Dias = [DayOfWeek.Monday], Configuracao = RadarCatalog.Request() };
@@ -152,7 +153,7 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Equal(RadarCatalog.Stop, session.ParadaId);
         Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
         var saved = await db.RadarProgramacoes.SingleAsync();
-        Assert.Equal("ativada", saved.UltimoResultado);
+        Assert.Equal("ativada_sem_push", saved.UltimoResultado);
         Assert.True(saved.ProximaExecucaoUtc > clock.Now);
     }
 
@@ -181,7 +182,7 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Equal(first.SessaoId, recovered!.SessaoId);
         Assert.Equal(first.ExpiraEm, recovered.ExpiraEm);
         Assert.Equal(first.Revisao, recovered.Revisao);
-        Assert.Equal("ativada", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+        Assert.Equal("ativada_sem_push", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
     }
 
     [RadarProgramacoesPostgresFact]

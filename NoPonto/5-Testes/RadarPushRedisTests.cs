@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NoPonto.Application.Radar;
 using NoPonto.Data.Repositories;
@@ -85,7 +86,7 @@ public sealed class RadarPushRedisTests : IAsyncLifetime
         var gateway = new ExpoPushGateway(new PushClientFactory(handler), Options.Create(options), policy,
             new ExpoNoAccessToken(), TimeProvider.System, new RadarPushDelay(TimeProvider.System), new RadarPushMetrics());
         return new(storage, gateway, protector, contexts ?? new PushContextsFake(),
-            Options.Create(new RadarOptions { Enabled = true, PushEnabled = true }), policy, TimeProvider.System);
+            Options.Create(new RadarOptions { Enabled = true, PushEnabled = true }), policy, TimeProvider.System, NullLogger<RadarPushCoordinator>.Instance);
     }
 
     [RadarRedisFact]

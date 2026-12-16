@@ -9,7 +9,8 @@ using NoPonto.Domain.Entities;
 namespace NoPonto.Application.Radar;
 
 public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgramacoesRepository repository,
-    RadarService radar, IRadarStore store, IOptions<RadarOptions> options, TimeProvider clock)
+    RadarService radar, IRadarStore store, IOptions<RadarOptions> options, TimeProvider clock,
+    ILogger<RadarProgramacoesExecutor> logger)
 {
     public Task<List<RadarProgramacao>> VencidasAsync(CancellationToken ct)
         => db.RadarProgramacoes.AsNoTracking().Where(x => x.Estado == "ativa"
@@ -39,6 +40,14 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                 if (response.Status is 429 or >= 500) throw new RadarException(503, "execucao_temporariamente_indisponivel");
                 result = response.Status < 400 ? "ativada" : response.Payload;
                 if (response.Status == 401) p.Estado = "erro";
+                // Sessao ativada sem token de push nao avisa ninguem: registrar o
+                // resultado proprio em vez de mascarar como "ativada".
+                if (result == "ativada" && !await TemTokenPushAsync(owner, ct))
+                {
+                    result = "ativada_sem_push";
+                    logger.LogWarning("Radar programacao {ProgramacaoId} ativada sem token de push; ocorrencia {OcorrenciaUtc} nao gera notificacao.",
+                        id, occurrence);
+                }
             }
             catch (RadarException e) when (e.Status is 400 or 422)
             { result = e.Codigo; p.Estado = "erro"; }
@@ -52,6 +61,19 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         p.Revisao++;
         await repository.SalvarAsync(ct);
         await transaction.CommitAsync(ct);
+    }
+
+    // Consulta interna ao store, sem credencial do app. Falha na consulta nao
+    // desfaz a ativacao: assume que ha token e deixa o dispatch decidir.
+    private async Task<bool> TemTokenPushAsync(Guid owner, CancellationToken ct)
+    {
+        try
+        {
+            var status = await store.ExecutarAsync(new("scheduled-push-status", owner, "", ""), ct);
+            return status.Status >= 400
+                || (JsonSerializer.Deserialize<RadarPushStatus>(status.Payload, RadarService.Json)?.Registered ?? true);
+        }
+        catch (RadarException) { return true; }
     }
 
     internal static Guid SessaoId(Guid programacao, DateTimeOffset ocorrencia)

@@ -83,8 +83,8 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         end
         local stored = redis.call('HGET', KEYS[1], 'verifier')
         local expiry = tonumber(redis.call('HGET', KEYS[1], 'expires') or '0')
-        -- Operação interna do worker: nunca recebe credencial nem é exposta por endpoint.
-        local scheduled = op == 'scheduled-activate'
+        -- Operações internas do worker: nunca recebem credencial nem são expostas por endpoint.
+        local scheduled = op == 'scheduled-activate' or op == 'scheduled-push-status'
         if scheduled then verifier = stored or '' end
         -- Comparação de comprimento fixo sem saída antecipada por byte.
         local difference = 0
@@ -94,13 +94,15 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             end
         else difference = 1 end
         if difference ~= 0 or expiry <= now then return {401, 'credencial_invalida'} end
+        local scheduledActivate = op == 'scheduled-activate'
         local function finish(status, payload)
-            if scheduled then
+            if scheduledActivate then
                 redis.call('SET', KEYS[6], cjson.encode({status,payload}), 'EX', 604800)
             end
             return {status,payload}
         end
-        if scheduled then
+        if op == 'scheduled-push-status' then op = 'push-status' end
+        if op == 'scheduled-activate' then
             local previous = redis.call('GET', KEYS[6])
             if previous then return cjson.decode(previous) end
             if tonumber(ARGV[10]) > now or tonumber(ARGV[10])+3600000 <= now then

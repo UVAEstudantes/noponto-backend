@@ -38,15 +38,16 @@ public sealed class RadarPushDispatchWorker(RadarDispatchQueue queue, IServiceSc
                 // Cache estrutural limitado compartilhado entre até 20 decisões neste escopo.
                 using var scope = scopes.CreateScope();
                 var coordinator = scope.ServiceProvider.GetRequiredService<RadarPushCoordinator>();
-                var processed = 0; var failures = 0;
+                var processed = 0; var failures = 0; var discarded = 0;
                 while (processed < 20 && queue.Reader.TryRead(out var candidate))
                 {
                     ct.ThrowIfCancellationRequested(); processed++;
-                    try { await coordinator.ProcessarAsync(candidate, ct); }
+                    try { if (await coordinator.ProcessarAsync(candidate, ct) == "stale") discarded++; }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                     catch { failures++; }
                 }
                 if (failures > 0) logger.LogWarning("Radar lote de envio processados={Processed} falhas={Failures}", processed, failures);
+                if (discarded > 0) logger.LogDebug("Radar lote de envio processados={Processed} descartadosSemSnapshot={Discarded}", processed, discarded);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
