@@ -55,7 +55,10 @@ public sealed record ExpoRadarMessage(
     // Sobrescritas opcionais para outros usos (avisos): null mantem o padrao
     // do Radar, texto vazio omite o campo.
     [property: JsonIgnore] string? Canal = null,
-    [property: JsonIgnore] string? Rotulo = null)
+    [property: JsonIgnore] string? Rotulo = null,
+    // Categoria de acoes registrada no app (expo-notifications); null omite.
+    [property: JsonPropertyName("categoryId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    string? Categoria = null)
 {
     [JsonPropertyName("priority")] public string Priority => NativeV1 ? "high" : "normal";
     [JsonPropertyName("channelId"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

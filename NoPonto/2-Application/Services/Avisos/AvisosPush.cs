@@ -51,7 +51,8 @@ public interface IAvisosPushDispatcher
     // programacao), valido ate o instante informado.
     Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
         Guid instalacaoId, string titulo, string mensagem,
-        object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct);
+        object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
+        string? categoria = null);
 }
 
 // Dispara push de aviso para todos os tokens confirmados registrados pelo
@@ -138,7 +139,8 @@ public sealed class AvisosPushService(
 
     public async Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
         Guid instalacaoId, string titulo, string mensagem,
-        object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct)
+        object dados, DateTimeOffset validoAte, string rotulo, CancellationToken ct,
+        string? categoria = null)
     {
         if (!policy.Enabled || !policy.Allows(instalacaoId))
             return AvisosPushResultado.Bloqueado();
@@ -155,12 +157,13 @@ public sealed class AvisosPushService(
         if (token is null || policy.NetworkEnabled && !token.Confirmado)
             return new("sem_destinatarios", 0, 0, 0);
         return await EnviarParaDestinatariosAsync(
-            [token], titulo, mensagem, dados, validoAte, ct, rotulo);
+            [token], titulo, mensagem, dados, validoAte, ct, rotulo, categoria);
     }
 
     private async Task<AvisosPushResultado> EnviarParaDestinatariosAsync(
         IReadOnlyList<AvisosPushToken> destinatarios, string titulo, string mensagem,
-        object dados, DateTimeOffset? validoAte, CancellationToken ct, string rotulo = "noponto-aviso")
+        object dados, DateTimeOffset? validoAte, CancellationToken ct, string rotulo = "noponto-aviso",
+        string? categoria = null)
     {
         var agora = clock.GetUtcNow();
         var expira = validoAte is { } fim && fim < agora + TtlMaximo ? fim : agora + TtlMaximo;
@@ -189,7 +192,7 @@ public sealed class AvisosPushService(
 
             // Canal padrao do Expo e rotulo proprio: nao colapsa com o Radar.
             var message = new ExpoRadarMessage(token, titulo, mensagem, ttl,
-                expira.ToUnixTimeSeconds(), dados, Canal: "", Rotulo: rotulo);
+                expira.ToUnixTimeSeconds(), dados, Canal: "", Rotulo: rotulo, Categoria: categoria);
             var resultado = await EnviarComEsperaAsync(message, ct);
             if (resultado.Status == "ticket")
             {

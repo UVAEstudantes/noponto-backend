@@ -263,13 +263,16 @@ public sealed class AvisosPushTests
         var resultado = await servico.EnviarParaInstalacaoRadarAsync(
             registro.InstalacaoId, "Radar programado", "Trabalho comeca as 08:00",
             new { mode = "radar-aviso-previo" }, Agora.AddMinutes(30),
-            "radar-aviso-teste", default);
+            "radar-aviso-teste", default, categoria: "radar-aviso-previo");
 
         Assert.Equal("enviado", resultado.Status);
         Assert.Equal(1, resultado.Destinatarios);
         var mensagem = Assert.Single(gateway.Mensagens);
         Assert.Equal("radar-aviso-teste", mensagem.Tag);
         Assert.Equal(1800, mensagem.Ttl);
+        Assert.Equal("radar-aviso-previo", mensagem.Categoria);
+        Assert.Contains("\"categoryId\":\"radar-aviso-previo\"",
+            JsonSerializer.Serialize(mensagem));
         // Instalacao sem token do Radar nao recebe nada.
         var semToken = await servico.EnviarParaInstalacaoRadarAsync(
             Guid.NewGuid(), "T", "M", new { }, Agora.AddMinutes(30), "x", default);

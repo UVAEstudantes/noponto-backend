@@ -4,6 +4,7 @@
 
 - Trinta minutos antes de uma ocorrencia ativa, o worker envia push de aviso previo (mode `radar-aviso-previo`, com programacaoId, nome, hora local e ocorrencia) para o token do Radar da instalacao, reaproveitando gateway Expo, `push:halt` e o limite global compartilhado; o push expira no inicio da ocorrencia e usa rotulo proprio por programacao.
 - Sem migration: a marca idempotente do aviso e do pular reutiliza a linha da ocorrencia em `RadarProgramacaoExecucoes` (resultado `aviso_previo`/`pulada`), que o executor atualiza com o resultado final. Restart do worker nao duplica o aviso; ocorrencia pulada nao recebe aviso.
+- O push do aviso previo leva `categoryId: radar-aviso-previo`, a categoria de acoes que o app registra no expo-notifications, para os botoes "Silenciar dessa vez" e "Abrir" aparecerem na notificacao; o dispatcher de avisos e a mensagem Expo ganharam a categoria opcional reutilizavel, omitida nos demais envios.
 - Novo `POST /radar/programacoes/{id}/pular-ocorrencia` (mesma autenticacao das programacoes, corpo opcional com `ocorrenciaUtc`): silencia so a proxima ocorrencia, de forma idempotente; o executor nao ativa a sessao nela, registra `pulada` e reagenda a seguinte. Programacao pausada ou ocorrencia ja editada/comecada responde `pulada: false` sem pular outra; inexistente responde 404.
 
 ## 2026-12-16 — Radar Programado: resiliencia a expiracao e restart do Redis

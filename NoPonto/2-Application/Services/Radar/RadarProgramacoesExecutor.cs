@@ -79,7 +79,7 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                 ocorrenciaUtc = occurrence,
                 inicioUtc = occurrence
             },
-            occurrence, $"radar-aviso-{id:N}", ct);
+            occurrence, $"radar-aviso-{id:N}", ct, categoria: "radar-aviso-previo");
         logger.LogInformation(
             "Radar aviso previo programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc}: {Status}.",
             id, occurrence, resultado.Status);
