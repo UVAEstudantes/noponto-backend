@@ -37,6 +37,8 @@ public sealed class ReportesService(
 {
     public static readonly string[] EstadosValidos = ["novo", "lido", "resolvido"];
     public static readonly string[] TiposValidos = ["problema", "sugestao", "outro"];
+    public static readonly string[] TiposRedeValidos = ["wifi", "dados", "sem_conexao", "outro"];
+    public static readonly string[] TemasValidos = ["claro", "escuro"];
 
     private TimeProvider Clock => clock ?? TimeProvider.System;
 
@@ -63,6 +65,25 @@ public sealed class ReportesService(
             erros.Add("ModeloAparelho deve ter no maximo 80 caracteres.");
         if (pedido.VersaoSistema?.Trim().Length > 40)
             erros.Add("VersaoSistema deve ter no maximo 40 caracteres.");
+        if (pedido.BateriaPercentual is < 0 or > 100)
+            erros.Add("BateriaPercentual deve estar entre 0 e 100.");
+        if (!string.IsNullOrWhiteSpace(pedido.TipoRede)
+            && !TiposRedeValidos.Contains(pedido.TipoRede.Trim().ToLowerInvariant()))
+            erros.Add($"TipoRede deve ser um de: {string.Join(", ", TiposRedeValidos)}.");
+        if (pedido.UltimaFuncionalidade?.Trim().Length > 120)
+            erros.Add("UltimaFuncionalidade deve ter no maximo 120 caracteres.");
+        if (pedido.FluxoLogs?.Trim().Length > 4000)
+            erros.Add("FluxoLogs deve ter no maximo 4000 caracteres.");
+        if (pedido.PermissaoNotificacao?.Trim().Length > 30)
+            erros.Add("PermissaoNotificacao deve ter no maximo 30 caracteres.");
+        if (!string.IsNullOrWhiteSpace(pedido.Tema)
+            && !TemasValidos.Contains(pedido.Tema.Trim().ToLowerInvariant()))
+            erros.Add($"Tema deve ser um de: {string.Join(", ", TemasValidos)}.");
+        if (pedido.EscalaFonte is { } escala
+            && (!double.IsFinite(escala) || escala < 0.5 || escala > 3))
+            erros.Add("EscalaFonte deve estar entre 0.5 e 3.");
+        if (pedido.TamanhoTela?.Trim().Length > 30)
+            erros.Add("TamanhoTela deve ter no maximo 30 caracteres.");
         if (!string.IsNullOrWhiteSpace(pedido.InstalacaoId)
             && !Guid.TryParse(pedido.InstalacaoId.Trim(), out _))
             erros.Add("InstalacaoId deve ser um UUID valido.");
@@ -98,6 +119,16 @@ public sealed class ReportesService(
             Contexto = Limpar(pedido.Contexto),
             ModeloAparelho = Limpar(pedido.ModeloAparelho),
             VersaoSistema = Limpar(pedido.VersaoSistema),
+            BateriaPercentual = pedido.BateriaPercentual,
+            BateriaCarregando = pedido.BateriaCarregando,
+            ModoEconomiaBateria = pedido.ModoEconomiaBateria,
+            TipoRede = LimparMinusculo(pedido.TipoRede),
+            UltimaFuncionalidade = Limpar(pedido.UltimaFuncionalidade),
+            FluxoLogs = Limpar(pedido.FluxoLogs),
+            PermissaoNotificacao = LimparMinusculo(pedido.PermissaoNotificacao),
+            Tema = LimparMinusculo(pedido.Tema),
+            EscalaFonte = pedido.EscalaFonte,
+            TamanhoTela = Limpar(pedido.TamanhoTela),
             InstalacaoId = Guid.TryParse(pedido.InstalacaoId?.Trim(), out var instalacao)
                 ? instalacao : null,
             Estado = "novo",
@@ -213,9 +244,15 @@ public sealed class ReportesService(
     private static string? Limpar(string? valor) =>
         string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();
 
+    private static string? LimparMinusculo(string? valor) =>
+        Limpar(valor)?.ToLowerInvariant();
+
     private static ReporteAdminDto ParaAdmin(Reporte r) => new(
         r.Id.ToString(), r.Tipo, r.Titulo, r.Texto, r.VersaoApp, r.Plataforma,
         r.Contexto, r.ModeloAparelho, r.VersaoSistema,
+        r.BateriaPercentual, r.BateriaCarregando, r.ModoEconomiaBateria,
+        r.TipoRede, r.UltimaFuncionalidade, r.FluxoLogs,
+        r.PermissaoNotificacao, r.Tema, r.EscalaFonte, r.TamanhoTela,
         r.InstalacaoId?.ToString(), r.Estado, r.Resposta,
         r.RespondidoEm, r.CriadoEm);
 }

@@ -63,17 +63,17 @@ public sealed class NotificadorReportesDiscord(
             _ => ("Novo problema", 0xEF4444),
         };
 
+        // Discord recebe somente o resumo; o diagnostico completo fica no admin.
         var campos = new List<object>
         {
             Campo("Versão do app", Valor(reporte.VersaoApp), inline: true),
-            Campo("Plataforma", Valor(reporte.Plataforma), inline: true),
         };
-        if (!string.IsNullOrWhiteSpace(reporte.Contexto))
-            campos.Add(Campo("Contexto", Cortar(reporte.Contexto, LimiteCampo), inline: true));
         if (!string.IsNullOrWhiteSpace(reporte.ModeloAparelho))
             campos.Add(Campo("Aparelho", Cortar(reporte.ModeloAparelho, LimiteCampo), inline: true));
         if (!string.IsNullOrWhiteSpace(reporte.VersaoSistema))
             campos.Add(Campo("Sistema", Cortar(reporte.VersaoSistema, LimiteCampo), inline: true));
+        if (!string.IsNullOrWhiteSpace(reporte.TipoRede))
+            campos.Add(Campo("Rede", NomeRede(reporte.TipoRede), inline: true));
 
         return new
         {
@@ -98,6 +98,14 @@ public sealed class NotificadorReportesDiscord(
 
     private static object Campo(string nome, string valor, bool inline = false) =>
         new { name = nome, value = valor, inline };
+
+    private static string NomeRede(string tipoRede) => tipoRede.Trim().ToLowerInvariant() switch
+    {
+        "wifi" => "Wi-Fi",
+        "dados" => "Dados móveis",
+        "sem_conexao" => "Sem conexão",
+        _ => "Outro",
+    };
 
     private static string Valor(string? valor) =>
         string.IsNullOrWhiteSpace(valor) ? "não informado" : Cortar(valor.Trim(), LimiteCampo);
