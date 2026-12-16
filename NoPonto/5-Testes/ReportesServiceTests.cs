@@ -89,4 +89,23 @@ public sealed class ReportesServiceTests
         Assert.Null(criado);
         Assert.NotEmpty(erros);
     }
+
+    [Fact]
+    public void ValidacaoRejeitaInstalacaoInvalida()
+    {
+        var pedido = new CriarReporteRequest(
+            "problema", "Titulo", "Descricao", null, null, null, "nao-e-uuid");
+        Assert.NotEmpty(ReportesService.Validar(pedido));
+        var valido = pedido with { InstalacaoId = Guid.NewGuid().ToString() };
+        Assert.Empty(ReportesService.Validar(valido));
+    }
+
+    [Fact]
+    public void InstalacoesDevParseiaListaSeparadaPorVirgula()
+    {
+        var a = Guid.NewGuid();
+        var opcoes = new ReportesOptions { InstalacoesDev = $"{a}, invalido, {a}" };
+        Assert.Equal([a], opcoes.InstalacoesDevValidas());
+        Assert.Empty(new ReportesOptions().InstalacoesDevValidas());
+    }
 }

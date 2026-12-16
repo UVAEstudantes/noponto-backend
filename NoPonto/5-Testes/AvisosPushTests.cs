@@ -40,6 +40,7 @@ public sealed class AvisosPushTests
         public List<Guid> Removidos { get; } = [];
         public List<string> Registrados { get; } = [];
         public List<string> RemovidosProprios { get; } = [];
+        public Dictionary<Guid, string> Vinculos { get; } = [];
 
         public Task<IReadOnlyList<AvisosPushToken>> ListarAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<AvisosPushToken>>(Tokens);
@@ -68,6 +69,17 @@ public sealed class AvisosPushTests
             Tokens.RemoveAll(t => t.Proprio && t.Fingerprint == fingerprint);
             return Task.CompletedTask;
         }
+        public Task VincularInstalacaoAsync(Guid instalacaoId, string fingerprint, CancellationToken ct)
+        {
+            Vinculos[instalacaoId] = fingerprint;
+            return Task.CompletedTask;
+        }
+        public Task<AvisosPushToken?> ObterPorInstalacaoAsync(Guid instalacaoId, CancellationToken ct) =>
+            Task.FromResult(Vinculos.TryGetValue(instalacaoId, out var fingerprint)
+                ? Tokens.FirstOrDefault(t => t.Proprio && t.Fingerprint == fingerprint) is { } token
+                    ? token with { InstalacaoId = instalacaoId }
+                    : null
+                : null);
     }
 
     private static RadarPushPolicy Politica(bool habilitada = true) => new(
@@ -236,5 +248,24 @@ public sealed class AvisosPushTests
             Options.Create(new List<AvisoOptions>()),
             TimeProvider.System);
         Assert.Null(await servico.AnunciarAtualizacaoAsync());
+    }
+
+    [Fact]
+    public async Task EnviaSomenteParaInstalacaoVinculada()
+    {
+        var (servico, gateway, store, protector) = Montar();
+        var instalacao = Guid.NewGuid();
+        var fingerprint = RadarTokenProtector.Fingerprint(Token);
+        store.Tokens.Add(new AvisosPushToken(
+            Guid.Empty, protector.Protect(Token), fingerprint, true, Proprio: true));
+        store.Vinculos[instalacao] = fingerprint;
+
+        var resultado = await servico.EnviarParaInstalacoesAsync(
+            [instalacao, Guid.NewGuid()], "Resposta", "Corrigido",
+            new { mode = "reporte-resposta" }, default);
+
+        Assert.Equal("enviado", resultado.Status);
+        Assert.Equal(1, resultado.Destinatarios);
+        Assert.Single(gateway.Mensagens);
     }
 }
