@@ -23,10 +23,17 @@ public sealed record CriarReporteRequest(
     string? PermissaoNotificacao = null,
     string? Tema = null,
     double? EscalaFonte = null,
-    string? TamanhoTela = null);
+    string? TamanhoTela = null,
+    // UUID gerado pelo app uma vez por reporte guardado na fila e repetido
+    // igual em cada nova tentativa: retry nao duplica reporte nem disparo
+    // no Discord. Ausente (app antigo) cai no dedupe por conteudo.
+    string? ChaveIdempotencia = null);
 
-// Confirmacao de recebimento devolvida ao app.
-public sealed record ReporteCriadoDto(string Id);
+// Confirmacao de recebimento devolvida ao app. Duplicado=true quando a
+// tentativa repetiu um reporte ja recebido (mesma chave de idempotencia
+// ou mesmo conteudo da mesma instalacao na janela de dedupe): e sucesso,
+// o app remove o item da fila; nao houve novo disparo de notificacao.
+public sealed record ReporteCriadoDto(string Id, bool Duplicado = false);
 
 // Reporte como a administracao o ve.
 public sealed record ReporteAdminDto(

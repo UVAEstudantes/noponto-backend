@@ -96,10 +96,86 @@ public sealed class ReportesServiceTests
     public async Task CriarSemBancoRetornaErroSemLancar()
     {
         var servico = new ReportesService();
-        var (criado, erros) = await servico.CriarAsync(
+        var resultado = await servico.CriarAsync(
             new CriarReporteRequest(null, "Titulo", "Problema", null, null, null));
-        Assert.Null(criado);
-        Assert.NotEmpty(erros);
+        Assert.Null(resultado.Criado);
+        Assert.NotEmpty(resultado.Erros);
+        Assert.Null(resultado.RetryAfterSegundos);
+    }
+
+    [Fact]
+    public void ValidacaoRejeitaChaveIdempotenciaInvalida()
+    {
+        var pedido = new CriarReporteRequest(
+            "problema", "Titulo", "Descricao", null, null, null,
+            ChaveIdempotencia: "nao-e-uuid");
+        Assert.NotEmpty(ReportesService.Validar(pedido));
+        Assert.NotEmpty(ReportesService.Validar(
+            pedido with { ChaveIdempotencia = Guid.Empty.ToString() }));
+        Assert.Empty(ReportesService.Validar(
+            pedido with { ChaveIdempotencia = Guid.NewGuid().ToString() }));
+    }
+
+    private sealed class IdempotenciaFake : IReportesIdempotencia
+    {
+        public Guid? Existente;
+        public bool Reservada = true;
+        public Task<Guid?> BuscarAsync(string chaveHash, CancellationToken ct = default)
+            => Task.FromResult(Existente);
+        public Task<bool> ReservarAsync(string chaveHash, CancellationToken ct = default)
+            => Task.FromResult(Reservada);
+        public Task ConfirmarAsync(string chaveHash, Guid reporteId, CancellationToken ct = default)
+            => Task.CompletedTask;
+        public Task LiberarAsync(string chaveHash, CancellationToken ct = default)
+            => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task RetryComMesmaChaveDevolveOriginalSemCriarOutro()
+    {
+        var original = Guid.NewGuid();
+        var servico = new ReportesService(
+            idempotencia: new IdempotenciaFake { Existente = original });
+        var resultado = await servico.CriarAsync(new CriarReporteRequest(
+            null, "Titulo", "Problema", null, null, null,
+            ChaveIdempotencia: Guid.NewGuid().ToString()));
+        Assert.Equal(original.ToString(), resultado.Criado!.Id);
+        Assert.True(resultado.Criado.Duplicado);
+        Assert.Null(resultado.RetryAfterSegundos);
+    }
+
+    [Fact]
+    public void LimitePorInstalacaoLiberaNaJanelaCerta()
+    {
+        var agora = DateTimeOffset.Parse("2026-12-17T12:00:00Z");
+        var limites = new ReportesOptions();
+        // Quatro na ultima hora: ainda pode enviar o quinto.
+        var quatro = Enumerable.Range(0, 4)
+            .Select(i => agora.AddMinutes(-10 - i)).ToList();
+        Assert.Null(ReportesService.AvaliarLimiteInstalacao(quatro, agora, limites));
+        // Cinco na ultima hora: espera o mais antigo dos cinco sair.
+        var cinco = quatro.Append(agora.AddMinutes(-50)).ToList();
+        Assert.Equal(600, ReportesService.AvaliarLimiteInstalacao(cinco, agora, limites));
+        // Quinze no dia fora da ultima hora: limite diario manda.
+        var quinze = Enumerable.Range(0, 15)
+            .Select(i => agora.AddHours(-2 - i)).ToList();
+        Assert.Equal(8 * 3600,
+            ReportesService.AvaliarLimiteInstalacao(quinze, agora, limites));
+        // Sem historico nunca limita.
+        Assert.Null(ReportesService.AvaliarLimiteInstalacao([], agora, limites));
+    }
+
+    [Fact]
+    public void HashIdempotenciaSeparaInstalacoes()
+    {
+        var chave = Guid.NewGuid();
+        Assert.NotEqual(
+            ReportesIdempotenciaRedis.Hash(Guid.NewGuid(), chave),
+            ReportesIdempotenciaRedis.Hash(Guid.NewGuid(), chave));
+        var instalacao = Guid.NewGuid();
+        Assert.Equal(
+            ReportesIdempotenciaRedis.Hash(instalacao, chave),
+            ReportesIdempotenciaRedis.Hash(instalacao, chave));
     }
 
     [Fact]

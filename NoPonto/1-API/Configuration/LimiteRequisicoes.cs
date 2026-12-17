@@ -15,6 +15,11 @@ public static class LimiteRequisicoes
         var limiteAdmin = Positivo(configuration["Seguranca:LIMITE_ADMIN_POR_MINUTO"] ?? configuration["Seguranca:LimiteAdminPorMinuto"], 30);
         var limitePublico = Positivo(configuration["Seguranca:LIMITE_PUBLICO_POR_MINUTO"] ?? configuration["Seguranca:LimitePublicoPorMinuto"], 600);
         var limiteAdminGlobal = Positivo(configuration["Seguranca:LIMITE_ADMIN_GLOBAL_POR_MINUTO"] ?? configuration["Seguranca:LimiteAdminGlobalPorMinuto"], 60);
+        // Reporte e escrita publica que dispara Discord: limite proprio
+        // bem abaixo do publico geral. A fila do app envia em sequencia e
+        // retenta com atraso, entao 10/min nao trava uso legitimo nem
+        // retry; segura script rotacionando instalacao do mesmo IP.
+        var limiteReportes = Positivo(configuration["Seguranca:LIMITE_REPORTES_POR_MINUTO"] ?? configuration["Seguranca:LimiteReportesPorMinuto"], 10);
 
         services.AddRateLimiter(options =>
         {
@@ -25,8 +30,14 @@ public static class LimiteRequisicoes
                     contexto.HttpContext.Response.Headers.RetryAfter =
                         ((int)espera.TotalSeconds).ToString();
                 contexto.HttpContext.Response.ContentType = "application/problem+json";
+                var reportes = EhEnvioReporte(contexto.HttpContext.Request);
                 await contexto.HttpContext.Response.WriteAsJsonAsync(
-                    new { status = 429, title = "Muitas requisicoes. Tente novamente em instantes." }, ct);
+                    new
+                    {
+                        status = 429,
+                        code = reportes ? "limite_reportes" : "limite_de_requisicoes",
+                        title = "Muitas requisicoes. Tente novamente em instantes.",
+                    }, ct);
             };
             options.GlobalLimiter = PartitionedRateLimiter.CreateChained(
                 PartitionedRateLimiter.Create<HttpContext, string>(contexto =>
@@ -57,7 +68,21 @@ public static class LimiteRequisicoes
                                 Window = TimeSpan.FromMinutes(1),
                                 QueueLimit = 0,
                             })
-                        : RateLimitPartition.GetNoLimiter("publico")));
+                        : RateLimitPartition.GetNoLimiter("publico")),
+                // Envio de reporte: teto por IP somado ao limite publico
+                // geral, ao limite por instalacao e ao teto global de
+                // notificacao no servico de reportes.
+                PartitionedRateLimiter.Create<HttpContext, string>(contexto =>
+                    EhEnvioReporte(contexto.Request)
+                        ? RateLimitPartition.GetFixedWindowLimiter(
+                            $"reportes:{contexto.Connection.RemoteIpAddress?.ToString() ?? "desconhecido"}",
+                            _ => new FixedWindowRateLimiterOptions
+                            {
+                                PermitLimit = limiteReportes,
+                                Window = TimeSpan.FromMinutes(1),
+                                QueueLimit = 0,
+                            })
+                        : RateLimitPartition.GetNoLimiter("sem-reporte")));
         });
         return services;
     }
@@ -79,6 +104,11 @@ public static class LimiteRequisicoes
         opcoes.KnownProxies.Clear();
         return app.UseForwardedHeaders(opcoes);
     }
+
+    private static bool EhEnvioReporte(HttpRequest request) =>
+        HttpMethods.IsPost(request.Method)
+        && string.Equals(request.Path.Value?.TrimEnd('/'), "/reportes",
+            StringComparison.OrdinalIgnoreCase);
 
     private static int Positivo(string? valor, int padrao) =>
         int.TryParse(valor, out var numero) && numero > 0 ? numero : padrao;

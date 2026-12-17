@@ -16,6 +16,26 @@ public sealed class ReportesOptions
     public string? InstalacoesDev { get; set; }
     public string? DiscordWebhookUrl { get; set; }
 
+    // Limites antiabuso com padrao seguro: nenhuma variavel nova e
+    // necessaria no servidor; REPORTES__MAXPORINSTALACAOPORHORA etc. so
+    // ajustam se um dia precisar. Uso legitimo manda poucos reportes;
+    // a fila do app retenta com atraso, entao 429 nao perde reporte.
+    public int MaxPorInstalacaoPorHora { get; set; } = 5;
+    public int MaxPorInstalacaoPorDia { get; set; } = 15;
+    // Teto global de disparos de notificacao (Discord e push dev) por
+    // hora, protecao final contra inundacao do canal: acima dele o
+    // reporte continua salvo e visivel no admin, so nao dispara aviso.
+    public int MaxNotificacoesPorHora { get; set; } = 30;
+    // Janela do dedupe por conteudo para app antigo sem chave de
+    // idempotencia: mesmo tipo/titulo/texto/contexto da mesma instalacao.
+    public int JanelaDedupeConteudoMinutos { get; set; } = 60;
+
+    internal int LimiteHora() => MaxPorInstalacaoPorHora > 0 ? MaxPorInstalacaoPorHora : 5;
+    internal int LimiteDia() => MaxPorInstalacaoPorDia > 0 ? MaxPorInstalacaoPorDia : 15;
+    internal int LimiteNotificacoes() => MaxNotificacoesPorHora > 0 ? MaxNotificacoesPorHora : 30;
+    internal int JanelaDedupeMinutos() =>
+        JanelaDedupeConteudoMinutos > 0 ? JanelaDedupeConteudoMinutos : 60;
+
     public IReadOnlyList<Guid> InstalacoesDevValidas() =>
         (InstalacoesDev ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)

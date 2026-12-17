@@ -1,5 +1,12 @@
 # Histórico
 
+## 2026-12-17 — Reportes: limite antiabuso, dedupe de retry e teto do Discord
+
+- `POST /reportes` ganha limite proprio por IP de 10/min (alem dos 600/min publicos; ajuste opcional `SEGURANCA__LIMITE_REPORTES_POR_MINUTO`, sem variavel obrigatoria nova), limite por instalacao no banco de 5/hora e 15/dia, e teto global de 30 disparos de notificacao por hora: acima do teto o reporte continua salvo e visivel no admin, so Discord e push dev nao disparam. Limites configuraveis na secao `Reportes` com padrao seguro, sem migration.
+- Retry da fila do app nao duplica nem e punido: campo opcional `chaveIdempotencia` (UUID gerado uma vez por reporte guardado e repetido igual nas tentativas) reserva entrada no Redis por 7 dias e a repeticao devolve 200 com `duplicado: true` e o id original, sem novo disparo. App antigo sem chave cai no dedupe por conteudo (mesmo tipo/titulo/texto/contexto da mesma instalacao em 60 min). Dedupe roda antes do limite por instalacao.
+- Limite responde 429 temporario com header `Retry-After`, `code: limite_reportes` e `retryAfterSeconds`, para a fila agendar nova tentativa em vez de descartar ou retentar sem parar; validacao continua 400 definitivo e reporte novo continua 201.
+- Testes novos em `ReportesServiceTests` (chave invalida, retry devolvendo o original, janela do limite por instalacao, hash separando instalacoes). Validacao da entrega no resumo do PR; `dotnet test` nao conecta ao testhost neste ambiente.
+
 ## 2026-12-16 — Radar Programado: texto curto e um botao so no aviso previo
 
 - O aviso previo trocou o titulo generico "Radar programado" e o corpo com instrucao ("\"Teste\" começa às 19:50. Toque para abrir ou silenciar dessa vez.") por titulo curto com nome e horario ("Teste · 19:50") e corpo curto ("Radar Programado começa em 30 min", com os minutos restantes de verdade se o worker atrasar), no espirito do titulo do Radar ativo ("Radar · parada") e da notificacao de alarme do Android. Nome padrao do app ("Radar 08:00") nao repete o horario: vira "Radar Programado · 08:00". Parada e linhas nao entram no texto porque a configuracao guarda so os GUIDs.
