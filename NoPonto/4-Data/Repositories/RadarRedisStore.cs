@@ -95,6 +95,18 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         else difference = 1 end
         if difference ~= 0 or expiry <= now then return {401, 'credencial_invalida'} end
         local scheduledActivate = op == 'scheduled-activate'
+        -- Uso programado bem-sucedido tambem renova: quem nao abre o app
+        -- nao pode perder a credencial de 180 dias funcionando todo dia.
+        local function renewCredential()
+            redis.call('HSET', KEYS[1], 'expires', now+credentialLifetime)
+            redis.call('PEXPIRE', KEYS[1], credentialLifetime)
+            if redis.call('EXISTS',tokenKey)==1 then
+                local ttl = math.min(7776000000,credentialLifetime)
+                redis.call('PEXPIRE',tokenKey,ttl)
+                local fingerprint = redis.call('HGET',tokenKey,'fingerprint')
+                if fingerprint then redis.call('PEXPIRE',prefix .. 'push:owner:' .. fingerprint,ttl) end
+            end
+        end
         local function finish(status, payload)
             if scheduledActivate then
                 redis.call('SET', KEYS[6], cjson.encode({status,payload}), 'EX', 604800)
@@ -120,6 +132,14 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         if not scheduled and redis.call('HINCRBY', KEYS[1], 'requests', 1) > 120 then return {429, 'limite_de_operacoes'} end
         if op == 'installation' then return {200, tostring(expiry)} end
         if op == 'push-status' then
+            -- Consulta autenticada na abertura estende o token: abrir o app
+            -- todo dia nao pode deixar o token de 90 dias vencer.
+            if not scheduled and redis.call('EXISTS',tokenKey)==1 then
+                local ttl = math.min(7776000000,expiry-now)
+                redis.call('PEXPIRE',tokenKey,ttl)
+                local fingerprint = redis.call('HGET',tokenKey,'fingerprint')
+                if fingerprint then redis.call('PEXPIRE',prefix .. 'push:owner:' .. fingerprint,ttl) end
+            end
             return {200,cjson.encode({registered=redis.call('EXISTS',tokenKey)==1,
                 possessionConfirmed=redis.call('HGET',tokenKey,'confirmed')=='1',
                 nativeV1=redis.call('HGET',tokenKey,'nativeV1')=='1',
@@ -233,15 +253,7 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             return {200,tostring(revision)}
         end
         if op == 'renew' then
-            redis.call('HSET', KEYS[1], 'expires', now+credentialLifetime)
-            redis.call('PEXPIRE', KEYS[1], credentialLifetime)
-            -- Renovar a credencial tambem estende o token de push, sem passar de 90 dias.
-            if redis.call('EXISTS',tokenKey)==1 then
-                local ttl = math.min(7776000000,credentialLifetime)
-                redis.call('PEXPIRE',tokenKey,ttl)
-                local fingerprint = redis.call('HGET',tokenKey,'fingerprint')
-                if fingerprint then redis.call('PEXPIRE',prefix .. 'push:owner:' .. fingerprint,ttl) end
-            end
+            renewCredential()
             return {200, tostring(now+credentialLifetime)}
         end
         local raw = redis.call('GET', KEYS[2])
@@ -302,6 +314,7 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         -- A cadência de limpeza é limitada; sessões vencidas jamais são elegíveis por score.
         local stale = redis.call('ZRANGEBYSCORE', KEYS[3], '-inf', now, 'LIMIT', 0, 100)
         for _,id in ipairs(stale) do redis.call('ZREM', KEYS[3], id) end
+        if scheduledActivate then renewCredential() end
         return finish(op == 'activate' and 201 or 200, encoded)
         """;
 }

@@ -179,8 +179,10 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         try
         {
             var status = await store.ExecutarAsync(new("scheduled-push-status", owner, "", ""), ct);
-            return status.Status >= 400
-                || (JsonSerializer.Deserialize<RadarPushStatus>(status.Payload, RadarService.Json)?.Registered ?? true);
+            if (status.Status >= 400) return true;
+            var push = JsonSerializer.Deserialize<RadarPushStatus>(status.Payload, RadarService.Json);
+            // Token sem prova de posse nao recebe push: nao mascarar.
+            return push is null || (push.Registered && push.PossessionConfirmed);
         }
         catch (RadarException) { return true; }
     }
