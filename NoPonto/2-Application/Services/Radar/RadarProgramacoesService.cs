@@ -79,7 +79,9 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         var now = clock.GetUtcNow();
         var next = agenda.Proxima(now);
         if (r.Ativa && next is null) throw new RadarException(422, "horario_sem_ocorrencia_futura");
-        await radar.ValidarAsync(r.Configuracao, ct);
+        // Pausar nao valida contexto: dado operacional republicado nao
+        // pode impedir o usuario de desligar a programacao.
+        if (r.Ativa) await radar.ValidarAsync(r.Configuracao, ct);
         await using var transaction = await repository.BloquearInstalacaoAsync(owner.InstalacaoId, ct);
         var p = id.HasValue ? await repository.BuscarAsync(owner.InstalacaoId, id.Value, ct)
             ?? throw new RadarException(404, "programacao_inexistente")

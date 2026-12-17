@@ -209,3 +209,9 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 
 - Ativacao programada bem-sucedida renova a credencial da instalacao por 180 dias e o token de push por ate 90 dias, reusando a mesma rotina Lua da renovacao manual. Programacao diaria nao morre mais so porque o usuario nao abre o app; credencial ja vencida continua invalida e exige revalidacao no app.
 - Sem migration, variavel nova ou mudanca de contrato. Build aprovado com seis avisos preexistentes; testes de integracao Redis nao executados neste ambiente, validar no CI.
+
+## 2026-12-16 - Radar Programado: pausar sem contexto valido e token renovado na abertura
+
+- Salvar com `Ativa=false` nao valida mais o contexto operacional: dado republicado nao impede desligar a programacao; ativar continua validando.
+- Consulta autenticada de status do push estende o TTL do token por ate 90 dias, e `ativada_sem_push` passa a exigir token registrado e com posse confirmada.
+- Sem migration ou variavel nova. Build validado no CI.

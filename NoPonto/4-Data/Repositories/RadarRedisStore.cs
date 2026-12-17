@@ -132,6 +132,14 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         if not scheduled and redis.call('HINCRBY', KEYS[1], 'requests', 1) > 120 then return {429, 'limite_de_operacoes'} end
         if op == 'installation' then return {200, tostring(expiry)} end
         if op == 'push-status' then
+            -- Consulta autenticada na abertura estende o token: abrir o app
+            -- todo dia nao pode deixar o token de 90 dias vencer.
+            if not scheduled and redis.call('EXISTS',tokenKey)==1 then
+                local ttl = math.min(7776000000,expiry-now)
+                redis.call('PEXPIRE',tokenKey,ttl)
+                local fingerprint = redis.call('HGET',tokenKey,'fingerprint')
+                if fingerprint then redis.call('PEXPIRE',prefix .. 'push:owner:' .. fingerprint,ttl) end
+            end
             return {200,cjson.encode({registered=redis.call('EXISTS',tokenKey)==1,
                 possessionConfirmed=redis.call('HGET',tokenKey,'confirmed')=='1',
                 nativeV1=redis.call('HGET',tokenKey,'nativeV1')=='1',
