@@ -24,9 +24,23 @@ public interface IReportesIdempotencia
 }
 
 public sealed class ReportesIdempotenciaRedis(
-    IConnectionMultiplexer redis,
+    IServiceProvider services,
     ILogger<ReportesIdempotenciaRedis>? logger = null) : IReportesIdempotencia
 {
+    // Resolvido na hora do uso, dentro de try: sem Redis o reporte segue
+    // pelo dedupe de conteudo, em vez de a injecao derrubar o endpoint
+    // que antes dependia so do banco.
+    private IDatabase? Banco()
+    {
+        try { return services.GetService(typeof(IConnectionMultiplexer)) is IConnectionMultiplexer redis
+            ? redis.GetDatabase() : null; }
+        catch (Exception ex)
+        {
+            logger?.LogWarning("Dedupe de reporte sem Redis: {TipoErro}.", ex.GetType().Name);
+            return null;
+        }
+    }
+
     private const string Prefixo = "noponto:reportes:v1:idempotencia:";
     private const string Reservado = "reservado";
     private static readonly TimeSpan TtlReserva = TimeSpan.FromMinutes(2);
@@ -42,7 +56,8 @@ public sealed class ReportesIdempotenciaRedis(
     {
         try
         {
-            var valor = await redis.GetDatabase().StringGetAsync(Prefixo + chaveHash);
+            if (Banco() is not { } banco) return null;
+            var valor = await banco.StringGetAsync(Prefixo + chaveHash);
             return Guid.TryParse(valor.ToString(), out var id) ? id : null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -57,7 +72,8 @@ public sealed class ReportesIdempotenciaRedis(
     {
         try
         {
-            return await redis.GetDatabase().StringSetAsync(
+            if (Banco() is not { } banco) return true;
+            return await banco.StringSetAsync(
                 Prefixo + chaveHash, Reservado, TtlReserva, When.NotExists);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -74,7 +90,8 @@ public sealed class ReportesIdempotenciaRedis(
     {
         try
         {
-            await redis.GetDatabase().StringSetAsync(
+            if (Banco() is not { } banco) return;
+            await banco.StringSetAsync(
                 Prefixo + chaveHash, reporteId.ToString("D"), TtlConfirmado);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -89,7 +106,8 @@ public sealed class ReportesIdempotenciaRedis(
         try
         {
             // So apaga a propria reserva, nunca um id ja confirmado.
-            await redis.GetDatabase().ScriptEvaluateAsync(
+            if (Banco() is not { } banco) return;
+            await banco.ScriptEvaluateAsync(
                 "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
                 [Prefixo + chaveHash], [Reservado]);
         }
