@@ -30,7 +30,8 @@ public sealed class RadarProgramacoesController(RadarProgramacoesService service
     public async Task<IActionResult> Atualizar(Guid id, RadarProgramacaoRequest request, CancellationToken ct)
         => Ok(await service.SalvarAsync(Credential, id, request, ct));
 
-    // Silencia so a proxima ocorrencia (acao do aviso previo). Corpo opcional.
+    // Silencia so a ocorrencia informada (acao do aviso previo).
+    // ocorrenciaUtc e obrigatoria: sem ela, 400 ocorrencia_obrigatoria.
     [HttpPost("{id:guid}/pular-ocorrencia")]
     public async Task<IActionResult> PularOcorrencia(Guid id,
         [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RadarPularOcorrenciaRequest? request,

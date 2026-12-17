@@ -401,9 +401,17 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
             new() { OcorrenciaUtc = ocorrencia }, default);
         Assert.True(pulada.Pulada);
         Assert.Equal(ocorrencia, pulada.OcorrenciaUtc);
-        // Repetir e idempotente: nao pula a ocorrencia seguinte.
-        var repetida = await service.PularOcorrenciaAsync(Auth(owner), p.Id, null, default);
+        // Repetir com a mesma ocorrencia e idempotente: nao pula a seguinte.
+        var repetida = await service.PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia }, default);
         Assert.True(repetida.Pulada);
+        Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
+        // Sem ocorrenciaUtc nao pula nada: era o caminho que, repetido,
+        // pulava a ocorrencia seguinte sem o usuario pedir.
+        var semOcorrencia = await Assert.ThrowsAsync<RadarException>(() =>
+            service.PularOcorrenciaAsync(Auth(owner), p.Id, null, default));
+        Assert.Equal(400, semOcorrencia.Status);
+        Assert.Equal("ocorrencia_obrigatoria", semOcorrencia.Codigo);
         Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
         // Na hora da ocorrencia o executor nao ativa sessao e reagenda.
         clock.Now = ocorrencia.AddSeconds(30);
@@ -418,7 +426,8 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         var atual = await service.BuscarAsync(Auth(owner), p.Id, default);
         await service.SalvarAsync(Auth(owner), p.Id,
             Request() with { RevisaoEsperada = atual.Revisao, Ativa = false }, default);
-        var pausada = await service.PularOcorrenciaAsync(Auth(owner), p.Id, null, default);
+        var pausada = await service.PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia }, default);
         Assert.False(pausada.Pulada);
         Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
     }

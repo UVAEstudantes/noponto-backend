@@ -27,9 +27,11 @@ public sealed record RadarProgramacaoResponse(Guid Id, string Nome, string Fuso,
         p.ProximaExecucaoUtc, p.UltimaOcorrenciaUtc, p.UltimoResultado, p.Revisao);
 }
 
-// OcorrenciaUtc opcional: quando informada (veio do aviso previo), so pula
-// se ela ainda for a proxima; se a programacao foi editada ou a ocorrencia ja
-// comecou, nao pula outra no lugar.
+// OcorrenciaUtc obrigatoria: sem ela o pulo cairia na proxima ocorrencia
+// qualquer que fosse, e repetir um pulo ja feito pularia a seguinte. Com
+// ela, so pula aquela; se a programacao foi editada ou a ocorrencia ja
+// comecou, nao pula outra no lugar. O app sempre manda (toast, acao da
+// notificacao e pendente nativo carregam o instante da ocorrencia).
 public sealed record RadarPularOcorrenciaRequest
 {
     public DateTimeOffset? OcorrenciaUtc { get; init; }
@@ -205,7 +207,7 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         }
     }
 
-    // Silencia so a ocorrencia pedida (ou a proxima, sem corpo): marca a
+    // Silencia so a ocorrencia pedida: marca a
     // linha dela como pulada e ja avanca ProximaExecucaoUtc para a seguinte,
     // para a lista do app refletir o pulo na hora em vez de seguir mostrando
     // a ocorrencia silenciada como proxima ate o executor rodar nela.
@@ -216,6 +218,8 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
     public async Task<RadarPularOcorrenciaResponse> PularOcorrenciaAsync(string credential, Guid id,
         RadarPularOcorrenciaRequest? request, CancellationToken ct)
     {
+        if (request?.OcorrenciaUtc is null)
+            throw new RadarException(400, "ocorrencia_obrigatoria");
         var owner = await auth.InstalacaoAsync(credential, false, ct);
         return await PularOcorrenciaCoreAsync(owner.InstalacaoId, id, request,
             sessao => auth.EncerrarAsync(credential, sessao, ct), ct);
