@@ -1,5 +1,11 @@
 # Histórico
 
+## 2026-12-17 — Radar: remapeamento de contexto quando o padrao republica
+
+- Contexto cuja versao do padrao operacional foi republicada nao derruba mais a programacao recorrente em erro permanente nem trava a edicao com 422: ao executar, antecipar, salvar ativa e ativar sessao manual, o contexto e remapeado para a versao atual do mesmo padrao operacional, conferindo linha, sentido, padrao e parada presente na nova versao. A configuracao remapeada e persistida na programacao no mesmo commit da execucao e ja volta remapeada na resposta do salvar.
+- Sem equivalente seguro continua erro de verdade (422 `contexto_incompativel_ou_desatualizado`, programacao em `erro` na execucao): padrao sem versao atual, parada fora da nova versao ou identidade divergente entre contexto salvo e catalogo. Nunca remapeia para outro padrao operacional do mesmo sentido, porque variante e escolha do usuario; sentido trocado em silencio seria pior que o erro. Programacao ja em `erro` por republicacao antiga se recupera salvando ativa de novo, agora com remapeamento. Sem migration nem variavel nova.
+- Testes: remapeamento, versao atual intacta, nova versao sem parada e sentido divergente em `RadarTests` (catalogo fake com versao atual configuravel); cenario Postgres/Redis de republicacao entre salvar e executar em `RadarProgramacoesPostgresTests`. Validacao da entrega no resumo do PR; `dotnet test` nao conecta ao testhost neste ambiente.
+
 ## 2026-12-17 — Radar Programado: botao Antecipar no aviso previo (backend)
 
 - Novos `POST /radar/programacoes/{id}/antecipar-ocorrencia` (credencial da instalacao, corpo opcional com `ocorrenciaUtc`, para o toast em primeiro plano) e `POST /radar/programacoes/{id}/antecipar-ocorrencia-assinado` (token assinado proprio da acao antecipar, para o botao da notificacao com o processo morto). Janela: dos 30 min do aviso previo ate o fim normal. A sessao comeca na hora e termina no fim normal (inicio programado + 1h); so aquela ocorrencia muda, a proxima ja avanca e o executor nao reativa no horario original.

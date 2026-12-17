@@ -114,8 +114,13 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         var next = agenda.Proxima(now);
         if (r.Ativa && next is null) throw new RadarException(422, "horario_sem_ocorrencia_futura");
         // Pausar nao valida contexto: dado operacional republicado nao
-        // pode impedir o usuario de desligar a programacao.
-        if (r.Ativa) await radar.ValidarAsync(r.Configuracao, ct);
+        // pode impedir o usuario de desligar a programacao. Ativa
+        // remapeia contexto de versao republicada para a versao atual
+        // do mesmo padrao e grava ja remapeado, em vez de devolver 422
+        // para uma programacao que so ficou velha.
+        var configuracao = r.Ativa
+            ? await radar.RemapearEValidarAsync(r.Configuracao, ct)
+            : r.Configuracao;
         await using var transaction = await repository.BloquearInstalacaoAsync(owner.InstalacaoId, ct);
         var p = id.HasValue ? await repository.BuscarAsync(owner.InstalacaoId, id.Value, ct)
             ?? throw new RadarException(404, "programacao_inexistente")
@@ -135,7 +140,7 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         p.HoraLocal = r.HoraLocal;
         p.DataLocal = r.DataLocal;
         p.Dias = r.Dias.Select(x => (int)x).ToArray();
-        p.Configuracao = JsonSerializer.Serialize(r.Configuracao, RadarService.Json);
+        p.Configuracao = JsonSerializer.Serialize(configuracao, RadarService.Json);
         p.Estado = r.Ativa ? "ativa" : "pausada";
         p.ProximaExecucaoUtc = r.Ativa ? next : null;
         if (id.HasValue) p.Revisao++;

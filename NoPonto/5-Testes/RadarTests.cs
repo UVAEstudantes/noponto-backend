@@ -100,6 +100,62 @@ public sealed class RadarTests
     }
 
     [Fact]
+    public async Task VersaoRepublicadaRemapeiaParaVersaoAtualDoMesmoPadrao()
+    {
+        var novaVersao = Guid.NewGuid();
+        var catalog = new RadarCatalog { VersaoAtual = novaVersao };
+        var remapeado = await Service(new StubStore(), catalog)
+            .RemapearEValidarAsync(RadarCatalog.Request(), default);
+        var contexto = Assert.Single(remapeado.Contextos);
+        Assert.Equal(novaVersao, contexto.PadraoVersaoId);
+        // Linha, sentido e padrao sao os mesmos: so a versao muda.
+        Assert.Equal(RadarCatalog.Line, contexto.LinhaId);
+        Assert.Equal(RadarCatalog.Direction, contexto.SentidoId);
+        Assert.Equal(RadarCatalog.Pattern, contexto.PadraoOperacionalId);
+        Assert.Equal(RadarCatalog.Stop, remapeado.ParadaId);
+    }
+
+    [Fact]
+    public async Task VersaoAtualNaoRemapeiaNemAlteraConfiguracao()
+    {
+        var request = RadarCatalog.Request();
+        var resultado = await Service(new StubStore(), new RadarCatalog())
+            .RemapearEValidarAsync(request, default);
+        Assert.Same(request, resultado);
+    }
+
+    [Fact]
+    public async Task NovaVersaoSemParadaNaoRemapeiaEErroDeVerdade()
+    {
+        var catalog = new RadarCatalog
+        {
+            VersaoAtual = Guid.NewGuid(),
+            NovaVersaoSemParada = true,
+        };
+        var error = await Assert.ThrowsAsync<RadarException>(() =>
+            Service(new StubStore(), catalog)
+                .RemapearEValidarAsync(RadarCatalog.Request(), default));
+        Assert.Equal(422, error.Status);
+        Assert.Equal("contexto_incompativel_ou_desatualizado", error.Codigo);
+    }
+
+    [Fact]
+    public async Task SentidoDivergenteNaoRemapeiaEmSilencio()
+    {
+        // Contexto salvo com sentido que nao e o do padrao: mesmo com
+        // versao nova publicada, nao troca o sentido por conta propria.
+        var catalog = new RadarCatalog { VersaoAtual = Guid.NewGuid() };
+        var request = RadarCatalog.Request();
+        request = request with
+        {
+            Contextos = [request.Contextos[0] with { SentidoId = Guid.NewGuid() }],
+        };
+        var error = await Assert.ThrowsAsync<RadarException>(() =>
+            Service(new StubStore(), catalog).RemapearEValidarAsync(request, default));
+        Assert.Equal(422, error.Status);
+    }
+
+    [Fact]
     public async Task LimitesConfiguradosSaoAplicados()
     {
         var service = new RadarService(new StubStore(), new RadarCatalog(), Options.Create(new RadarOptions { MaxLinhas = 1, MaxContextos = 1 }));
@@ -257,6 +313,9 @@ internal sealed class RadarCatalog : IEstruturaLeituraV2Repository
     public string Invalid = "";
     public bool ThrowOnRead;
     public Guid TargetStop = Stop, TargetLine = Line;
+    // Republicacao: versao atual do padrao diferente da salva no contexto.
+    public Guid? VersaoAtual;
+    public bool NovaVersaoSemParada;
     public static RadarConfigurarRequest Request() => new()
     { ParadaId = Stop, Contextos = [new(Line, Direction, Pattern, Version)], LinhasSelecionadas = [Line], AntecedenciaMinutos = 10 };
     public Task<ParadaEstruturalDto?> BuscarParadaAsync(Guid paradaId, CancellationToken ct)
@@ -267,10 +326,13 @@ internal sealed class RadarCatalog : IEstruturaLeituraV2Repository
     public Task<ItinerarioPadraoVersaoDto?> BuscarItinerarioAsync(Guid version, CancellationToken ct)
     {
         if (ThrowOnRead) throw new InvalidOperationException("Catalog must not be read");
+        var ehAtual = VersaoAtual is { } atual ? version == atual : Invalid != "versaoAntiga";
+        var semParada = Invalid == "ocorrencia"
+            || NovaVersaoSemParada && VersaoAtual is { } nova && version == nova;
         var dto = new ItinerarioPadraoVersaoDto(Invalid == "linha" ? Guid.NewGuid() : TargetLine, "1", "Test",
             Invalid == "sentido" ? Guid.NewGuid() : Direction, "Test", Invalid == "padrao" ? Guid.NewGuid() : Pattern,
-            "test", "test", null, version, 1, "linear", 100, null, Invalid != "versaoAntiga", new("LineString", []),
-            Invalid == "ocorrencia" ? [] : [new(Guid.NewGuid(), 1, null, TargetStop, "test", "Test", 0, 0, 0, 0)]);
+            "test", "test", null, version, 1, "linear", 100, null, ehAtual, new("LineString", []),
+            semParada ? [] : [new(Guid.NewGuid(), 1, null, TargetStop, "test", "Test", 0, 0, 0, 0)]);
         return Task.FromResult<ItinerarioPadraoVersaoDto?>(Invalid == "versaoAusente" ? null : dto);
     }
     public Task<PaginacaoRespostaDTO<ParadaConsultaV2Dto>> ListarParadasAsync(string? nome, Guid? modalId,
@@ -278,5 +340,12 @@ internal sealed class RadarCatalog : IEstruturaLeituraV2Repository
     public Task<PaginacaoRespostaDTO<LinhaEstruturalResumoDto>> ListarLinhasAsync(string? a, string? b, Guid? c, string? d, string? e, int f, int g, CancellationToken ct) => throw new NotSupportedException();
     public Task<LinhaEstruturalResumoDto?> BuscarLinhaPorCodigoAsync(string codigo, CancellationToken ct) => throw new NotSupportedException();
     public Task<IReadOnlyList<SentidoEstruturalResumoDto>?> ListarSentidosAsync(string codigo, CancellationToken ct) => throw new NotSupportedException();
-    public Task<IReadOnlyList<PadraoOperacionalResumoDto>?> ListarPadroesAsync(Guid sentidoId, CancellationToken ct) => throw new NotSupportedException();
+    public Task<IReadOnlyList<PadraoOperacionalResumoDto>?> ListarPadroesAsync(Guid sentidoId, CancellationToken ct)
+    {
+        if (ThrowOnRead) throw new InvalidOperationException("Catalog must not be read");
+        if (sentidoId != Direction) return Task.FromResult<IReadOnlyList<PadraoOperacionalResumoDto>?>(null);
+        IReadOnlyList<PadraoOperacionalResumoDto> padroes =
+            [new(Pattern, Direction, "test", "test", null, VersaoAtual ?? Version)];
+        return Task.FromResult<IReadOnlyList<PadraoOperacionalResumoDto>?>(padroes);
+    }
 }

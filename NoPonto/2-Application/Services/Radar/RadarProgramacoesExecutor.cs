@@ -167,9 +167,15 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
 
         var config = JsonSerializer.Deserialize<RadarConfigurarRequest>(p.Configuracao, RadarService.Json)
             ?? throw new RadarException(422, "configuracao_invalida");
-        await radar.ValidarAsync(config, ct);
+        config = await radar.RemapearEValidarAsync(config, ct);
+        var payload = JsonSerializer.Serialize(config, RadarService.Json);
+        if (payload != p.Configuracao)
+            logger.LogInformation(
+                "Radar programacao {ProgramacaoId}: contexto remapeado para a versao atual do padrao ao antecipar.",
+                id);
+        p.Configuracao = payload;
         var response = await store.ExecutarAsync(new("scheduled-activate-early", owner, "",
-            p.Configuracao, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
+            payload, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
             OcorrenciaMs: occurrence.ToUnixTimeMilliseconds()), ct);
         if (response.Status is 429 or >= 500)
             throw new RadarException(response.Status == 429 ? 429 : 503,
@@ -237,9 +243,18 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
             {
                 var config = JsonSerializer.Deserialize<RadarConfigurarRequest>(p.Configuracao, RadarService.Json)
                     ?? throw new RadarException(422, "configuracao_invalida");
-                await radar.ValidarAsync(config, ct);
+                // Padrao republicado nao derruba a programacao em erro:
+                // remapeia para a versao atual do mesmo padrao, ativa com
+                // ela e persiste a configuracao nova no mesmo commit.
+                config = await radar.RemapearEValidarAsync(config, ct);
+                var payload = JsonSerializer.Serialize(config, RadarService.Json);
+                if (payload != p.Configuracao)
+                    logger.LogInformation(
+                        "Radar programacao {ProgramacaoId}: contexto remapeado para a versao atual do padrao na ocorrencia {OcorrenciaUtc}.",
+                        id, occurrence);
+                p.Configuracao = payload;
                 var response = await store.ExecutarAsync(new("scheduled-activate", owner, "",
-                    p.Configuracao, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
+                    payload, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
                     OcorrenciaMs: occurrence.ToUnixTimeMilliseconds()), ct);
                 if (response.Status is 429 or >= 500) throw new RadarException(503, "execucao_temporariamente_indisponivel");
                 result = response.Status < 400 ? "ativada" : response.Payload;

@@ -594,6 +594,36 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Empty(await db.RadarProgramacaoExecucoes.ToListAsync());
     }
 
+    [RadarProgramacoesPostgresFact]
+    public async Task PadraoRepublicadoRemapeiaNaExecucaoSemCairEmErro()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var p = await Service(db).SalvarAsync(Auth(owner), null, Request(), default);
+        // Padrao operacional republica depois de salvar: a versao salva
+        // deixa de ser a atual, mas linha/sentido/parada seguem iguais.
+        var novaVersao = Guid.NewGuid();
+        catalog.VersaoAtual = novaVersao;
+        try
+        {
+            clock.Now = DateTimeOffset.UtcNow;
+            await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+                .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc,
+                    clock.Now.AddSeconds(-30)));
+            db.ChangeTracker.Clear();
+            await Run(owner.InstalacaoId, p.Id);
+            var session = await Radar().ConsultarAsync(Auth(owner), default);
+            Assert.NotNull(session);
+            Assert.Equal(novaVersao, Assert.Single(session.Contextos).PadraoVersaoId);
+            var saved = await db.RadarProgramacoes.SingleAsync();
+            Assert.Equal("ativa", saved.Estado);
+            Assert.StartsWith("ativada", saved.UltimoResultado);
+            Assert.Contains(novaVersao.ToString(), saved.Configuracao);
+            Assert.True(saved.ProximaExecucaoUtc > clock.Now);
+        }
+        finally { catalog.VersaoAtual = null; }
+    }
+
     private sealed class UnavailableStore : IRadarStore
     {
         public Task<RadarStoreResult> ExecutarAsync(RadarCommand command, CancellationToken ct)
