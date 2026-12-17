@@ -106,4 +106,31 @@ public sealed class RadarProgramacoesTests
         Assert.Null(RadarAvisoPrevioToken.Validar(
             protector, null, programacao, ocorrencia, Now));
     }
+
+    [Fact]
+    public void TokenAnteciparNaoSilenciaETokenSilenciarNaoAntecipa()
+    {
+        using var protector = new RadarTokenProtector();
+        var instalacao = Guid.NewGuid();
+        var programacao = Guid.NewGuid();
+        var ocorrencia = Now.AddMinutes(30);
+        var silenciar = RadarAvisoPrevioToken.Criar(
+            protector, instalacao, programacao, ocorrencia);
+        var antecipar = RadarAvisoPrevioToken.Criar(
+            protector, instalacao, programacao, ocorrencia,
+            RadarAvisoPrevioToken.AcaoAntecipar);
+        Assert.NotEqual(silenciar, antecipar);
+        // Cada token so vale para a propria acao, na mesma ocorrencia.
+        Assert.Equal(instalacao, RadarAvisoPrevioToken.Validar(
+            protector, antecipar, programacao, ocorrencia, Now,
+            RadarAvisoPrevioToken.AcaoAntecipar));
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            protector, antecipar, programacao, ocorrencia, Now));
+        Assert.Null(RadarAvisoPrevioToken.Validar(
+            protector, silenciar, programacao, ocorrencia, Now,
+            RadarAvisoPrevioToken.AcaoAntecipar));
+        // Token antigo de silenciar (sem acao explicita) segue valendo.
+        Assert.Equal(instalacao, RadarAvisoPrevioToken.Validar(
+            protector, silenciar, programacao, ocorrencia, Now));
+    }
 }

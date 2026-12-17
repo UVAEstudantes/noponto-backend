@@ -96,15 +96,124 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                 categoryId = CategoriaAvisoPrevio,
                 channelId = CanalAvisoPrevio,
                 rotulo,
-                // Token escopado so para pular esta ocorrencia: o receiver
-                // nativo executa o Silenciar com o processo morto, sem a
-                // credencial da instalacao. App antigo ignora o campo.
-                silenciarToken = RadarAvisoPrevioToken.Criar(protector, owner, id, occurrence)
+                fimUtc = occurrence.AddHours(1),
+                // Tokens escopados por acao, so para esta ocorrencia: o
+                // receiver nativo executa Silenciar e Antecipar com o
+                // processo morto, sem a credencial da instalacao. Um
+                // token nao serve para a outra acao; app antigo ignora
+                // anteciparToken e segue silenciando como hoje. A
+                // categoria radar_aviso_previo passa a ter os dois
+                // botoes no app novo; backend nao muda categoria/canal.
+                silenciarToken = RadarAvisoPrevioToken.Criar(protector, owner, id, occurrence),
+                anteciparToken = RadarAvisoPrevioToken.Criar(protector, owner, id, occurrence,
+                    RadarAvisoPrevioToken.AcaoAntecipar)
             },
             occurrence, rotulo, ct, somenteDados: true, prioridadeAlta: true);
         logger.LogInformation(
             "Radar aviso previo programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc}: {Status}.",
             id, occurrence, resultado.Status);
+    }
+
+    // Antecipar: ativa a sessao da ocorrencia agora, com fim no horario
+    // normal (ocorrencia + 1h), sem tocar nas proximas ocorrencias.
+    // Janela: a partir do aviso previo (30 min antes) ate o fim normal.
+    // Idempotente pela linha da ocorrencia e pelo id deterministico da
+    // sessao no store: repetir nao duplica nem estende. Ao ativar, ja
+    // avanca ProximaExecucaoUtc, entao o executor nao reativa no horario
+    // original; se o commit falhar depois do Redis, o executor recupera
+    // a mesma sessao pelo resultado guardado da ocorrencia no store.
+    public async Task<RadarAnteciparOcorrenciaResponse> AnteciparAsync(
+        Guid owner, Guid id, DateTimeOffset? ocorrenciaPedida, CancellationToken ct)
+    {
+        await using var transaction = await repository.BloquearInstalacaoAsync(owner, ct);
+        var p = await repository.BuscarAsync(owner, id, ct)
+            ?? throw new RadarException(404, "programacao_inexistente");
+        var now = clock.GetUtcNow();
+
+        RadarAnteciparOcorrenciaResponse Resposta(string status, DateTimeOffset? ocorrencia,
+            Guid? sessao = null, DateTimeOffset? inicio = null, bool pushDisponivel = true)
+            => new(p.Id, ocorrencia, status, sessao, inicio,
+                ocorrencia?.AddHours(1), pushDisponivel, p.Estado, p.ProximaExecucaoUtc);
+
+        if (ocorrenciaPedida is { } pedida && pedida != p.ProximaExecucaoUtc)
+        {
+            var anterior = await repository.BuscarExecucaoAsync(p.Id, pedida, ct);
+            // Repeticao depois de ativar/antecipar: mesma sessao, mesmo fim.
+            if (anterior?.Resultado is "ativada" or "ativada_sem_push"
+                or "antecipada" or "antecipada_sem_push")
+                return Resposta("ja_ativada", pedida, SessaoId(p.Id, pedida),
+                    pushDisponivel: !anterior.Resultado.EndsWith("_sem_push"));
+            if (anterior?.Resultado == "pulada")
+                return Resposta("pulada", pedida);
+            // Editada, antiga ou nunca foi a proxima: nao antecipa outra.
+            return Resposta("ocorrencia_invalida", pedida);
+        }
+        if (p.Estado != "ativa" || !p.ProximaExecucaoUtc.HasValue)
+            return Resposta("ocorrencia_invalida", ocorrenciaPedida);
+        var occurrence = p.ProximaExecucaoUtc.Value;
+        var session = SessaoId(p.Id, occurrence);
+        if (now < occurrence - AntecedenciaAviso)
+            return Resposta("cedo_demais", occurrence);
+        if (now >= occurrence.AddHours(1))
+            return Resposta("expirada", occurrence);
+
+        var execucao = await repository.BuscarExecucaoAsync(id, occurrence, ct);
+        if (execucao?.Resultado == "pulada")
+            return Resposta("pulada", occurrence);
+        if (execucao?.Resultado is "ativada" or "ativada_sem_push"
+            or "antecipada" or "antecipada_sem_push")
+            return Resposta("ja_ativada", occurrence, session,
+                pushDisponivel: !execucao.Resultado.EndsWith("_sem_push"));
+
+        var config = JsonSerializer.Deserialize<RadarConfigurarRequest>(p.Configuracao, RadarService.Json)
+            ?? throw new RadarException(422, "configuracao_invalida");
+        await radar.ValidarAsync(config, ct);
+        var response = await store.ExecutarAsync(new("scheduled-activate-early", owner, "",
+            p.Configuracao, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
+            OcorrenciaMs: occurrence.ToUnixTimeMilliseconds()), ct);
+        if (response.Status is 429 or >= 500)
+            throw new RadarException(response.Status == 429 ? 429 : 503,
+                response.Status == 429 ? response.Payload : "execucao_temporariamente_indisponivel");
+        // Outra sessao ativa ou credencial perdida: ocorrencia nao e
+        // consumida. O executor tenta de novo no horario original e a
+        // sessao manual nunca e substituida.
+        if (response.Status == 409 && response.Payload == "sessao_ja_ativa")
+            return Resposta("sessao_ja_ativa", occurrence);
+        if (response.Status == 401)
+            return Resposta("credencial_invalida", occurrence);
+        if (response.Status == 409 && response.Payload == "ocorrencia_fora_da_janela")
+            return Resposta(now < occurrence ? "cedo_demais" : "expirada", occurrence);
+        if (response.Status >= 400)
+            throw new RadarException(response.Status, response.Payload);
+
+        var sessao = JsonSerializer.Deserialize<RadarStoredSession>(response.Payload, RadarService.Json);
+        var result = now < occurrence ? "antecipada" : "ativada";
+        var pushDisponivel = await TemTokenPushAsync(owner, ct);
+        if (!pushDisponivel)
+        {
+            result += "_sem_push";
+            logger.LogWarning("Radar programacao {ProgramacaoId} antecipada sem token de push; ocorrencia {OcorrenciaUtc} nao gera notificacao.",
+                id, occurrence);
+        }
+        if (execucao is null)
+            repository.AdicionarExecucao(new() { ProgramacaoId = id, OcorrenciaUtc = occurrence,
+                SessaoId = session, Resultado = result });
+        else
+            execucao.Resultado = result;
+        p.UltimaOcorrenciaUtc = occurrence;
+        p.UltimoResultado = result;
+        // Estritamente depois desta ocorrencia: Proxima(now) devolveria a
+        // propria ocorrencia antecipada quando ela ainda nao comecou.
+        p.ProximaExecucaoUtc = RadarProgramacoesService.Agenda(p).Proxima(occurrence);
+        if (p.ProximaExecucaoUtc is null) p.Estado = "concluida";
+        await repository.SalvarAsync(ct);
+        await transaction.CommitAsync(ct);
+        logger.LogInformation(
+            "Radar programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc} antecipada: {Resultado}.",
+            id, occurrence, result);
+        return Resposta("ativada", occurrence, session,
+            sessao is null ? now : DateTimeOffset.FromUnixTimeMilliseconds(sessao.CriadaEmMs),
+            pushDisponivel);
     }
 
     public async Task ExecutarAsync(Guid owner, Guid id, CancellationToken ct)

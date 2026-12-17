@@ -46,6 +46,22 @@ public sealed class RadarProgramacoesController(RadarProgramacoesService service
         CancellationToken ct)
         => Ok(await service.PularOcorrenciaAssinadoAsync(id, request, ct));
 
+    // Antecipa a ocorrencia do aviso previo: sessao comeca agora e vai
+    // ate o fim normal (inicio programado + 1h). Corpo opcional.
+    [HttpPost("{id:guid}/antecipar-ocorrencia")]
+    public async Task<IActionResult> AnteciparOcorrencia(Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RadarAnteciparOcorrenciaRequest? request,
+        CancellationToken ct)
+        => Ok(await service.AnteciparOcorrenciaAsync(Credential, id, request, ct));
+
+    // Antecipar com o processo morto: token assinado proprio da acao
+    // antecipar, vindo nos dados do aviso previo. Mesmo gate/rate limit.
+    [HttpPost("{id:guid}/antecipar-ocorrencia-assinado")]
+    public async Task<IActionResult> AnteciparOcorrenciaAssinado(Guid id,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RadarAnteciparOcorrenciaAssinadoRequest? request,
+        CancellationToken ct)
+        => Ok(await service.AnteciparOcorrenciaAssinadoAsync(id, request, ct));
+
     [HttpDelete("{id:guid}")]
     public async Task<IActionResult> Remover(Guid id, [FromQuery] long revisaoEsperada, CancellationToken ct)
     {

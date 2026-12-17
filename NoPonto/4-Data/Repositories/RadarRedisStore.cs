@@ -84,7 +84,7 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         local stored = redis.call('HGET', KEYS[1], 'verifier')
         local expiry = tonumber(redis.call('HGET', KEYS[1], 'expires') or '0')
         -- Operações internas do worker: nunca recebem credencial nem são expostas por endpoint.
-        local scheduled = op == 'scheduled-activate' or op == 'scheduled-push-status' or op == 'scheduled-end'
+        local scheduled = op == 'scheduled-activate' or op == 'scheduled-activate-early' or op == 'scheduled-push-status' or op == 'scheduled-end'
         if scheduled then verifier = stored or '' end
         -- Comparação de comprimento fixo sem saída antecipada por byte.
         local difference = 0
@@ -94,7 +94,8 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             end
         else difference = 1 end
         if difference ~= 0 or expiry <= now then return {401, 'credencial_invalida'} end
-        local scheduledActivate = op == 'scheduled-activate'
+        local scheduledActivate = op == 'scheduled-activate' or op == 'scheduled-activate-early'
+        local earlyActivate = op == 'scheduled-activate-early'
         -- Uso programado bem-sucedido tambem renova: quem nao abre o app
         -- nao pode perder a credencial de 180 dias funcionando todo dia.
         local function renewCredential()
@@ -108,7 +109,11 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             end
         end
         local function finish(status, payload)
-            if scheduledActivate then
+            -- Falha ao antecipar nao guarda resultado da ocorrencia: com
+            -- sessao manual ativa ou fora da janela, o executor ainda
+            -- precisa tentar no horario original. Sucesso guarda, para o
+            -- executor recuperar a mesma sessao se o commit falhar.
+            if scheduledActivate and not (earlyActivate and status >= 400) then
                 redis.call('SET', KEYS[6], cjson.encode({status,payload}), 'EX', 604800)
             end
             return {status,payload}
@@ -117,10 +122,16 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         -- Encerra so a sessao com o id exato (ocorrencia silenciada pelo
         -- token assinado); sessao manual ou de outra programacao nao casa.
         if op == 'scheduled-end' then op = 'end' end
-        if op == 'scheduled-activate' then
+        if scheduledActivate then
             local previous = redis.call('GET', KEYS[6])
             if previous then return cjson.decode(previous) end
-            if tonumber(ARGV[10]) > now or tonumber(ARGV[10])+3600000 <= now then
+            -- Antecipar vale da janela do aviso previo (30 min, com 1 min
+            -- de folga para relogio do servidor x Redis) ate o fim normal.
+            if earlyActivate then
+                if tonumber(ARGV[10])-now > 1860000 or tonumber(ARGV[10])+3600000 <= now then
+                    return finish(409,'ocorrencia_fora_da_janela')
+                end
+            elseif tonumber(ARGV[10]) > now or tonumber(ARGV[10])+3600000 <= now then
                 return finish(409,'ocorrencia_fora_da_janela')
             end
             op = 'activate'
@@ -295,7 +306,9 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         local config = cjson.decode(ARGV[4])
         if s then removeIndex(s) end
         local created, expires, revision = now, now+3600000, 1
-        if scheduled then created, expires = tonumber(ARGV[10]), tonumber(ARGV[10])+3600000 end
+        -- Sessao programada comeca quando ativa (antecipada: agora) e
+        -- sempre termina no fim normal, ocorrencia + 1h.
+        if scheduled then created, expires = math.min(now, tonumber(ARGV[10])), tonumber(ARGV[10])+3600000 end
         if op == 'update' then created, expires, revision = s.criadaEmMs, s.expiraEmMs, s.revisao+1 end
         s = {sessaoId=ARGV[6], instalacaoId=owner, paradaId=config.paradaId,
              contextos=config.contextos, linhasSelecionadas=config.linhasSelecionadas,
