@@ -24,6 +24,39 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
     // segue com hifen, pois quem interpreta e o proprio app.
     internal const string CategoriaAvisoPrevio = "radar_aviso_previo";
     internal const string CanalAvisoPrevio = "radar-aviso-previo-v1";
+    // Retry do aviso previo dentro da janela: ate 4 tentativas, com
+    // espera crescente entre elas. O estado vive na propria linha da
+    // ocorrencia, sem migration: "aviso_previo" e o aviso entregue (e o
+    // legado ja marcado), "aviso_previo_enviando:{n}:{claimUnix}" e a
+    // tentativa em curso e "aviso_previo_falha:{n}:{proximaUnix}" e a
+    // falha definitiva aguardando a proxima tentativa. O executor e o
+    // pular tratam qualquer estado aviso_previo* como nao final.
+    internal const int MaxTentativasAviso = 4;
+    private static readonly TimeSpan[] EsperaEntreTentativasAviso =
+        [TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(7)];
+    // Claim mais velho que isso e de um worker que morreu no meio do
+    // envio; a tentativa seguinte reaproveita o mesmo rotulo de
+    // notificacao, entao um eventual aceite perdido substitui a
+    // notificacao anterior em vez de duplicar na bandeja.
+    private static readonly TimeSpan ClaimAvisoValido = TimeSpan.FromMinutes(3);
+
+    internal static bool EhEstadoAvisoPrevio(string? resultado)
+        => resultado is not null
+            && (resultado == "aviso_previo" || resultado.StartsWith("aviso_previo_"));
+
+    private static bool TentarLerEstadoAviso(string resultado, string prefixo,
+        out int tentativas, out DateTimeOffset instante)
+    {
+        tentativas = 0;
+        instante = default;
+        var partes = resultado.Split(':');
+        if (partes.Length != 3 || partes[0] != prefixo
+            || !int.TryParse(partes[1], out tentativas)
+            || !long.TryParse(partes[2], out var unix))
+            return false;
+        instante = DateTimeOffset.FromUnixTimeSeconds(unix);
+        return true;
+    }
 
     public Task<List<RadarProgramacao>> VencidasAsync(CancellationToken ct)
         => db.RadarProgramacoes.AsNoTracking().Where(x => x.Estado == "ativa"
@@ -38,14 +71,20 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
             .OrderBy(x => x.ProximaExecucaoUtc).ThenBy(x => x.Id).Take(100).ToListAsync(ct);
     }
 
-    // Aviso previo: marca a ocorrencia como avisada antes de enviar, para nao
-    // duplicar se o worker reiniciar. O envio reaproveita o dispatcher de
-    // avisos (gateway Expo, push:halt e limite global compartilhado) e expira
-    // no inicio da ocorrencia.
+    // Aviso previo com retry limitado: cada tentativa reserva a
+    // ocorrencia sob o lock da instalacao antes de enviar, para dois
+    // ciclos do worker nao enviarem juntos. Falha definitiva (sem token,
+    // bloqueado, recusado) agenda a proxima tentativa dentro da janela;
+    // falha ambigua (o provedor pode ter aceito) nao repete, para nao
+    // duplicar. O envio reaproveita o dispatcher de avisos (gateway
+    // Expo, push:halt e limite global compartilhado) e expira no inicio
+    // da ocorrencia.
     public async Task AvisarAsync(Guid owner, Guid id, CancellationToken ct)
     {
         RadarProgramacao p;
         DateTimeOffset occurrence;
+        string claim;
+        int tentativa;
         await using (var transaction = await repository.BloquearInstalacaoAsync(owner, ct))
         {
             var found = await repository.BuscarAsync(owner, id, ct);
@@ -55,63 +94,135 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                 return;
             p = found;
             occurrence = found.ProximaExecucaoUtc.Value;
-            // Ja avisada, pulada ou executada: nao avisa de novo.
-            if (await repository.BuscarExecucaoAsync(id, occurrence, ct) is not null) return;
-            repository.AdicionarExecucao(new()
+            var execucao = await repository.BuscarExecucaoAsync(id, occurrence, ct);
+            if (execucao is null)
             {
-                ProgramacaoId = id, OcorrenciaUtc = occurrence,
-                SessaoId = SessaoId(id, occurrence), Resultado = "aviso_previo"
-            });
+                tentativa = 1;
+                claim = $"aviso_previo_enviando:{tentativa}:{now.ToUnixTimeSeconds()}";
+                repository.AdicionarExecucao(new()
+                {
+                    ProgramacaoId = id, OcorrenciaUtc = occurrence,
+                    SessaoId = SessaoId(id, occurrence), Resultado = claim
+                });
+            }
+            else if (TentarLerEstadoAviso(execucao.Resultado, "aviso_previo_falha",
+                         out var falhas, out var proximaTentativa))
+            {
+                if (falhas >= MaxTentativasAviso || now < proximaTentativa) return;
+                tentativa = falhas + 1;
+                claim = $"aviso_previo_enviando:{tentativa}:{now.ToUnixTimeSeconds()}";
+                execucao.Resultado = claim;
+            }
+            else if (TentarLerEstadoAviso(execucao.Resultado, "aviso_previo_enviando",
+                         out var emCurso, out var claimEm))
+            {
+                if (emCurso >= MaxTentativasAviso || now - claimEm < ClaimAvisoValido) return;
+                tentativa = emCurso + 1;
+                claim = $"aviso_previo_enviando:{tentativa}:{now.ToUnixTimeSeconds()}";
+                execucao.Resultado = claim;
+            }
+            // Ja entregue, pulada ou executada: nao avisa de novo.
+            else return;
             await repository.SalvarAsync(ct);
             await transaction.CommitAsync(ct);
         }
-        if (push is null) return;
-        // Editada, pausada, excluida ou pulada entre a marca e o envio: nao avisa.
-        db.ChangeTracker.Clear();
-        var atual = await db.RadarProgramacoes.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.Id == id && x.InstalacaoId == owner, ct);
-        var execucao = await db.RadarProgramacaoExecucoes.AsNoTracking()
-            .SingleOrDefaultAsync(x => x.ProgramacaoId == id && x.OcorrenciaUtc == occurrence, ct);
-        if (atual is null || atual.Estado != "ativa" || atual.ProximaExecucaoUtc != occurrence
-            || execucao?.Resultado != "aviso_previo")
-            return;
-        var hora = p.HoraLocal.ToString("HH:mm");
-        // Minutos restantes de verdade: se o worker atrasar, o corpo nao
-        // promete 30 min que ja passaram.
-        var minutos = (int)Math.Ceiling((occurrence - clock.GetUtcNow()).TotalMinutes);
-        var (titulo, mensagem) = RadarPushText.FormatAvisoPrevio(p.Nome, hora, minutos);
-        var rotulo = $"radar-aviso-{id:N}";
-        var resultado = await push.EnviarParaInstalacaoRadarAsync(owner,
-            titulo, mensagem,
-            new
+        AvisosPushResultado resultado;
+        if (push is null)
+        {
+            resultado = new("indisponivel", 0, 0, 0);
+        }
+        else
+        {
+            // Editada, pausada, excluida ou pulada entre a reserva e o
+            // envio: nao avisa. A linha sai do estado de aviso pelo
+            // caminho que a alterou (pular) ou o executor finaliza.
+            db.ChangeTracker.Clear();
+            var atual = await db.RadarProgramacoes.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.Id == id && x.InstalacaoId == owner, ct);
+            var execucaoAtual = await db.RadarProgramacaoExecucoes.AsNoTracking()
+                .SingleOrDefaultAsync(x => x.ProgramacaoId == id && x.OcorrenciaUtc == occurrence, ct);
+            if (atual is null || atual.Estado != "ativa" || atual.ProximaExecucaoUtc != occurrence
+                || execucaoAtual?.Resultado != claim)
+                return;
+            var hora = p.HoraLocal.ToString("HH:mm");
+            // Minutos restantes de verdade: se o worker atrasar, o corpo nao
+            // promete 30 min que ja passaram.
+            var minutos = (int)Math.Ceiling((occurrence - clock.GetUtcNow()).TotalMinutes);
+            var (titulo, mensagem) = RadarPushText.FormatAvisoPrevio(p.Nome, hora, minutos);
+            var rotulo = $"radar-aviso-{id:N}";
+            try
             {
-                mode = "radar-aviso-previo",
-                programacaoId = id,
-                nome = p.Nome,
-                horaLocal = hora,
-                ocorrenciaUtc = occurrence,
-                inicioUtc = occurrence,
-                titulo,
-                mensagem,
-                categoryId = CategoriaAvisoPrevio,
-                channelId = CanalAvisoPrevio,
-                rotulo,
-                fimUtc = occurrence.AddHours(1),
-                // Tokens escopados por acao, so para esta ocorrencia: o
-                // receiver nativo executa Silenciar e Antecipar com o
-                // processo morto, sem a credencial da instalacao. Um
-                // token nao serve para a outra acao; app antigo ignora
-                // anteciparToken e segue silenciando como hoje. A
-                // categoria radar_aviso_previo passa a ter os dois
-                // botoes no app novo; backend nao muda categoria/canal.
-                silenciarToken = RadarAvisoPrevioToken.Criar(protector, owner, id, occurrence),
-                anteciparToken = RadarAvisoPrevioToken.Criar(protector, owner, id, occurrence,
-                    RadarAvisoPrevioToken.AcaoAntecipar)
-            },
-            occurrence, rotulo, ct, somenteDados: true, prioridadeAlta: true);
+                resultado = await push.EnviarParaInstalacaoRadarAsync(owner,
+                    titulo, mensagem,
+                    new
+                    {
+                        mode = "radar-aviso-previo",
+                        programacaoId = id,
+                        nome = p.Nome,
+                        horaLocal = hora,
+                        ocorrenciaUtc = occurrence,
+                        inicioUtc = occurrence,
+                        titulo,
+                        mensagem,
+                        categoryId = CategoriaAvisoPrevio,
+                        channelId = CanalAvisoPrevio,
+                        rotulo,
+                        fimUtc = occurrence.AddHours(1),
+                        // Tokens escopados por acao, so para esta ocorrencia: o
+                        // receiver nativo executa Silenciar e Antecipar com o
+                        // processo morto, sem a credencial da instalacao. Um
+                        // token nao serve para a outra acao; app antigo ignora
+                        // anteciparToken e segue silenciando como hoje. A
+                        // categoria radar_aviso_previo passa a ter os dois
+                        // botoes no app novo; backend nao muda categoria/canal.
+                        silenciarToken = RadarAvisoPrevioToken.Criar(protector, owner, id, occurrence),
+                        anteciparToken = RadarAvisoPrevioToken.Criar(protector, owner, id, occurrence,
+                            RadarAvisoPrevioToken.AcaoAntecipar)
+                    },
+                    occurrence, rotulo, ct, somenteDados: true, prioridadeAlta: true);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                // Dispatcher nao deveria lancar; se lancar, o aceite e
+                // ambiguo e nao repete.
+                logger.LogWarning("Radar aviso previo programacao {ProgramacaoId}: envio ambiguo ({Categoria}).",
+                    id, e.GetType().Name);
+                resultado = new("falhou", 1, 0, 1, Ambiguo: true);
+            }
+        }
+        var entregue = resultado.Enviados > 0;
+        // Ambiguo pode ter sido aceito pelo provedor: marca entregue e
+        // nao repete. O receipt acompanha a saude do token.
+        var estadoFinal = entregue || resultado.Ambiguo
+            ? "aviso_previo"
+            : EstadoFalhaAviso(tentativa, occurrence);
+        await using (var transaction = await repository.BloquearInstalacaoAsync(owner, ct))
+        {
+            db.ChangeTracker.Clear();
+            var execucao = await repository.BuscarExecucaoAsync(id, occurrence, ct);
+            // Silenciada ou finalizada durante o envio: nao sobrescreve.
+            if (execucao?.Resultado == claim)
+            {
+                execucao.Resultado = estadoFinal;
+                await repository.SalvarAsync(ct);
+                await transaction.CommitAsync(ct);
+            }
+        }
         logger.LogInformation(
-            "Radar aviso previo programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc}: {Status}.",
-            id, occurrence, resultado.Status);
+            "Radar aviso previo programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc} tentativa {Tentativa}: {Status}.",
+            id, occurrence, tentativa, resultado.Status);
+    }
+
+    private string EstadoFalhaAviso(int tentativa, DateTimeOffset occurrence)
+    {
+        var now = clock.GetUtcNow();
+        var proxima = tentativa < MaxTentativasAviso
+            ? now + EsperaEntreTentativasAviso[tentativa - 1]
+            : occurrence;
+        // Sem tempo util antes do inicio, nao agenda retry que chegaria
+        // com a ocorrencia ja comecando.
+        if (proxima >= occurrence.AddSeconds(-30)) proxima = occurrence;
+        return $"aviso_previo_falha:{tentativa}:{proxima.ToUnixTimeSeconds()}";
     }
 
     // Antecipar: ativa a sessao da ocorrencia agora, com fim no horario
@@ -235,7 +346,7 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         var execucao = await repository.BuscarExecucaoAsync(id, occurrence, ct);
         string result;
         if (execucao?.Resultado == "pulada") result = "pulada";
-        else if (execucao is not null && execucao.Resultado != "aviso_previo") result = execucao.Resultado;
+        else if (execucao is not null && !EhEstadoAvisoPrevio(execucao.Resultado)) result = execucao.Resultado;
         else if (occurrence.AddHours(1) <= now) result = "perdida";
         else
         {

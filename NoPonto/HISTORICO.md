@@ -1,5 +1,13 @@
 # Histórico
 
+## 2026-12-17 — Radar Programado: confianca no aviso previo (backend)
+
+- Pular ocorrencia exige `ocorrenciaUtc`: sem o campo, 400 `ocorrencia_obrigatoria` e nada e pulado. Antes o pulo sem corpo caia na proxima ocorrencia e repetir um pulo ja feito pulava a seguinte; com o campo, repetir segue idempotente. O app atual sempre manda o campo e o caminho assinado ja exigia.
+- Status do enrollment (`GET /radar/instalacao/push`) ganha `tokenFingerprint` (SHA-256 do token registrado, vazio sem registro): o app compara com o hash do token atual na abertura e reconcilia enrollment divergente em vez de confiar no marcador local.
+- Aviso previo com retry limitado dentro da janela de 30 minutos: ate 4 tentativas com espera de 1, 3 e 7 minutos em falha definitiva (sem token, bloqueado, recusado); falha ambigua, em que o provedor pode ter aceito, nao repete para nao duplicar. Estado na propria linha da ocorrencia (`aviso_previo_enviando:{n}:{claim}`, `aviso_previo_falha:{n}:{proxima}`, `aviso_previo` entregue), sem migration; executor e pular tratam `aviso_previo*` como nao final e silenciar durante o envio nao e sobrescrito.
+- Ticket Expo do aviso (e dos demais envios para token do Radar) passa a ser guardado na mesma fila de receipts do Radar ativo: o worker de receipts existente consulta apos 15 minutos e `DeviceNotRegistered` remove o token morto se fingerprint e revisao ainda forem os mesmos. Token proprio de avisos segue sem receipt, por nao ter dono nessa fila.
+- Sem migration nem variavel nova. Testes: pulo sem ocorrencia e retry/ambiguo em `RadarProgramacoesPostgresTests`, fingerprint em `RadarEnrollmentTests`, registro de receipt em `AvisosPushTests`. Build Release aprovado com os 6 avisos preexistentes; `dotnet test` nao conecta ao testhost neste ambiente, entao os testes ainda precisam rodar no CI/ambiente do desenvolvedor (PostgreSQL e Redis descartaveis).
+
 ## 2026-12-17 — Radar: remapeamento de contexto quando o padrao republica
 
 - Contexto cuja versao do padrao operacional foi republicada nao derruba mais a programacao recorrente em erro permanente nem trava a edicao com 422: ao executar, antecipar, salvar ativa e ativar sessao manual, o contexto e remapeado para a versao atual do mesmo padrao operacional, conferindo linha, sentido, padrao e parada presente na nova versao. A configuracao remapeada e persistida na programacao no mesmo commit da execucao e ja volta remapeada na resposta do salvar.

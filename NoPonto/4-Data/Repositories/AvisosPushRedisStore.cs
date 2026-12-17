@@ -34,11 +34,12 @@ public sealed class AvisosPushRedisStore(
                 if (!Guid.TryParseExact(dono, "N", out var instalacaoId))
                     continue;
                 var campos = await db.HashGetAsync(chave,
-                    ["encrypted", "fingerprint", "confirmed"]);
+                    ["encrypted", "fingerprint", "confirmed", "revision"]);
                 if (campos[0].IsNullOrEmpty || campos[1].IsNullOrEmpty)
                     continue;
                 resultado.Add(new AvisosPushToken(
-                    instalacaoId, campos[0]!, campos[1]!, campos[2] == "1"));
+                    instalacaoId, campos[0]!, campos[1]!, campos[2] == "1",
+                    Revisao: (long?)campos[3] ?? 0));
             }
             // Tokens do enrollment proprio de avisos, chaveados por fingerprint.
             await foreach (var chave in server.KeysAsync(
@@ -109,11 +110,32 @@ public sealed class AvisosPushRedisStore(
         ct.ThrowIfCancellationRequested();
         var campos = await redis.GetDatabase().HashGetAsync(
             Prefix + "push:token:" + instalacaoId.ToString("N"),
-            ["encrypted", "fingerprint", "confirmed"]);
+            ["encrypted", "fingerprint", "confirmed", "revision"]);
         if (campos[0].IsNullOrEmpty || campos[1].IsNullOrEmpty)
             return null;
         return new AvisosPushToken(
-            instalacaoId, campos[0]!, campos[1]!, campos[2] == "1");
+            instalacaoId, campos[0]!, campos[1]!, campos[2] == "1",
+            Revisao: (long?)campos[3] ?? 0);
+    }
+
+    // Mesmas chaves e prazos do receipt do Radar ativo
+    // (RadarPushRedisStore): hash push:receipt:r:{ticket} com
+    // dono/fingerprint/revisao, vencimento em push:pending apos 15 min
+    // e conjunto do dono. O worker de receipts existente consulta e
+    // resolve; DeviceNotRegistered remove o token se ele nao mudou.
+    // So registra se o token atual ainda e o que recebeu o ticket e se
+    // a fila nao esta no teto, para o aviso nao furar o limite do Radar.
+    public async Task RegistrarReceiptAsync(
+        AvisosPushToken token, string ticketId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var dono = token.InstalacaoId.ToString("N");
+        await redis.GetDatabase().ScriptEvaluateAsync(RegistrarReceiptScript,
+            [Prefix + "push:token:" + dono, Prefix + "push:pending",
+             Prefix + "push:pending-owner:" + dono,
+             Prefix + "push:receipt:r:" + ticketId],
+            [token.InstalacaoId.ToString("D"), token.Fingerprint, token.Revisao,
+             "r:" + ticketId, options.Value.MaxPendingReceipts]);
     }
 
     public async Task<bool> AutorizarEnvioAsync(CancellationToken ct)
@@ -157,6 +179,21 @@ public sealed class AvisosPushRedisStore(
         if tonumber(redis.call('HGET',KEYS[2],'count') or '0') >= tonumber(ARGV[1]) then return 0 end
         redis.call('HINCRBY',KEYS[2],'count',1)
         redis.call('EXPIRE',KEYS[2],120)
+        return 1
+        """;
+
+    private const string RegistrarReceiptScript = """
+        if redis.call('HGET',KEYS[1],'fingerprint') ~= ARGV[2]
+            or redis.call('HGET',KEYS[1],'revision') ~= ARGV[3] then return 0 end
+        if redis.call('ZCARD',KEYS[2]) >= tonumber(ARGV[5])
+            or redis.call('SCARD',KEYS[3]) >= 32 then return 0 end
+        local time = redis.call('TIME')
+        local now = tonumber(time[1])*1000+math.floor(tonumber(time[2])/1000)
+        redis.call('HSET',KEYS[4],'owner',ARGV[1],'fingerprint',ARGV[2],'revision',ARGV[3])
+        redis.call('EXPIRE',KEYS[4],86400)
+        redis.call('ZADD',KEYS[2],now+900000,ARGV[4])
+        redis.call('SADD',KEYS[3],ARGV[4])
+        redis.call('EXPIRE',KEYS[3],86400)
         return 1
         """;
 

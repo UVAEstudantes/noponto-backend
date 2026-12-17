@@ -154,6 +154,7 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             return {200,cjson.encode({registered=redis.call('EXISTS',tokenKey)==1,
                 possessionConfirmed=redis.call('HGET',tokenKey,'confirmed')=='1',
                 nativeV1=redis.call('HGET',tokenKey,'nativeV1')=='1',
+                tokenFingerprint=redis.call('HGET',tokenKey,'fingerprint') or '',
                 revision=tonumber(redis.call('HGET',tokenKey,'revision') or '0')})}
         end
         if op == 'push-challenge' then
