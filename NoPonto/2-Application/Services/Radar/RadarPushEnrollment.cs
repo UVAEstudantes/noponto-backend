@@ -24,8 +24,12 @@ public sealed record RadarPushConfirmationRequest
 }
 /// <summary>Estado mínimo de associação sem token ou challenge. NativeV1
 /// permite ao app refazer o enrollment quando a capability registrada
-/// diverge da do build atual, sem expor o token.</summary>
-public sealed record RadarPushStatus(bool Registered, bool PossessionConfirmed, long Revision, bool NativeV1 = false);
+/// diverge da do build atual, sem expor o token. TokenFingerprint e o
+/// SHA-256 do token registrado (vazio sem registro): o app compara com
+/// o hash do token atual e reconcilia na abertura quando o backend
+/// guarda outro token, em vez de confiar no marcador local.</summary>
+public sealed record RadarPushStatus(bool Registered, bool PossessionConfirmed, long Revision,
+    bool NativeV1 = false, string TokenFingerprint = "");
 
 public sealed class RadarPushEnrollment(IRadarStore store, RadarTokenProtector protector, IExpoPushGateway gateway,
     RadarPushPolicy policy, IOptions<RadarPushOptions> options, TimeProvider clock, IOptions<RadarOptions> radarOptions,

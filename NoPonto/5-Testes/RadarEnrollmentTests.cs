@@ -90,6 +90,10 @@ public sealed class RadarEnrollmentTests : IAsyncLifetime
         Assert.True(result.PossessionConfirmed); Assert.Equal("experimental", result.Mode);
         Assert.True((await Enrollment.ConsultarAsync(Auth(owner), default)).PossessionConfirmed);
         Assert.False((await Enrollment.ConsultarAsync(Auth(owner), default)).NativeV1);
+        // Fingerprint no status: hash do token, nunca o token, para o app
+        // reconciliar enrollment divergente na abertura.
+        Assert.Equal(RadarTokenProtector.Fingerprint(request.ExpoPushToken),
+            (await Enrollment.ConsultarAsync(Auth(owner), default)).TokenFingerprint);
         Assert.Equal(409, (await Assert.ThrowsAsync<RadarException>(() => Enrollment.ConfirmarAsync(Auth(owner), proof, default))).Status);
         Assert.False(await Db.KeyExistsAsync(Key("push:challenge", owner.InstalacaoId)));
     }
