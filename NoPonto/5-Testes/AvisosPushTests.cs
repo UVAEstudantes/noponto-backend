@@ -41,6 +41,7 @@ public sealed class AvisosPushTests
         public List<string> Registrados { get; } = [];
         public List<string> RemovidosProprios { get; } = [];
         public Dictionary<Guid, string> Vinculos { get; } = [];
+        public List<(Guid InstalacaoId, string TicketId)> Receipts { get; } = [];
 
         public Task<IReadOnlyList<AvisosPushToken>> ListarAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<AvisosPushToken>>(Tokens);
@@ -76,6 +77,11 @@ public sealed class AvisosPushTests
         }
         public Task<AvisosPushToken?> ObterTokenRadarAsync(Guid instalacaoId, CancellationToken ct) =>
             Task.FromResult(Tokens.FirstOrDefault(t => !t.Proprio && t.InstalacaoId == instalacaoId));
+        public Task RegistrarReceiptAsync(AvisosPushToken token, string ticketId, CancellationToken ct)
+        {
+            Receipts.Add((token.InstalacaoId, ticketId));
+            return Task.CompletedTask;
+        }
         public Task<AvisosPushToken?> ObterPorInstalacaoAsync(Guid instalacaoId, CancellationToken ct) =>
             Task.FromResult(Vinculos.TryGetValue(instalacaoId, out var fingerprint)
                 ? Tokens.FirstOrDefault(t => t.Proprio && t.Fingerprint == fingerprint) is { } token
@@ -299,6 +305,9 @@ public sealed class AvisosPushTests
         Assert.Contains("\"categoryId\":\"radar_aviso_previo\"", dados);
         Assert.Contains("\"channelId\":\"radar-aviso-previo-v1\"", dados);
         Assert.Contains("\"rotulo\":\"radar-aviso-teste\"", dados);
+        // Ticket guardado para o worker de receipts acompanhar e limpar
+        // token morto (DeviceNotRegistered) sem esperar o proximo envio.
+        Assert.Equal([(registro.InstalacaoId, "ticket-1")], store.Receipts);
         // Instalacao sem token do Radar nao recebe nada.
         var semToken = await servico.EnviarParaInstalacaoRadarAsync(
             Guid.NewGuid(), "T", "M", new { }, Agora.AddMinutes(30), "x", default);
@@ -323,5 +332,7 @@ public sealed class AvisosPushTests
         Assert.Equal("enviado", resultado.Status);
         Assert.Equal(1, resultado.Destinatarios);
         Assert.Single(gateway.Mensagens);
+        // Token proprio de avisos nao tem dono na fila de receipts do Radar.
+        Assert.Empty(store.Receipts);
     }
 }

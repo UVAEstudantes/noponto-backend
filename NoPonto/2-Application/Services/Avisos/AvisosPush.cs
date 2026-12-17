@@ -8,7 +8,7 @@ namespace NoPonto.Application.Avisos;
 // O valor em claro nunca sai do dispatcher nem vai para log.
 public sealed record AvisosPushToken(
     Guid InstalacaoId, string Criptografado, string Fingerprint, bool Confirmado,
-    bool Proprio = false);
+    bool Proprio = false, long Revisao = 0);
 
 // Acesso aos tokens e as travas compartilhadas de push (halt e limite global).
 // Implementado sobre o Redis do Radar, sem alterar o fluxo dele.
@@ -30,6 +30,10 @@ public interface IAvisosPushTokenStore
     Task<AvisosPushToken?> ObterPorInstalacaoAsync(Guid instalacaoId, CancellationToken ct);
     // Token do enrollment do Radar da instalacao (chaveado por ela), ou null.
     Task<AvisosPushToken?> ObterTokenRadarAsync(Guid instalacaoId, CancellationToken ct);
+    // Guarda o ticket Expo na mesma fila de receipts do Radar ativo: o
+    // worker de receipts consulta o provedor e, em DeviceNotRegistered,
+    // remove o token morto se ele ainda for o mesmo (fingerprint+revisao).
+    Task RegistrarReceiptAsync(AvisosPushToken token, string ticketId, CancellationToken ct);
 }
 
 // Ambiguo: o provedor pode ter aceito o envio antes da falha (rede no
@@ -214,6 +218,15 @@ public sealed class AvisosPushService(
             if (resultado.Status == "ticket")
             {
                 enviados++;
+                // Ticket nao era guardado: receipt nunca era consultado e
+                // token morto (DeviceNotRegistered no receipt, o caminho
+                // comum) ficava registrado para sempre. Token do Radar
+                // entra na fila de receipts existente; token proprio de
+                // avisos nao tem dono nessa fila e segue sem receipt.
+                if (!destinatario.Proprio && destinatario.InstalacaoId != Guid.Empty
+                    && !string.IsNullOrEmpty(resultado.TicketId))
+                    await SeguroAsync(() =>
+                        tokens.RegistrarReceiptAsync(destinatario, resultado.TicketId, ct));
                 continue;
             }
             falhas++;
