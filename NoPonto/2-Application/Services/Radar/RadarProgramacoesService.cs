@@ -310,7 +310,7 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
             {
                 var proxima = p.ProximaExecucaoUtc.Value;
                 var execucao = await repository.BuscarExecucaoAsync(p.Id, proxima, ct);
-                if (execucao is not null && execucao.Resultado != "aviso_previo")
+                if (execucao is not null && !RadarProgramacoesExecutor.EhEstadoAvisoPrevio(execucao.Resultado))
                 {
                     // Ja pulada: idempotente. Ja ativada/antecipada com a
                     // proxima ainda apontando para ela (falha entre ativar

@@ -32,8 +32,10 @@ public interface IAvisosPushTokenStore
     Task<AvisosPushToken?> ObterTokenRadarAsync(Guid instalacaoId, CancellationToken ct);
 }
 
+// Ambiguo: o provedor pode ter aceito o envio antes da falha (rede no
+// meio do POST). Quem chama nao repete nesse caso, para nao duplicar.
 public sealed record AvisosPushResultado(
-    string Status, int Destinatarios, int Enviados, int Falhas)
+    string Status, int Destinatarios, int Enviados, int Falhas, bool Ambiguo = false)
 {
     public static AvisosPushResultado Bloqueado() => new("bloqueado", 0, 0, 0);
 }
@@ -177,6 +179,7 @@ public sealed class AvisosPushService(
 
         var enviados = 0;
         var falhas = 0;
+        var ambiguo = false;
         foreach (var destinatario in destinatarios)
         {
             ct.ThrowIfCancellationRequested();
@@ -214,6 +217,7 @@ public sealed class AvisosPushService(
                 continue;
             }
             falhas++;
+            if (resultado.Status == "unknown") ambiguo = true;
             if (resultado.Status == "credentials")
             {
                 await SeguroAsync(() => tokens.PausarPorCredenciaisAsync(ct));
@@ -230,7 +234,7 @@ public sealed class AvisosPushService(
         logger?.LogInformation(
             "Push de aviso: status={Status} destinatarios={Destinatarios} enviados={Enviados} falhas={Falhas}.",
             status, destinatarios.Count, enviados, falhas);
-        return new(status, destinatarios.Count, enviados, falhas);
+        return new(status, destinatarios.Count, enviados, falhas, ambiguo);
     }
 
     // O limite global e compartilhado com o Radar: se o minuto encheu ou o
