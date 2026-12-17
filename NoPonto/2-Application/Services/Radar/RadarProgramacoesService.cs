@@ -48,10 +48,44 @@ public sealed record RadarPularOcorrenciaAssinadoRequest
     public override string ToString() => "RadarPularOcorrenciaAssinadoRequest(redacted)";
 }
 
+// Antecipar a ocorrencia do aviso previo: ativa a sessao agora, com fim
+// no horario normal (inicio programado + 1h). OcorrenciaUtc opcional no
+// caminho autenticado (toast em primeiro plano): sem ela vale a proxima
+// ocorrencia, se estiver na janela. Com ela, so antecipa aquela.
+public sealed record RadarAnteciparOcorrenciaRequest
+{
+    public DateTimeOffset? OcorrenciaUtc { get; init; }
+}
+
+// Antecipar com o processo morto: token assinado proprio da acao
+// antecipar, no mesmo padrao do silenciar. ToString redigido.
+public sealed record RadarAnteciparOcorrenciaAssinadoRequest
+{
+    public DateTimeOffset OcorrenciaUtc { get; init; }
+    public string Token { get; init; } = "";
+    public override string ToString() => "RadarAnteciparOcorrenciaAssinadoRequest(redacted)";
+}
+
+// Status: ativada (esta chamada ativou; InicioUtc e o comeco real da
+// sessao e FimUtc o fim normal), ja_ativada (repeticao idempotente, sem
+// estender), sessao_ja_ativa (outra sessao ativa; ocorrencia nao
+// consumida, executor tenta no horario), pulada, cedo_demais (antes da
+// janela de 30 min), expirada (fim normal ja passou), ocorrencia_invalida
+// (editada, pausada ou nao e a proxima) e credencial_invalida (token
+// assinado valido, mas a instalacao nao existe mais no store; ocorrencia
+// nao consumida). Todos com HTTP 200; 401 so token/credencial invalido,
+// 404 programacao inexistente, 422 contexto sem equivalente e 429/503
+// transitorios seguem o padrao RadarException do controller.
+public sealed record RadarAnteciparOcorrenciaResponse(Guid ProgramacaoId,
+    DateTimeOffset? OcorrenciaUtc, string Status, Guid? SessaoId,
+    DateTimeOffset? InicioUtc, DateTimeOffset? FimUtc, bool PushDisponivel,
+    string Estado, DateTimeOffset? ProximaExecucaoUtc);
+
 public sealed class RadarProgramacoesService(IRadarService auth, RadarService radar,
     RadarProgramacoesRepository repository, TimeProvider clock,
     RadarTokenProtector protector,
-    ILogger<RadarProgramacoesService>? logger = null)
+    ILogger<RadarProgramacoesService>? logger = null,
+    RadarProgramacoesExecutor? executor = null)
 {
     public async Task<RadarProgramacaoResponse> BuscarAsync(string credential, Guid id, CancellationToken ct)
     {
@@ -80,8 +114,13 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         var next = agenda.Proxima(now);
         if (r.Ativa && next is null) throw new RadarException(422, "horario_sem_ocorrencia_futura");
         // Pausar nao valida contexto: dado operacional republicado nao
-        // pode impedir o usuario de desligar a programacao.
-        if (r.Ativa) await radar.ValidarAsync(r.Configuracao, ct);
+        // pode impedir o usuario de desligar a programacao. Ativa
+        // remapeia contexto de versao republicada para a versao atual
+        // do mesmo padrao e grava ja remapeado, em vez de devolver 422
+        // para uma programacao que so ficou velha.
+        var configuracao = r.Ativa
+            ? await radar.RemapearEValidarAsync(r.Configuracao, ct)
+            : r.Configuracao;
         await using var transaction = await repository.BloquearInstalacaoAsync(owner.InstalacaoId, ct);
         var p = id.HasValue ? await repository.BuscarAsync(owner.InstalacaoId, id.Value, ct)
             ?? throw new RadarException(404, "programacao_inexistente")
@@ -101,7 +140,7 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         p.HoraLocal = r.HoraLocal;
         p.DataLocal = r.DataLocal;
         p.Dias = r.Dias.Select(x => (int)x).ToArray();
-        p.Configuracao = JsonSerializer.Serialize(r.Configuracao, RadarService.Json);
+        p.Configuracao = JsonSerializer.Serialize(configuracao, RadarService.Json);
         p.Estado = r.Ativa ? "ativa" : "pausada";
         p.ProximaExecucaoUtc = r.Ativa ? next : null;
         if (id.HasValue) p.Revisao++;
@@ -199,6 +238,33 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
             sessao => auth.EncerrarSessaoProgramacaoAsync(owner, sessao, ct), ct);
     }
 
+    // Antecipa a ocorrencia do aviso previo com a credencial da
+    // instalacao (toast em primeiro plano). A ativacao em si e do
+    // executor, dono da sessao programada.
+    public async Task<RadarAnteciparOcorrenciaResponse> AnteciparOcorrenciaAsync(
+        string credential, Guid id, RadarAnteciparOcorrenciaRequest? request, CancellationToken ct)
+    {
+        var owner = await auth.InstalacaoAsync(credential, false, ct);
+        return await Executor().AnteciparAsync(owner.InstalacaoId, id, request?.OcorrenciaUtc, ct);
+    }
+
+    // Mesmo antecipar pelo botao da notificacao com o processo morto:
+    // token assinado de escopo unico da acao antecipar. Token do
+    // silenciar nao antecipa e vice-versa; fora do escopo, 401 generico.
+    public async Task<RadarAnteciparOcorrenciaResponse> AnteciparOcorrenciaAssinadoAsync(Guid id,
+        RadarAnteciparOcorrenciaAssinadoRequest? request, CancellationToken ct)
+    {
+        var instalacaoId = request is null ? null
+            : RadarAvisoPrevioToken.Validar(protector, request.Token, id,
+                request.OcorrenciaUtc, clock.GetUtcNow(), RadarAvisoPrevioToken.AcaoAntecipar);
+        if (instalacaoId is not { } owner || request is null)
+            throw new RadarException(401, "token_antecipar_invalido");
+        return await Executor().AnteciparAsync(owner, id, request.OcorrenciaUtc, ct);
+    }
+
+    private RadarProgramacoesExecutor Executor() => executor
+        ?? throw new RadarException(503, "radar_programacoes_indisponiveis");
+
     private async Task<RadarPularOcorrenciaResponse> PularOcorrenciaCoreAsync(Guid ownerId, Guid id,
         RadarPularOcorrenciaRequest? request, Func<Guid, Task> encerrarSessao, CancellationToken ct)
     {
@@ -224,7 +290,8 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
                 // proxima ja avancou; encerra a sessao dela sem reescrever o
                 // resultado registrado.
                 else if (pedida == p.UltimaOcorrenciaUtc
-                    && anterior?.Resultado is "ativada" or "ativada_sem_push")
+                    && anterior?.Resultado is "ativada" or "ativada_sem_push"
+                        or "antecipada" or "antecipada_sem_push")
                 {
                     sessaoParaEncerrar = RadarProgramacoesExecutor.SessaoId(p.Id, pedida);
                     resposta = Resposta(true, pedida);
@@ -241,10 +308,15 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
                 var execucao = await repository.BuscarExecucaoAsync(p.Id, proxima, ct);
                 if (execucao is not null && execucao.Resultado != "aviso_previo")
                 {
-                    // Ja pulada: idempotente. Outro resultado: ja executada.
-                    if (execucao.Resultado == "pulada")
+                    // Ja pulada: idempotente. Ja ativada/antecipada com a
+                    // proxima ainda apontando para ela (falha entre ativar
+                    // e avancar): silenciar encerra a sessao. Outro
+                    // resultado: ja executada.
+                    var encerra = execucao.Resultado is "pulada" or "ativada"
+                        or "ativada_sem_push" or "antecipada" or "antecipada_sem_push";
+                    if (encerra)
                         sessaoParaEncerrar = RadarProgramacoesExecutor.SessaoId(p.Id, proxima);
-                    resposta = Resposta(execucao.Resultado == "pulada", proxima);
+                    resposta = Resposta(encerra, proxima);
                 }
                 else
                 {

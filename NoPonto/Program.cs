@@ -233,6 +233,8 @@ builder.Services.AddScoped<NoPonto.Application.Avisos.AvisosDispositivoService>(
 builder.Services.AddOptions<NoPonto.Application.Reportes.ReportesOptions>()
     .Bind(builder.Configuration.GetSection(NoPonto.Application.Reportes.ReportesOptions.Section));
 builder.Services.AddScoped<NoPonto.Application.Reportes.ReportesService>();
+builder.Services.AddScoped<NoPonto.Application.Reportes.IReportesIdempotencia,
+    NoPonto.Application.Reportes.ReportesIdempotenciaRedis>();
 builder.Services.AddSingleton<NoPonto.Application.Reportes.NotificadorReportesLog>();
 // RemoveAllLoggers: a URL do webhook e segredo e nao pode cair em log HTTP.
 builder.Services.AddHttpClient(

@@ -45,7 +45,8 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
     private readonly RadarTokenProtector protector = new();
     private RadarService Radar(IRadarStore? target = null) => new(target ?? store, catalog, options);
     private RadarProgramacoesService Service(TransporteDbContext db)
-        => new(Radar(), Radar(), new(db), clock, protector);
+        => new(Radar(), Radar(), new(db), clock, protector,
+            executor: Executor(db));
     private RadarProgramacoesExecutor Executor(TransporteDbContext db, IRadarStore? target = null,
         IAvisosPushDispatcher? push = null)
         => new(db, new(db), Radar(), target ?? store, options, clock,
@@ -479,6 +480,12 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         // credencial, repetir nao pula a seguinte e token adulterado da 401.
         var token = JsonDocument.Parse(dados).RootElement
             .GetProperty("silenciarToken").GetString()!;
+        // Payload tambem carrega o token proprio do Antecipar e o fim
+        // normal da sessao, sem mudar categoria/canal do aviso.
+        var anteciparToken = JsonDocument.Parse(dados).RootElement
+            .GetProperty("anteciparToken").GetString()!;
+        Assert.NotEqual(token, anteciparToken);
+        Assert.Contains("\"fimUtc\":", dados);
         var adulterado = await Assert.ThrowsAsync<RadarException>(() =>
             Service(db).PularOcorrenciaAssinadoAsync(p.Id,
                 new() { OcorrenciaUtc = ocorrencia, Token = token + "x" }, default));
@@ -495,6 +502,126 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         Assert.Null(await Radar().ConsultarAsync(Auth(owner), default));
         Assert.Equal("pulada", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
         Assert.Equal("pulada", (await db.RadarProgramacoes.SingleAsync()).UltimoResultado);
+    }
+
+    [RadarProgramacoesPostgresFact]
+    public async Task AnteciparAtivaAgoraAteOFimNormalEExecutorNaoReativa()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var service = Service(db);
+        var p = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        clock.Now = DateTimeOffset.UtcNow;
+        var ocorrencia = clock.Now.AddMinutes(20);
+        await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, ocorrencia));
+        db.ChangeTracker.Clear();
+
+        // Token de silenciar nao antecipa; token de antecipar ativa sem
+        // credencial, com sessao ate o fim normal (ocorrencia + 1h).
+        var silenciar = RadarAvisoPrevioToken.Criar(protector, owner.InstalacaoId, p.Id, ocorrencia);
+        Assert.Equal(401, (await Assert.ThrowsAsync<RadarException>(() =>
+            service.AnteciparOcorrenciaAssinadoAsync(p.Id,
+                new() { OcorrenciaUtc = ocorrencia, Token = silenciar }, default))).Status);
+        var token = RadarAvisoPrevioToken.Criar(protector, owner.InstalacaoId, p.Id, ocorrencia,
+            RadarAvisoPrevioToken.AcaoAntecipar);
+        var antecipada = await service.AnteciparOcorrenciaAssinadoAsync(p.Id,
+            new() { OcorrenciaUtc = ocorrencia, Token = token }, default);
+        Assert.Equal("ativada", antecipada.Status);
+        Assert.Equal(ocorrencia.AddHours(1), antecipada.FimUtc);
+        Assert.True(antecipada.InicioUtc < ocorrencia);
+        Assert.True(antecipada.ProximaExecucaoUtc > ocorrencia);
+        var session = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(RadarProgramacoesExecutor.SessaoId(p.Id, ocorrencia), session!.SessaoId);
+        Assert.Equal(ocorrencia.AddHours(1).ToUnixTimeMilliseconds(),
+            session.ExpiraEm.ToUnixTimeMilliseconds());
+
+        // Repetir e idempotente: mesma sessao, mesmo fim, sem duplicar.
+        var repetida = await service.AnteciparOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia }, default);
+        Assert.Equal("ja_ativada", repetida.Status);
+        Assert.Equal(session.SessaoId, repetida.SessaoId);
+        Assert.Equal(antecipada.FimUtc, repetida.FimUtc);
+        Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
+        Assert.StartsWith("antecipada",
+            (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+
+        // No horario original o executor nao reativa nem estende.
+        clock.Now = ocorrencia.AddMinutes(1);
+        await Run(owner.InstalacaoId, p.Id);
+        var depois = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(session.SessaoId, depois!.SessaoId);
+        Assert.Equal(session.ExpiraEm, depois.ExpiraEm);
+        Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
+
+        // Silenciar depois de antecipar encerra a sessao da ocorrencia.
+        var pulada = await service.PularOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia }, default);
+        Assert.True(pulada.Pulada);
+        Assert.Equal("encerrada",
+            (await Radar().ConsultarAsync(Auth(owner), default))!.Estado);
+    }
+
+    [RadarProgramacoesPostgresFact]
+    public async Task AnteciparCedoDemaisOuComSessaoManualNaoConsomeOcorrencia()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var service = Service(db);
+        var p = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        var ocorrencia = p.ProximaExecucaoUtc!.Value;
+        // Antes da janela de 30 min nao antecipa nem marca nada.
+        clock.Now = ocorrencia.AddMinutes(-31);
+        var cedo = await service.AnteciparOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = ocorrencia }, default);
+        Assert.Equal("cedo_demais", cedo.Status);
+        Assert.Empty(await db.RadarProgramacaoExecucoes.ToListAsync());
+        // Sessao manual ativa nao e substituida e a ocorrencia segue
+        // pendente para o executor no horario original.
+        clock.Now = DateTimeOffset.UtcNow;
+        var proxima = clock.Now.AddMinutes(10);
+        await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, proxima));
+        db.ChangeTracker.Clear();
+        var manual = await Radar().ConfigurarAsync(Auth(owner), RadarCatalog.Request(), true, default);
+        var conflito = await service.AnteciparOcorrenciaAsync(Auth(owner), p.Id,
+            new() { OcorrenciaUtc = proxima }, default);
+        Assert.Equal("sessao_ja_ativa", conflito.Status);
+        Assert.Equal(manual.SessaoId,
+            (await Radar().ConsultarAsync(Auth(owner), default))!.SessaoId);
+        Assert.Equal(proxima,
+            (await db.RadarProgramacoes.SingleAsync()).ProximaExecucaoUtc);
+        Assert.Empty(await db.RadarProgramacaoExecucoes.ToListAsync());
+    }
+
+    [RadarProgramacoesPostgresFact]
+    public async Task PadraoRepublicadoRemapeiaNaExecucaoSemCairEmErro()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var p = await Service(db).SalvarAsync(Auth(owner), null, Request(), default);
+        // Padrao operacional republica depois de salvar: a versao salva
+        // deixa de ser a atual, mas linha/sentido/parada seguem iguais.
+        var novaVersao = Guid.NewGuid();
+        catalog.VersaoAtual = novaVersao;
+        try
+        {
+            clock.Now = DateTimeOffset.UtcNow;
+            await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+                .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc,
+                    clock.Now.AddSeconds(-30)));
+            db.ChangeTracker.Clear();
+            await Run(owner.InstalacaoId, p.Id);
+            var session = await Radar().ConsultarAsync(Auth(owner), default);
+            Assert.NotNull(session);
+            Assert.Equal(novaVersao, Assert.Single(session.Contextos).PadraoVersaoId);
+            var saved = await db.RadarProgramacoes.SingleAsync();
+            Assert.Equal("ativa", saved.Estado);
+            Assert.StartsWith("ativada", saved.UltimoResultado);
+            Assert.Contains(novaVersao.ToString(), saved.Configuracao);
+            Assert.True(saved.ProximaExecucaoUtc > clock.Now);
+        }
+        finally { catalog.VersaoAtual = null; }
     }
 
     private sealed class UnavailableStore : IRadarStore

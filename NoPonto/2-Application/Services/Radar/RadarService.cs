@@ -96,7 +96,7 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
         var auth = Parse(authorization);
         // Autentica antes de consultar o catálogo; o script autentica novamente na escrita.
         await Call(auth with { Operacao = "installation" }, ct);
-        await ValidarAsync(request, ct);
+        request = await RemapearEValidarAsync(request, ct);
         if (ativar ? request.RevisaoEsperada != 0 || request.SessaoId.HasValue
             : request.RevisaoEsperada < 1 || request.SessaoId.GetValueOrDefault() == Guid.Empty)
             throw new RadarException(400, "revisao_invalida");
@@ -115,6 +115,20 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
         => await Call(Parse(authorization) with { Operacao = "revoke" }, ct);
 
     internal async Task ValidarAsync(RadarConfigurarRequest r, CancellationToken ct)
+        => await RemapearEValidarAsync(r, ct);
+
+    // Valida e devolve a configuracao pronta para uso. Contexto cuja
+    // versao do padrao operacional foi republicada e remapeado para a
+    // versao atual do MESMO padrao operacional (mesma linha, mesmo
+    // sentido, parada presente na nova versao), em vez de erro
+    // permanente: republicacao nao pode derrubar programacao recorrente
+    // nem travar a edicao com 422. Sem equivalente seguro (padrao sem
+    // versao atual, parada fora da nova versao, identidade divergente),
+    // continua 422: sentido ou variante trocados em silencio seriam
+    // piores que o erro. Nunca remapeia para outro padrao operacional
+    // do sentido, porque variante (expresso, desvio) e escolha do usuario.
+    internal async Task<RadarConfigurarRequest> RemapearEValidarAsync(
+        RadarConfigurarRequest r, CancellationToken ct)
     {
         var limits = options.Value;
         if (r.ParadaId == Guid.Empty || r.AntecedenciaMinutos is < 2 or > 15
@@ -135,15 +149,46 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
             throw new RadarException(422, "contexto_incompativel");
         if (await catalogo.BuscarParadaAsync(r.ParadaId, ct) is null)
             throw new RadarException(422, "parada_inexistente");
+        var contextos = new List<RadarContexto>(r.Contextos.Length);
         foreach (var c in r.Contextos)
-        {
-            var itinerary = await catalogo.BuscarItinerarioAsync(c.PadraoVersaoId, ct);
-            if (itinerary is null || !itinerary.EhVersaoAtual || itinerary.LinhaId != c.LinhaId
-                || itinerary.SentidoId != c.SentidoId || itinerary.PadraoOperacionalId != c.PadraoOperacionalId
-                || !itinerary.Ocorrencias.Any(p => p.ParadaId == r.ParadaId))
-                throw new RadarException(422, "contexto_incompativel_ou_desatualizado");
-        }
+            contextos.Add(await RemapearContextoAsync(c, r.ParadaId, ct));
+        // Dois contextos antigos do mesmo padrao podem convergir para a
+        // mesma versao atual: um so basta.
+        var unicos = contextos.DistinctBy(c => c.PadraoVersaoId).ToArray();
+        return unicos.SequenceEqual(r.Contextos) ? r : r with { Contextos = unicos };
     }
+
+    private async Task<RadarContexto> RemapearContextoAsync(
+        RadarContexto c, Guid paradaId, CancellationToken ct)
+    {
+        var itinerary = await catalogo.BuscarItinerarioAsync(c.PadraoVersaoId, ct);
+        if (itinerary is not null && itinerary.EhVersaoAtual
+            && Confere(itinerary, c, paradaId))
+            return c;
+        // Identidade da versao antiga precisa conferir com o contexto
+        // salvo; versao antiga apagada do catalogo ainda remapeia se o
+        // padrao continua no mesmo sentido e a versao atual confere
+        // linha, sentido, padrao e parada.
+        if (itinerary is not null && (itinerary.LinhaId != c.LinhaId
+            || itinerary.SentidoId != c.SentidoId
+            || itinerary.PadraoOperacionalId != c.PadraoOperacionalId))
+            throw new RadarException(422, "contexto_incompativel_ou_desatualizado");
+        var padroes = await catalogo.ListarPadroesAsync(c.SentidoId, ct);
+        var versaoAtualId = padroes?
+            .FirstOrDefault(p => p.Id == c.PadraoOperacionalId)?.VersaoAtualId;
+        if (versaoAtualId is not { } novaVersao || novaVersao == c.PadraoVersaoId)
+            throw new RadarException(422, "contexto_incompativel_ou_desatualizado");
+        var atual = await catalogo.BuscarItinerarioAsync(novaVersao, ct);
+        if (atual is null || !atual.EhVersaoAtual || !Confere(atual, c, paradaId))
+            throw new RadarException(422, "contexto_incompativel_ou_desatualizado");
+        return c with { PadraoVersaoId = novaVersao };
+    }
+
+    private static bool Confere(ItinerarioPadraoVersaoDto itinerary,
+        RadarContexto c, Guid paradaId)
+        => itinerary.LinhaId == c.LinhaId && itinerary.SentidoId == c.SentidoId
+            && itinerary.PadraoOperacionalId == c.PadraoOperacionalId
+            && itinerary.Ocorrencias.Any(p => p.ParadaId == paradaId);
 
     private async Task<string> Call(RadarCommand command, CancellationToken ct)
     {
