@@ -1,5 +1,9 @@
 # Histórico
 
+## 2026-12-18 — Radar Programado: log das recusas do Antecipar
+
+- Antecipar que nao ativa (pulada, cedo_demais, expirada, ocorrencia_invalida, credencial_invalida, sessao_ja_ativa) agora registra warning com programacao, ocorrencia e status; token assinado invalido registra warning sem o token. Antes a recusa so aparecia no app como falha generica de conexao e o servidor nao tinha a causa. Sem mudanca de contrato, migration ou variavel nova.
+
 ## 2026-12-17 — Radar Programado: confianca no aviso previo (backend)
 
 - Pular ocorrencia exige `ocorrenciaUtc`: sem o campo, 400 `ocorrencia_obrigatoria` e nada e pulado. Antes o pulo sem corpo caia na proxima ocorrencia e repetir um pulo ja feito pulava a seguinte; com o campo, repetir segue idempotente. O app atual sempre manda o campo e o caminho assinado ja exigia.

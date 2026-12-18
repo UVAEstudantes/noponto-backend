@@ -243,8 +243,16 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
 
         RadarAnteciparOcorrenciaResponse Resposta(string status, DateTimeOffset? ocorrencia,
             Guid? sessao = null, DateTimeOffset? inicio = null, bool pushDisponivel = true)
-            => new(p.Id, ocorrencia, status, sessao, inicio,
+        {
+            // Recusa de negocio tambem deixa rastro: sem isso, o app so
+            // mostrava falha generica e o servidor nao tinha a causa.
+            if (status is not ("ativada" or "ja_ativada"))
+                logger.LogWarning(
+                    "Radar programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc} nao antecipada: {Status}.",
+                    p.Id, ocorrencia, status);
+            return new(p.Id, ocorrencia, status, sessao, inicio,
                 ocorrencia?.AddHours(1), pushDisponivel, p.Estado, p.ProximaExecucaoUtc);
+        }
 
         if (ocorrenciaPedida is { } pedida && pedida != p.ProximaExecucaoUtc)
         {
