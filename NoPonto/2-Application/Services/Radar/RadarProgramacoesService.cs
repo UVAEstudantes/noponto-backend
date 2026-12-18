@@ -262,7 +262,14 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
             : RadarAvisoPrevioToken.Validar(protector, request.Token, id,
                 request.OcorrenciaUtc, clock.GetUtcNow(), RadarAvisoPrevioToken.AcaoAntecipar);
         if (instalacaoId is not { } owner || request is null)
+        {
+            // Sem token no log: so o fato e a programacao, para separar
+            // token/origem errada de recusa de negocio na investigacao.
+            logger?.LogWarning(
+                "Radar programacao {ProgramacaoId}: antecipar assinado recusado, token invalido.",
+                id);
             throw new RadarException(401, "token_antecipar_invalido");
+        }
         return await Executor().AnteciparAsync(owner, id, request.OcorrenciaUtc, ct);
     }
 
