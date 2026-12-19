@@ -10,6 +10,7 @@ import argparse, copy, hashlib, json, os, pathlib, re, shutil, stat, subprocess,
 ROOT = pathlib.Path(__file__).resolve().parent
 STATE = pathlib.Path('/home/guilherme/.noponto-deploy')
 BASE = STATE / 'network-27/promoted.json'
+ENV_FILE = pathlib.Path('/opt/stacks/noponto/.env')
 
 def run(args, timeout=120):
     return subprocess.check_output(args, stderr=subprocess.STDOUT, timeout=timeout, text=True)
@@ -188,8 +189,71 @@ def radar_release(args):
             raise
         print('Radar release confirmado; somente API alterada. Tickets nao confirmam entrega.')
 
+# O .env do servidor e a fonte das variaveis da API: no deploy da main, chave
+# nova ou alterada entra na configuracao ativa sem injecao manual. Ficam fora
+# as portas publicadas dos servicos vizinhos (o valor interno e outro), a
+# identidade do runtime e os prefixos com release propria e validacao
+# dedicada (Radar, PhysicalEta, shadow). Radar__Push__BaseUrl e excecao
+# porque ja nasce do .env. Remover a linha do .env nao remove da API: a
+# mesclagem so adiciona e altera, nunca apaga.
+ENV_DENY = {'path', 'home', 'aspnetcore_environment', 'dotnet_environment', 'aspnetcore_urls',
+            'postgres_port', 'redis_port', 'redis_maxmemory',
+            'redis_container_memory_limit', 'redis_container_memory_reservation'}
+ENV_DENY_PREFIXES = ('physicaleta__', 'historicaletashadow__')
+
+def parse_dotenv(text):
+    """Le atribuicoes literais; nunca executa nem interpola o arquivo."""
+    values = {}
+    for line in text.splitlines():
+        match = re.match(r'^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$', line)
+        if not match:
+            continue
+        key, raw = match.groups(); raw = raw.strip()
+        if raw.startswith(('"', "'")):
+            quoted = re.fullmatch(r'''(["'])(.*?)\1\s*(?:#.*)?''', raw)
+            assert quoted is not None, 'Valor entre aspas invalido no arquivo de ambiente: ' + key
+            value = quoted[2]
+        else:
+            value = re.split(r'\s+#', raw, maxsplit=1)[0].rstrip()
+        values[key] = value  # ultima ocorrencia vence, como no Compose
+    return values
+
+def server_env_updates(values, current):
+    """Somente o que muda na API: chave de configuracao (com __) ou ja presente."""
+    by_fold = {}
+    for key in current:
+        by_fold.setdefault(key.casefold(), key)
+    updates = {}
+    for key, value in values.items():
+        folded = key.casefold()
+        if folded in ENV_DENY or folded.startswith(ENV_DENY_PREFIXES):
+            continue
+        if folded.startswith('radar__') and folded != 'radar__push__baseurl':
+            continue
+        target = key if key in current else by_fold.get(folded, key)
+        if '__' not in key and target not in current:
+            continue
+        if value == '' or current.get(target) == value:
+            continue  # vazio nao apaga valor congelado
+        # O Compose interpola $ no arquivo gerado; valor assim aborta antes
+        # de qualquer troca, nomeando a chave e nunca o valor.
+        assert '$' not in value, 'Valor com $ nao entra pelo deploy: ' + target
+        updates[target] = value
+    return updates
+
+def read_server_env_updates(current):
+    if not ENV_FILE.is_file():
+        print('Arquivo de ambiente do servidor nao encontrado; configuracao congelada mantida.')
+        return {}
+    return server_env_updates(parse_dotenv(ENV_FILE.read_text(encoding='utf-8-sig')), current)
+
 def ci_release(args):
-    """Promote one digest using the same frozen configuration, lock and API rollback."""
+    """Promote one digest using the same frozen configuration, lock and API rollback.
+
+    A configuracao congelada continua mandando em mounts, portas e no resto do
+    ambiente; o .env do servidor so adiciona e altera variaveis da API, e o
+    rollback restaura imagem e ambiente anteriores a mesclagem.
+    """
     import fcntl
     global ROOT, STATE
     assert re.fullmatch(r'ghcr\.io/guilhermedesales/noponto-api@sha256:[a-f0-9]{64}', args.image or '')
@@ -219,6 +283,10 @@ def ci_release(args):
         api['environment'] = actual
         for volume in api.get('volumes', []):
             if volume['target'] in RADAR_FILES: radar_private(pathlib.Path(volume['source']))
+        # Nomes das chaves no log, valores nunca. No --check so relata.
+        updates = read_server_env_updates(actual)
+        print('Ambiente do servidor aplicado na API: ' + ', '.join(sorted(updates))
+              if updates else 'Ambiente do servidor sem alteracoes para a API.')
         marker = STATE / 'active.run'
         previous_sequence = marker.read_text() if marker.exists() else None
         if previous_sequence is not None:
@@ -233,6 +301,8 @@ def ci_release(args):
         image_id = run(['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image]).strip()
         assert re.fullmatch('sha256:[a-f0-9]{64}', image_id)
         candidate = copy.deepcopy(original); candidate['services']['api']['image'] = args.image
+        candidate['services']['api']['environment'].update(updates)
+        assert candidate['services']['api']['environment'].get('ASPNETCORE_ENVIRONMENT') == 'Production'
         radar_save('ci-previous.json', original)
         path = radar_save('ci-active.json', candidate)
         import signal
