@@ -256,6 +256,55 @@ public sealed class RadarTests
         Assert.False(metadata!.PushDisponivel);
     }
 
+    [Fact]
+    public async Task SegundaAtivacaoRecusaIdentificandoSessaoAtiva()
+    {
+        var sessaoId = Guid.NewGuid();
+        var programacaoId = Guid.NewGuid();
+        var store = new StubStore();
+        store.Results.Enqueue(new(200, "1900000000000"));
+        store.Results.Enqueue(new(409, JsonSerializer.Serialize(new
+        {
+            codigo = "sessao_ja_ativa",
+            motivo = "Ja existe um monitoramento ativo nesta instalacao.",
+            sessaoAtiva = new
+            {
+                sessaoId, origem = "programada", programacaoId,
+                inicioUtc = "2026-11-16T11:00:00.000Z",
+                fimUtc = "2026-11-16T12:00:00.000Z"
+            }
+        })));
+        var error = await Assert.ThrowsAsync<RadarException>(() =>
+            Service(store).ConfigurarAsync(Auth, RadarCatalog.Request(), true, default));
+        Assert.Equal(409, error.Status);
+        Assert.Equal("sessao_ja_ativa", error.Codigo);
+        Assert.NotNull(error.Motivo);
+        Assert.Equal(sessaoId, error.SessaoAtiva!.SessaoId);
+        Assert.Equal("programada", error.SessaoAtiva.Origem);
+        Assert.Equal(programacaoId, error.SessaoAtiva.ProgramacaoId);
+        Assert.Equal(DateTimeOffset.Parse("2026-11-16T12:00:00Z"), error.SessaoAtiva.FimUtc);
+    }
+
+    [Fact]
+    public void SessaoAntigaSemOrigemValeComoManual()
+    {
+        var r = RadarCatalog.Request();
+        var json = JsonSerializer.Serialize(new
+        {
+            sessaoId = Guid.NewGuid(), instalacaoId = Guid.NewGuid(),
+            paradaId = r.ParadaId, contextos = r.Contextos,
+            linhasSelecionadas = r.LinhasSelecionadas,
+            linhasPrioritarias = Array.Empty<Guid>(),
+            antecedenciaMinutos = 10, estado = "ativa",
+            criadaEmMs = 1800000000000L, expiraEmMs = 1800003600000L, revisao = 1L
+        }, RadarService.Json);
+        var sessao = JsonSerializer.Deserialize<RadarStoredSession>(json, RadarService.Json)!.Response();
+        Assert.Equal("manual", sessao.Origem);
+        Assert.Null(sessao.ProgramacaoId);
+        Assert.Equal(sessao.CriadaEm, sessao.InicioUtc);
+        Assert.Equal(sessao.ExpiraEm, sessao.FimUtc);
+    }
+
     internal const string Auth = "Bearer 11111111111111111111111111111111.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     private static RadarService Service(StubStore store, RadarCatalog? catalog = null)
         => new(store, catalog ?? new RadarCatalog(), Options.Create(new RadarOptions()));
@@ -265,8 +314,12 @@ public sealed class RadarTests
         public RadarCommand? Last;
         public int Calls;
         public RadarStoreResult Result = new(200, "1900000000000");
+        public Queue<RadarStoreResult> Results = [];
         public Task<RadarStoreResult> ExecutarAsync(RadarCommand command, CancellationToken ct)
-        { Last = command; Calls++; return Task.FromResult(Result); }
+        {
+            Last = command; Calls++;
+            return Task.FromResult(Results.Count > 0 ? Results.Dequeue() : Result);
+        }
     }
 
     private sealed class RadarClock : TimeProvider

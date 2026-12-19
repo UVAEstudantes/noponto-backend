@@ -18,7 +18,8 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
                  Prefix + "occurrence:" + command.SessaoId?.ToString("N")],
                 [command.Operacao, command.InstalacaoId.ToString("D"), command.Verificador,
                  command.Payload, command.Revisao, command.SessaoId?.ToString("D") ?? "", command.MaxRegistros, Prefix, command.MaxSessoes,
-                 command.OcorrenciaMs]))!;
+                 command.OcorrenciaMs, command.Origem, command.ProgramacaoId?.ToString("D") ?? "",
+                 command.BaseFimMs]))!;
             return new((int)result[0], (string?)result[1] ?? "");
         }
         catch (RedisException)
@@ -56,6 +57,20 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             local json = cjson.encode(s)
             -- Redis Lua 5.1 perde a distinção entre tabela vazia e array JSON vazio.
             return (string.gsub(json, '"linhasPrioritarias":%{%}', '"linhasPrioritarias":[]'))
+        end
+        local function iso(ms)
+            return os.date('!%Y-%m-%dT%H:%M:%S', math.floor(ms/1000))
+                .. string.format('.%03dZ', ms % 1000)
+        end
+        -- Sessao unica: a recusa identifica a sessao ativa e a origem e o
+        -- fim dela; nada e substituido.
+        local function conflitoSessao(s)
+            return cjson.encode({codigo='sessao_ja_ativa',
+                motivo='Ja existe um monitoramento ativo nesta instalacao.',
+                sessaoAtiva={sessaoId=s.sessaoId, origem=s.origem or 'manual',
+                    programacaoId=s.programacaoId or cjson.null,
+                    inicioUtc=iso(s.inicioEmMs or s.criadaEmMs),
+                    fimUtc=iso(s.expiraEmMs)}})
         end
         local function removeIndex(s)
             redis.call('ZREM', KEYS[5], owner)
@@ -109,11 +124,11 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             end
         end
         local function finish(status, payload)
-            -- Falha ao antecipar nao guarda resultado da ocorrencia: com
-            -- sessao manual ativa ou fora da janela, o executor ainda
-            -- precisa tentar no horario original. Sucesso guarda, para o
-            -- executor recuperar a mesma sessao se o commit falhar.
-            if scheduledActivate and not (earlyActivate and status >= 400) then
+            -- So o sucesso fica guardado na ocorrencia, para o executor
+            -- recuperar a mesma sessao se o commit falhar. Falha nao
+            -- guarda: sessao ativa, credencial invalida ou falha
+            -- transitoria repetem dentro da janela de validade.
+            if scheduledActivate and status < 400 then
                 redis.call('SET', KEYS[6], cjson.encode({status,payload}), 'EX', 604800)
             end
             return {status,payload}
@@ -295,7 +310,15 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             return {204, ''}
         end
         if op == 'activate' then
-            if s and s.estado == 'ativa' then return finish(409, 'sessao_ja_ativa') end
+            if s and s.estado == 'ativa' then
+                -- A propria ocorrencia repetindo (commit perdido depois do
+                -- Redis) recupera a sessao dela; qualquer outra sessao
+                -- ativa recusa sem ser substituida.
+                if scheduledActivate and s.sessaoId == ARGV[6] then
+                    return finish(201, encode(s))
+                end
+                return finish(409, conflitoSessao(s))
+            end
             redis.call('ZREMRANGEBYSCORE', KEYS[5], '-inf', now)
             if redis.call('ZCARD', KEYS[5]) >= tonumber(ARGV[9]) then return {429, 'limite_de_sessoes'} end
         elseif op == 'update' then
@@ -305,16 +328,38 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             end
         else return {400, 'operacao_invalida'} end
         local config = cjson.decode(ARGV[4])
+        local anterior = s
         if s then removeIndex(s) end
         local created, expires, revision = now, now+3600000, 1
         -- Sessao programada comeca quando ativa (antecipada: agora) e
         -- sempre termina no fim normal, ocorrencia + 1h.
         if scheduled then created, expires = math.min(now, tonumber(ARGV[10])), tonumber(ARGV[10])+3600000 end
         if op == 'update' then created, expires, revision = s.criadaEmMs, s.expiraEmMs, s.revisao+1 end
+        -- Origem da sessao: manual, programada ou antecipada (ativou
+        -- antes do horario da ocorrencia). Reconfigurar preserva origem,
+        -- programacao, inicio e os marcadores de extensao e de aviso de
+        -- fim; so a configuracao muda.
+        local origem, programacaoId, inicio, ocorrenciaMs
+        local avisoFim, extensaoAssinadaBase
+        if op == 'update' then
+            origem, programacaoId = anterior.origem, anterior.programacaoId
+            inicio, ocorrenciaMs = anterior.inicioEmMs, anterior.ocorrenciaMs
+            avisoFim = anterior.avisoFim
+            extensaoAssinadaBase = anterior.extensaoAssinadaBaseMs
+        elseif scheduledActivate then
+            origem = now < tonumber(ARGV[10]) and 'antecipada' or 'programada'
+            programacaoId = ARGV[12] ~= '' and ARGV[12] or nil
+            inicio, ocorrenciaMs = now, tonumber(ARGV[10])
+        else
+            origem, inicio = ARGV[11], now
+        end
         s = {sessaoId=ARGV[6], instalacaoId=owner, paradaId=config.paradaId,
              contextos=config.contextos, linhasSelecionadas=config.linhasSelecionadas,
              linhasPrioritarias=config.linhasPrioritarias, antecedenciaMinutos=config.antecedenciaMinutos,
-             estado='ativa', criadaEmMs=created, expiraEmMs=expires, revisao=revision}
+             estado='ativa', criadaEmMs=created, expiraEmMs=expires, revisao=revision,
+             origem=origem, programacaoId=programacaoId,
+             inicioEmMs=inicio or created, ocorrenciaMs=ocorrenciaMs,
+             avisoFim=avisoFim, extensaoAssinadaBaseMs=extensaoAssinadaBase}
         local encoded = encode(s)
         redis.call('SET', KEYS[2], encoded, 'PX', expires-now+retention)
         local stop = stopKey(s.paradaId)

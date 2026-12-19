@@ -295,14 +295,15 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         p.Configuracao = payload;
         var response = await store.ExecutarAsync(new("scheduled-activate-early", owner, "",
             payload, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
-            OcorrenciaMs: occurrence.ToUnixTimeMilliseconds()), ct);
+            OcorrenciaMs: occurrence.ToUnixTimeMilliseconds(), ProgramacaoId: id), ct);
         if (response.Status is 429 or >= 500)
             throw new RadarException(response.Status == 429 ? 429 : 503,
                 response.Status == 429 ? response.Payload : "execucao_temporariamente_indisponivel");
         // Outra sessao ativa ou credencial perdida: ocorrencia nao e
         // consumida. O executor tenta de novo no horario original e a
         // sessao manual nunca e substituida.
-        if (response.Status == 409 && response.Payload == "sessao_ja_ativa")
+        if (response.Status == 409
+            && RadarErroStore.TentarLer(response.Payload)?.Codigo == "sessao_ja_ativa")
             return Resposta("sessao_ja_ativa", occurrence);
         if (response.Status == 401)
             return Resposta("credencial_invalida", occurrence);
@@ -374,9 +375,10 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                 p.Configuracao = payload;
                 var response = await store.ExecutarAsync(new("scheduled-activate", owner, "",
                     payload, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
-                    OcorrenciaMs: occurrence.ToUnixTimeMilliseconds()), ct);
+                    OcorrenciaMs: occurrence.ToUnixTimeMilliseconds(), ProgramacaoId: id), ct);
                 if (response.Status is 429 or >= 500) throw new RadarException(503, "execucao_temporariamente_indisponivel");
-                result = response.Status < 400 ? "ativada" : response.Payload;
+                result = response.Status < 400 ? "ativada"
+                    : RadarErroStore.TentarLer(response.Payload)?.Codigo ?? response.Payload;
                 // Credencial invalida costuma ser o Redis sem persistencia perdendo
                 // a instalacao num restart: transitorio, nao suspende a programacao.
                 // Ela segue ativa, reagenda a proxima ocorrencia e volta a funcionar

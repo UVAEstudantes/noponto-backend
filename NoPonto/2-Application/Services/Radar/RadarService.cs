@@ -30,20 +30,57 @@ public sealed class RadarException(int status, string codigo) : Exception(codigo
 {
     public int Status { get; } = status;
     public string Codigo { get; } = codigo;
+    // Motivo legivel e sessao ativa identificada, quando o erro e de
+    // conflito com o monitoramento corrente (sessao unica).
+    public string? Motivo { get; init; }
+    public RadarSessaoAtivaInfo? SessaoAtiva { get; init; }
+}
+
+// Identificacao da sessao que ja ocupa a instalacao, devolvida na
+// recusa de uma segunda ativacao para o app mostrar origem e fim sem
+// precisar consultar a sessao de novo.
+public sealed record RadarSessaoAtivaInfo(Guid SessaoId, string Origem,
+    Guid? ProgramacaoId, DateTimeOffset InicioUtc, DateTimeOffset FimUtc);
+
+// Erro estruturado do store: codigo estavel, motivo legivel e, no
+// conflito de sessao unica, a sessao ativa identificada.
+internal sealed record RadarErroStore(string Codigo, string? Motivo = null,
+    RadarSessaoAtivaInfo? SessaoAtiva = null)
+{
+    public static RadarErroStore? TentarLer(string payload)
+    {
+        if (payload.Length == 0 || payload[0] != '{') return null;
+        try
+        {
+            var erro = JsonSerializer.Deserialize<RadarErroStore>(payload, RadarService.Json);
+            return string.IsNullOrEmpty(erro?.Codigo) ? null : erro;
+        }
+        catch (JsonException) { return null; }
+    }
 }
 
 // Somente dados internos; nunca serializar este comando numa resposta ou log.
 public sealed record RadarCommand(string Operacao, Guid InstalacaoId, string Verificador,
     string Payload = "", long Revisao = 0, Guid? SessaoId = null, int MaxRegistros = 500, int MaxSessoes = 2000,
-    long OcorrenciaMs = 0);
+    long OcorrenciaMs = 0, string Origem = "manual", Guid? ProgramacaoId = null,
+    long BaseFimMs = 0);
 public sealed record RadarStoreResult(int Status, string Payload);
 internal sealed record RadarStoredSession(Guid SessaoId, Guid InstalacaoId, Guid ParadaId,
     RadarContexto[] Contextos, Guid[] LinhasSelecionadas, Guid[] LinhasPrioritarias,
     int AntecedenciaMinutos, string Estado, long CriadaEmMs, long ExpiraEmMs, long Revisao)
 {
+    // Campos da sessao unica; sessao gravada antes deles nao os tem e
+    // vale como manual comecando na criacao.
+    public string? Origem { get; init; }
+    public Guid? ProgramacaoId { get; init; }
+    public long? InicioEmMs { get; init; }
+    public long? OcorrenciaMs { get; init; }
     public RadarSessaoResponse Response() => new(SessaoId, InstalacaoId, ParadaId, Contextos,
         LinhasSelecionadas, LinhasPrioritarias, AntecedenciaMinutos, Estado,
-        DateTimeOffset.FromUnixTimeMilliseconds(CriadaEmMs), DateTimeOffset.FromUnixTimeMilliseconds(ExpiraEmMs), Revisao);
+        DateTimeOffset.FromUnixTimeMilliseconds(CriadaEmMs), DateTimeOffset.FromUnixTimeMilliseconds(ExpiraEmMs), Revisao,
+        Origem ?? "manual", ProgramacaoId,
+        DateTimeOffset.FromUnixTimeMilliseconds(InicioEmMs ?? CriadaEmMs),
+        DateTimeOffset.FromUnixTimeMilliseconds(ExpiraEmMs));
 }
 public interface IRadarStore
 {
@@ -209,8 +246,17 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
     private async Task<string> Call(RadarCommand command, CancellationToken ct)
     {
         var result = await store.ExecutarAsync(command, ct);
-        if (result.Status >= 400) throw new RadarException(result.Status, result.Payload);
+        if (result.Status >= 400) throw Erro(result);
         return result.Payload;
+    }
+
+    internal static RadarException Erro(RadarStoreResult result)
+    {
+        var erro = RadarErroStore.TentarLer(result.Payload);
+        return erro is null
+            ? new RadarException(result.Status, result.Payload)
+            : new RadarException(result.Status, erro.Codigo)
+                { Motivo = erro.Motivo, SessaoAtiva = erro.SessaoAtiva };
     }
 
     internal static RadarCommand Parse(string authorization)

@@ -26,7 +26,15 @@ public sealed record RadarRegistroResponse(Guid InstalacaoId, string Credencial,
 /// <summary>Metadados públicos da própria instalação; nunca inclui o verificador.</summary>
 public sealed record RadarInstalacaoResponse(Guid InstalacaoId, DateTimeOffset CredencialExpiraEm, bool PushDisponivel = false);
 
-/// <summary>Sessão corrente; consultas e reconfigurações preservam o prazo de uma hora.</summary>
+/// <summary>Sessão corrente; consultas e reconfigurações preservam o prazo.</summary>
+/// <remarks>
+/// Origem e manual, programada ou antecipada; ProgramacaoId so vem nas
+/// duas ultimas. InicioUtc e o comeco real do monitoramento e FimUtc o
+/// fim vigente, ja com extensoes; CriadaEm e ExpiraEm seguem por
+/// compatibilidade, com ExpiraEm igual a FimUtc.
+/// </remarks>
 public sealed record RadarSessaoResponse(Guid SessaoId, Guid InstalacaoId, Guid ParadaId,
     RadarContexto[] Contextos, Guid[] LinhasSelecionadas, Guid[] LinhasPrioritarias,
-    int AntecedenciaMinutos, string Estado, DateTimeOffset CriadaEm, DateTimeOffset ExpiraEm, long Revisao);
+    int AntecedenciaMinutos, string Estado, DateTimeOffset CriadaEm, DateTimeOffset ExpiraEm, long Revisao,
+    string Origem = "manual", Guid? ProgramacaoId = null,
+    DateTimeOffset InicioUtc = default, DateTimeOffset FimUtc = default);
