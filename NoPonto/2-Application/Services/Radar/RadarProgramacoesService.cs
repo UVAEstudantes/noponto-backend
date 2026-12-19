@@ -15,6 +15,10 @@ public sealed record RadarProgramacaoRequest
     [Required, MaxLength(7)] public DayOfWeek[] Dias { get; init; } = [];
     public bool Ativa { get; init; } = true;
     public long RevisaoEsperada { get; init; }
+    // Mudanca estrutural (parada ou linhas) durante a sessao originada
+    // desta programacao so entra na sessao corrente com confirmacao;
+    // sem ela vale so para as proximas ocorrencias.
+    public bool ConfirmarEstrutural { get; init; }
     [Required] public RadarConfigurarRequest Configuracao { get; init; } = new();
 }
 
@@ -159,7 +163,8 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         var agenda = new RadarAgendaHorario(r.Fuso, r.HoraLocal, r.DataLocal, r.Dias);
         var now = clock.GetUtcNow();
         var next = agenda.Proxima(now);
-        if (r.Ativa && next is null) throw new RadarException(422, "horario_sem_ocorrencia_futura");
+        if (r.Ativa && next is null && !id.HasValue)
+            throw new RadarException(422, "horario_sem_ocorrencia_futura");
         // Pausar nao valida contexto: dado operacional republicado nao
         // pode impedir o usuario de desligar a programacao. Ativa
         // remapeia contexto de versao republicada para a versao atual
@@ -174,6 +179,34 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
             : new RadarProgramacao { Id = Guid.NewGuid(), InstalacaoId = owner.InstalacaoId };
         if (id.HasValue && p.Revisao != r.RevisaoEsperada)
             throw new RadarException(409, "revisao_desatualizada");
+        // Edicao durante a sessao originada desta programacao: sessao e
+        // configuracao anterior sao lidas sob o mesmo lock do executor,
+        // para a ativacao concorrente nao ser sobrescrita em silencio.
+        RadarSessaoResponse? sessaoAtual = null;
+        var estrutural = false;
+        if (id.HasValue)
+        {
+            var anterior = JsonSerializer.Deserialize<RadarConfigurarRequest>(
+                p.Configuracao, RadarService.Json);
+            estrutural = anterior is not null && EhEstrutural(anterior, configuracao);
+            var mesmaAgenda = p.Fuso == r.Fuso && p.HoraLocal == r.HoraLocal
+                && p.DataLocal == r.DataLocal
+                && p.Dias.SequenceEqual(r.Dias.Select(x => (int)x));
+            // Ocorrencia vencida aguardando sessao ou retry nao se perde
+            // ao editar sem mudar a agenda: a proxima continua sendo ela.
+            if (r.Ativa && mesmaAgenda && p.ProximaExecucaoUtc is { } pendente
+                && pendente <= now)
+                next = pendente;
+            if (r.Ativa && next is null)
+                throw new RadarException(422, "horario_sem_ocorrencia_futura");
+            try { sessaoAtual = await auth.ConsultarAsync(credential, ct); }
+            catch (RadarException e) when (e.Status >= 500)
+            {
+                logger?.LogWarning(
+                    "Radar programacao {ProgramacaoId}: sessao indisponivel na edicao ({Codigo}).",
+                    p.Id, e.Codigo);
+            }
+        }
         var existentes = await repository.ListarAsync(owner.InstalacaoId, ct);
         if (!id.HasValue && existentes.Count >= 20) throw new RadarException(422, "limite_de_programacoes");
         if (r.Ativa && existentes.Any(x => x.Id != p.Id && x.Estado == "ativa"
@@ -196,8 +229,64 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         await transaction.CommitAsync(ct);
         if (sessoes.Length > 0)
             await EncerrarSessaoDaProgramacaoAsync(credential, p.Id, sessoes, ct);
-        return (await ResponderAsync([p], credential, ct))[0];
+        // Aplica na sessao corrente somente se ela nasceu desta
+        // programacao, preservando inicio e fim. Estrutural sem
+        // confirmacao fica so para as proximas ocorrencias; sessao de
+        // outra origem nunca e tocada.
+        var aplicou = false;
+        if (sessaoAtual is { Estado: "ativa" } && sessaoAtual.ProgramacaoId == p.Id)
+        {
+            if (!r.Ativa) aplicou = true;
+            else if (!estrutural || r.ConfirmarEstrutural)
+            {
+                if (MesmaConfiguracao(sessaoAtual, configuracao)) aplicou = true;
+                else
+                {
+                    try
+                    {
+                        await radar.ConfigurarAsync(credential, configuracao with
+                        {
+                            SessaoId = sessaoAtual.SessaoId,
+                            RevisaoEsperada = sessaoAtual.Revisao
+                        }, false, ct);
+                        aplicou = true;
+                    }
+                    catch (RadarException e)
+                    {
+                        logger?.LogWarning(
+                            "Radar programacao {ProgramacaoId}: edicao nao aplicada na sessao ativa ({Codigo}).",
+                            p.Id, e.Codigo);
+                    }
+                }
+            }
+        }
+        var resposta = (await ResponderAsync([p], credential, ct))[0];
+        return resposta with
+        {
+            AplicouNaSessaoAtiva = aplicou,
+            Estrutural = estrutural
+        };
     }
+
+    // Estrutural e trocar parada, linhas ou contextos (linha, sentido
+    // ou padrao); versao republicada do mesmo padrao, antecedencia e
+    // prioritarias sao compativeis com a sessao corrente.
+    internal static bool EhEstrutural(RadarConfigurarRequest anterior,
+        RadarConfigurarRequest nova)
+        => anterior.ParadaId != nova.ParadaId
+            || !anterior.LinhasSelecionadas.ToHashSet().SetEquals(nova.LinhasSelecionadas)
+            || !anterior.Contextos
+                .Select(c => (c.LinhaId, c.SentidoId, c.PadraoOperacionalId)).ToHashSet()
+                .SetEquals(nova.Contextos
+                    .Select(c => (c.LinhaId, c.SentidoId, c.PadraoOperacionalId)));
+
+    private static bool MesmaConfiguracao(RadarSessaoResponse sessao,
+        RadarConfigurarRequest configuracao)
+        => sessao.ParadaId == configuracao.ParadaId
+            && sessao.Contextos.SequenceEqual(configuracao.Contextos)
+            && sessao.LinhasSelecionadas.SequenceEqual(configuracao.LinhasSelecionadas)
+            && sessao.LinhasPrioritarias.SequenceEqual(configuracao.LinhasPrioritarias)
+            && sessao.AntecedenciaMinutos == configuracao.AntecedenciaMinutos;
 
     public async Task RemoverAsync(string credential, Guid id, long revisao, CancellationToken ct)
     {

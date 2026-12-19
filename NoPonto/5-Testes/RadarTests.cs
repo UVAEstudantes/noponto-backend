@@ -363,6 +363,8 @@ internal sealed class RadarCatalog : IEstruturaLeituraV2Repository
     public static readonly Guid Line = Guid.Parse("10000000-0000-0000-0000-000000000001");
     public static readonly Guid Stop = Guid.Parse("20000000-0000-0000-0000-000000000001");
     public static readonly Guid Direction = Guid.NewGuid(), Pattern = Guid.NewGuid(), Version = Guid.NewGuid();
+    public static readonly Guid Line2 = Guid.Parse("10000000-0000-0000-0000-000000000002");
+    public static readonly Guid Direction2 = Guid.NewGuid(), Pattern2 = Guid.NewGuid(), Version2 = Guid.NewGuid();
     public string Invalid = "";
     public bool ThrowOnRead;
     public Guid TargetStop = Stop, TargetLine = Line;
@@ -382,8 +384,9 @@ internal sealed class RadarCatalog : IEstruturaLeituraV2Repository
         var ehAtual = VersaoAtual is { } atual ? version == atual : Invalid != "versaoAntiga";
         var semParada = Invalid == "ocorrencia"
             || NovaVersaoSemParada && VersaoAtual is { } nova && version == nova;
-        var dto = new ItinerarioPadraoVersaoDto(Invalid == "linha" ? Guid.NewGuid() : TargetLine, "1", "Test",
-            Invalid == "sentido" ? Guid.NewGuid() : Direction, "Test", Invalid == "padrao" ? Guid.NewGuid() : Pattern,
+        var segunda = version == Version2;
+        var dto = new ItinerarioPadraoVersaoDto(Invalid == "linha" ? Guid.NewGuid() : segunda ? Line2 : TargetLine, "1", "Test",
+            Invalid == "sentido" ? Guid.NewGuid() : segunda ? Direction2 : Direction, "Test", Invalid == "padrao" ? Guid.NewGuid() : segunda ? Pattern2 : Pattern,
             "test", "test", null, version, 1, "linear", 100, null, ehAtual, new("LineString", []),
             semParada ? [] : [new(Guid.NewGuid(), 1, null, TargetStop, "test", "Test", 0, 0, 0, 0)]);
         return Task.FromResult<ItinerarioPadraoVersaoDto?>(Invalid == "versaoAusente" ? null : dto);
@@ -396,6 +399,12 @@ internal sealed class RadarCatalog : IEstruturaLeituraV2Repository
     public Task<IReadOnlyList<PadraoOperacionalResumoDto>?> ListarPadroesAsync(Guid sentidoId, CancellationToken ct)
     {
         if (ThrowOnRead) throw new InvalidOperationException("Catalog must not be read");
+        if (sentidoId == Direction2)
+        {
+            IReadOnlyList<PadraoOperacionalResumoDto> segunda =
+                [new(Pattern2, Direction2, "test", "test", null, Version2)];
+            return Task.FromResult<IReadOnlyList<PadraoOperacionalResumoDto>?>(segunda);
+        }
         if (sentidoId != Direction) return Task.FromResult<IReadOnlyList<PadraoOperacionalResumoDto>?>(null);
         IReadOnlyList<PadraoOperacionalResumoDto> padroes =
             [new(Pattern, Direction, "test", "test", null, VersaoAtual ?? Version)];

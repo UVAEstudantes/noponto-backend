@@ -767,6 +767,80 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         finally { catalog.VersaoAtual = null; }
     }
 
+    [RadarProgramacoesPostgresFact]
+    public async Task EditarDuranteSessaoAplicaPreservandoFimEEstruturalPedeConfirmacao()
+    {
+        var owner = await Register();
+        await using var db = Db();
+        var service = Service(db);
+        var p = await service.SalvarAsync(Auth(owner), null, Request(), default);
+        clock.Now = DateTimeOffset.UtcNow;
+        var ocorrencia = clock.Now.AddSeconds(-30);
+        await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, ocorrencia));
+        db.ChangeTracker.Clear();
+        await Run(owner.InstalacaoId, p.Id);
+        var session = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal("programada", session!.Origem);
+        // Compativel: antecedencia entra na sessao corrente, fim igual.
+        var compativel = await service.SalvarAsync(Auth(owner), p.Id,
+            Request() with
+            {
+                RevisaoEsperada = p.Revisao,
+                Configuracao = RadarCatalog.Request() with { AntecedenciaMinutos = 5 }
+            }, default);
+        Assert.True(compativel.AplicouNaSessaoAtiva);
+        Assert.False(compativel.Estrutural);
+        var depois = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(5, depois!.AntecedenciaMinutos);
+        Assert.Equal(session.FimUtc, depois.FimUtc);
+        Assert.Equal(session.InicioUtc, depois.InicioUtc);
+        // Estrutural sem confirmacao: salva para as proximas, sessao fica.
+        var duasLinhas = RadarCatalog.Request() with
+        {
+            AntecedenciaMinutos = 5,
+            Contextos =
+            [
+                RadarCatalog.Request().Contextos[0],
+                new(RadarCatalog.Line2, RadarCatalog.Direction2,
+                    RadarCatalog.Pattern2, RadarCatalog.Version2)
+            ],
+            LinhasSelecionadas = [RadarCatalog.Line, RadarCatalog.Line2]
+        };
+        var estrutural = await service.SalvarAsync(Auth(owner), p.Id,
+            Request() with { RevisaoEsperada = compativel.Revisao, Configuracao = duasLinhas },
+            default);
+        Assert.True(estrutural.Estrutural);
+        Assert.False(estrutural.AplicouNaSessaoAtiva);
+        Assert.Single((await Radar().ConsultarAsync(Auth(owner), default))!.LinhasSelecionadas);
+        // Confirmando, a mesma edicao entra na sessao preservando o fim.
+        var confirmada = await service.SalvarAsync(Auth(owner), p.Id,
+            Request() with
+            {
+                RevisaoEsperada = estrutural.Revisao,
+                Configuracao = duasLinhas,
+                ConfirmarEstrutural = true
+            }, default);
+        Assert.True(confirmada.AplicouNaSessaoAtiva);
+        var aplicada = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(2, aplicada!.LinhasSelecionadas.Length);
+        Assert.Equal(session.FimUtc, aplicada.FimUtc);
+        Assert.Equal("programada", aplicada.Origem);
+        // Sessao manual de outra origem nao e tocada pela edicao.
+        await Radar().EncerrarAsync(Auth(owner), aplicada.SessaoId, default);
+        var manual = await Radar().ConfigurarAsync(Auth(owner), RadarCatalog.Request(), true, default);
+        var outraOrigem = await service.SalvarAsync(Auth(owner), p.Id,
+            Request() with
+            {
+                RevisaoEsperada = confirmada.Revisao,
+                Configuracao = duasLinhas with { AntecedenciaMinutos = 7 }
+            }, default);
+        Assert.False(outraOrigem.AplicouNaSessaoAtiva);
+        var manualDepois = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(manual.SessaoId, manualDepois!.SessaoId);
+        Assert.Equal(10, manualDepois.AntecedenciaMinutos);
+    }
+
     private sealed class UnavailableStore : IRadarStore
     {
         public Task<RadarStoreResult> ExecutarAsync(RadarCommand command, CancellationToken ct)
