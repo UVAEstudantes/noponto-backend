@@ -52,6 +52,15 @@ class RadarReleaseTests(unittest.TestCase):
         self.assertEqual('synthetic', candidate['services']['api']['environment']['UNRELATED'])
         self.assertEqual(2, len(candidate['services']['api']['volumes']))
 
+    def test_janela_validade_ocorrencia_limit(self):
+        candidate = release.radar_candidate(base(), {'services': {'api': {'environment': {
+            'Radar__JanelaValidadeOcorrenciaMinutos': '15'}}}}, IMAGE)
+        self.assertEqual('15', candidate['services']['api']['environment']
+                         ['Radar__JanelaValidadeOcorrenciaMinutos'])
+        with self.assertRaises(AssertionError):
+            release.radar_candidate(base(), {'services': {'api': {'environment': {
+                'Radar__JanelaValidadeOcorrenciaMinutos': '56'}}}}, IMAGE)
+
     def test_rejects_non_radar_edits_mutable_image_testing_and_writable_secret(self):
         for kind in ('service', 'environment', 'mount', 'testing', 'image', 'alias', 'key', 'limit'):
             with self.subTest(kind=kind):

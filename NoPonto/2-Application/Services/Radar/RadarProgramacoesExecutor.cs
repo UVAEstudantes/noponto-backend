@@ -242,7 +242,8 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         var now = clock.GetUtcNow();
 
         RadarAnteciparOcorrenciaResponse Resposta(string status, DateTimeOffset? ocorrencia,
-            Guid? sessao = null, DateTimeOffset? inicio = null, bool pushDisponivel = true)
+            Guid? sessao = null, DateTimeOffset? inicio = null, bool pushDisponivel = true,
+            RadarSessaoAtivaInfo? sessaoAtiva = null)
         {
             // Recusa de negocio tambem deixa rastro: sem isso, o app so
             // mostrava falha generica e o servidor nao tinha a causa.
@@ -251,7 +252,8 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
                     "Radar programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc} nao antecipada: {Status}.",
                     p.Id, ocorrencia, status);
             return new(p.Id, ocorrencia, status, sessao, inicio,
-                ocorrencia?.AddHours(1), pushDisponivel, p.Estado, p.ProximaExecucaoUtc);
+                ocorrencia?.AddHours(1), pushDisponivel, p.Estado, p.ProximaExecucaoUtc,
+                sessaoAtiva);
         }
 
         if (ocorrenciaPedida is { } pedida && pedida != p.ProximaExecucaoUtc)
@@ -295,15 +297,17 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         p.Configuracao = payload;
         var response = await store.ExecutarAsync(new("scheduled-activate-early", owner, "",
             payload, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
-            OcorrenciaMs: occurrence.ToUnixTimeMilliseconds()), ct);
+            OcorrenciaMs: occurrence.ToUnixTimeMilliseconds(), ProgramacaoId: id), ct);
         if (response.Status is 429 or >= 500)
             throw new RadarException(response.Status == 429 ? 429 : 503,
                 response.Status == 429 ? response.Payload : "execucao_temporariamente_indisponivel");
         // Outra sessao ativa ou credencial perdida: ocorrencia nao e
         // consumida. O executor tenta de novo no horario original e a
         // sessao manual nunca e substituida.
-        if (response.Status == 409 && response.Payload == "sessao_ja_ativa")
-            return Resposta("sessao_ja_ativa", occurrence);
+        var erroStore = RadarErroStore.TentarLer(response.Payload);
+        if (response.Status == 409 && erroStore?.Codigo == "sessao_ja_ativa")
+            return Resposta("sessao_ja_ativa", occurrence,
+                sessaoAtiva: erroStore.SessaoAtiva);
         if (response.Status == 401)
             return Resposta("credencial_invalida", occurrence);
         if (response.Status == 409 && response.Payload == "ocorrencia_fora_da_janela")
@@ -341,6 +345,13 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
             pushDisponivel);
     }
 
+    // Execucao da ocorrencia vencida com sessao unica: se outro
+    // monitoramento estiver ativo, a ocorrencia aguarda dentro da
+    // janela de validade e ativa quando liberar, sempre com o fim
+    // original; falha transitoria e credencial invalida repetem com
+    // backoff dentro da janela; falha definitiva nao repete. A linha
+    // da ocorrencia e o id deterministico da sessao garantem que a
+    // ocorrencia nao inicia duas vezes.
     public async Task ExecutarAsync(Guid owner, Guid id, CancellationToken ct)
     {
         await using var transaction = await repository.BloquearInstalacaoAsync(owner, ct);
@@ -349,52 +360,143 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         if (p is null || p.Estado != "ativa" || !p.ProximaExecucaoUtc.HasValue || p.ProximaExecucaoUtc > now) return;
         var occurrence = p.ProximaExecucaoUtc.Value;
         var session = SessaoId(p.Id, occurrence);
-        // Linha preexistente da ocorrencia: aviso previo enviado, ocorrencia
-        // pulada pelo usuario ou resultado final de uma tentativa anterior.
+        // Linha preexistente da ocorrencia: aviso previo enviado, espera
+        // ou retry em curso, ocorrencia pulada ou resultado final de
+        // uma tentativa anterior.
         var execucao = await repository.BuscarExecucaoAsync(id, occurrence, ct);
+        var atual = execucao?.Resultado;
         string result;
-        if (execucao?.Resultado == "pulada") result = "pulada";
-        else if (execucao is not null && !EhEstadoAvisoPrevio(execucao.Resultado)) result = execucao.Resultado;
-        else if (occurrence.AddHours(1) <= now) result = "perdida";
+        if (atual == "pulada" || RadarOcorrenciaResultado.EhFinal(atual))
+            result = atual!;
         else
         {
-            try
+            var prazo = RadarOcorrenciaResultado.PrazoInicio(occurrence,
+                options.Value.JanelaValidadeOcorrenciaMinutos);
+            var aguardando = RadarOcorrenciaResultado.TentarLerAguardando(atual,
+                out var sessaoAtiva, out var tentativas, out var proximaTentativa, out var motivo);
+            // Espera ou backoff ainda correndo: o worker volta no ciclo
+            // seguinte, sem segurar o lock da instalacao.
+            if (aguardando && now < proximaTentativa && now <= prazo) return;
+            if (now > prazo)
             {
-                var config = JsonSerializer.Deserialize<RadarConfigurarRequest>(p.Configuracao, RadarService.Json)
-                    ?? throw new RadarException(422, "configuracao_invalida");
-                // Padrao republicado nao derruba a programacao em erro:
-                // remapeia para a versao atual do mesmo padrao, ativa com
-                // ela e persiste a configuracao nova no mesmo commit.
-                config = await radar.RemapearEValidarAsync(config, ct);
-                var payload = JsonSerializer.Serialize(config, RadarService.Json);
-                if (payload != p.Configuracao)
-                    logger.LogInformation(
-                        "Radar programacao {ProgramacaoId}: contexto remapeado para a versao atual do padrao na ocorrencia {OcorrenciaUtc}.",
-                        id, occurrence);
-                p.Configuracao = payload;
-                var response = await store.ExecutarAsync(new("scheduled-activate", owner, "",
-                    payload, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
-                    OcorrenciaMs: occurrence.ToUnixTimeMilliseconds()), ct);
-                if (response.Status is 429 or >= 500) throw new RadarException(503, "execucao_temporariamente_indisponivel");
-                result = response.Status < 400 ? "ativada" : response.Payload;
-                // Credencial invalida costuma ser o Redis sem persistencia perdendo
-                // a instalacao num restart: transitorio, nao suspende a programacao.
-                // Ela segue ativa, reagenda a proxima ocorrencia e volta a funcionar
-                // quando o app revalidar a credencial.
-                if (response.Status == 401)
-                    logger.LogWarning("Radar programacao {ProgramacaoId} sem credencial valida na ocorrencia {OcorrenciaUtc}; mantida ativa para a proxima.",
-                        id, occurrence);
-                // Sessao ativada sem token de push nao avisa ninguem: registrar o
-                // resultado proprio em vez de mascarar como "ativada".
-                if (result == "ativada" && !await TemTokenPushAsync(owner, ct))
+                result = aguardando && sessaoAtiva ? "nao_executada_sessao_ativa"
+                    : aguardando && motivo == RadarOcorrenciaResultado.MotivoCredencialInvalida
+                        ? "falhou_credencial_invalida"
+                    : aguardando ? "falhou_transitorio"
+                    : "nao_executada_janela_expirada";
+                logger.LogWarning(
+                    "Radar programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc} nao executada: {Resultado}.",
+                    id, occurrence, result);
+            }
+            else
+            {
+                var tentativa = tentativas + 1;
+                string? espera = null;
+                try
                 {
-                    result = "ativada_sem_push";
-                    logger.LogWarning("Radar programacao {ProgramacaoId} ativada sem token de push; ocorrencia {OcorrenciaUtc} nao gera notificacao.",
-                        id, occurrence);
+                    var config = JsonSerializer.Deserialize<RadarConfigurarRequest>(p.Configuracao, RadarService.Json)
+                        ?? throw new RadarException(422, "configuracao_invalida");
+                    // Padrao republicado nao derruba a programacao em erro:
+                    // remapeia para a versao atual do mesmo padrao, ativa com
+                    // ela e persiste a configuracao nova no mesmo commit.
+                    config = await radar.RemapearEValidarAsync(config, ct);
+                    var payload = JsonSerializer.Serialize(config, RadarService.Json);
+                    if (payload != p.Configuracao)
+                        logger.LogInformation(
+                            "Radar programacao {ProgramacaoId}: contexto remapeado para a versao atual do padrao na ocorrencia {OcorrenciaUtc}.",
+                            id, occurrence);
+                    p.Configuracao = payload;
+                    var response = await store.ExecutarAsync(new("scheduled-activate", owner, "",
+                        payload, SessaoId: session, MaxSessoes: options.Value.MaxSessoesAtivas,
+                        OcorrenciaMs: occurrence.ToUnixTimeMilliseconds(), ProgramacaoId: id), ct);
+                    if (response.Status < 400)
+                    {
+                        result = "ativada";
+                        // Sessao ativada sem token de push nao avisa ninguem:
+                        // registrar o resultado proprio em vez de mascarar.
+                        if (!await TemTokenPushAsync(owner, ct))
+                        {
+                            result = "ativada_sem_push";
+                            logger.LogWarning("Radar programacao {ProgramacaoId} ativada sem token de push; ocorrencia {OcorrenciaUtc} nao gera notificacao.",
+                                id, occurrence);
+                        }
+                    }
+                    else
+                    {
+                        var codigo = RadarErroStore.TentarLer(response.Payload)?.Codigo
+                            ?? response.Payload;
+                        if (response.Status == 409 && codigo == "sessao_ja_ativa")
+                        {
+                            // Sessao unica ocupada: aguarda e tenta de novo
+                            // no proximo ciclo, ate o prazo de inicio.
+                            var proxima = now.AddSeconds(options.Value.IntervalSeconds);
+                            if (proxima > prazo) proxima = prazo;
+                            espera = RadarOcorrenciaResultado.AguardandoSessao(tentativa, proxima);
+                            result = espera;
+                        }
+                        else if (response.Status == 401
+                            || response.Status is 429 or >= 500)
+                        {
+                            // Credencial invalida costuma ser o Redis sem
+                            // persistencia perdendo a instalacao num restart:
+                            // transitorio, repete com backoff na janela e
+                            // nao suspende a programacao.
+                            var motivoRetry = response.Status == 401
+                                ? RadarOcorrenciaResultado.MotivoCredencialInvalida
+                                : RadarOcorrenciaResultado.MotivoTransitorio;
+                            var proxima = now + RadarOcorrenciaResultado.EsperaRetry(tentativa);
+                            if (proxima > prazo) proxima = prazo;
+                            espera = RadarOcorrenciaResultado.AguardandoRetry(
+                                tentativa, proxima, motivoRetry);
+                            result = espera;
+                            logger.LogWarning(
+                                "Radar programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc} tentativa {Tentativa} falhou ({Motivo}); nova tentativa em {ProximaTentativa}.",
+                                id, occurrence, tentativa, motivoRetry, proxima);
+                        }
+                        else if (codigo == "ocorrencia_fora_da_janela")
+                            result = "nao_executada_janela_expirada";
+                        else
+                        {
+                            // Definitiva: nao repete e suspende ate corrigir.
+                            result = "falhou_" + codigo;
+                            p.Estado = "erro";
+                        }
+                    }
+                }
+                catch (RadarException e) when (e.Status is 400 or 422)
+                { result = "falhou_" + e.Codigo; p.Estado = "erro"; }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // Catalogo, banco ou store indisponivel no meio da
+                    // tentativa: transitorio, repete com backoff dentro
+                    // da janela em vez de perder a ocorrencia.
+                    var proxima = now + RadarOcorrenciaResultado.EsperaRetry(tentativa);
+                    if (proxima > prazo) proxima = prazo;
+                    espera = RadarOcorrenciaResultado.AguardandoRetry(tentativa, proxima,
+                        RadarOcorrenciaResultado.MotivoTransitorio);
+                    result = espera;
+                    logger.LogWarning(
+                        "Radar programacao {ProgramacaoId} ocorrencia {OcorrenciaUtc} tentativa {Tentativa} indisponivel ({Categoria}); nova tentativa em {ProximaTentativa}.",
+                        id, occurrence, tentativa, e.GetType().Name, proxima);
+                }
+                if (espera is not null)
+                {
+                    // Nao avanca a proxima ocorrencia: ela continua sendo
+                    // esta, aguardando. Ultima e resultado refletem a
+                    // espera para o card mostrar o estado real.
+                    if (execucao is null)
+                        repository.AdicionarExecucao(new() { ProgramacaoId = id,
+                            OcorrenciaUtc = occurrence, SessaoId = session,
+                            Resultado = espera });
+                    else
+                        execucao.Resultado = espera;
+                    p.UltimaOcorrenciaUtc = occurrence;
+                    p.UltimoResultado = espera;
+                    await repository.SalvarAsync(ct);
+                    await transaction.CommitAsync(ct);
+                    return;
                 }
             }
-            catch (RadarException e) when (e.Status is 400 or 422)
-            { result = e.Codigo; p.Estado = "erro"; }
         }
         if (execucao is null)
             repository.AdicionarExecucao(new() { ProgramacaoId = id, OcorrenciaUtc = occurrence,
@@ -407,13 +509,23 @@ public sealed class RadarProgramacoesExecutor(TransporteDbContext db, RadarProgr
         if (p.Estado == "ativa" && p.ProximaExecucaoUtc is null)
             // Sem proxima ocorrencia, falha que impediu a ativacao nao e
             // conclusao: fica em erro visivel para o usuario corrigir/repetir.
-            p.Estado = result is "credencial_invalida" or "sessao_ja_ativa" or "perdida" ? "erro" : "concluida";
+            p.Estado = result.StartsWith("nao_executada") || result.StartsWith("falhou")
+                || result is "credencial_invalida" or "sessao_ja_ativa" or "perdida"
+                ? "erro" : "concluida";
+        // Retencao das execucoes desta programacao, no mesmo commit.
+        await repository.RemoverExecucoesAntigasAsync(p.Id,
+            now - RadarOcorrenciaResultado.RetencaoExecucoes, occurrence, ct);
         // Revisao e da configuracao, nao da execucao: incrementar aqui quebrava
         // editar/excluir com a lista aberta (revisao_desatualizada). A protecao
         // contra edicao concorrente segue no servico, sob o mesmo lock.
         await repository.SalvarAsync(ct);
         await transaction.CommitAsync(ct);
     }
+
+    // Limpeza global da retencao de execucoes, em lote limitado.
+    public Task<int> LimparExecucoesAntigasAsync(CancellationToken ct)
+        => repository.LimparExecucoesAntigasAsync(
+            clock.GetUtcNow() - RadarOcorrenciaResultado.RetencaoExecucoes, ct);
 
     // Consulta interna ao store, sem credencial do app. Falha na consulta nao
     // desfaz a ativacao: assume que ha token e deixa o dispatch decidir.

@@ -24,26 +24,67 @@ public sealed class RadarOptions
     public int MaxConcorrencia { get; set; } = 2;
     public int QueryTimeoutSeconds { get; set; } = 5;
     public int CandidateTtlSeconds { get; set; } = 45;
+    // Janela em que a ocorrencia programada ainda pode comecar se a
+    // sessao unica estiver ocupada ou a tentativa falhar de forma
+    // transitoria; o fim original nunca muda.
+    public int JanelaValidadeOcorrenciaMinutos { get; set; } = 15;
 }
 
 public sealed class RadarException(int status, string codigo) : Exception(codigo)
 {
     public int Status { get; } = status;
     public string Codigo { get; } = codigo;
+    // Motivo legivel e sessao ativa identificada, quando o erro e de
+    // conflito com o monitoramento corrente (sessao unica).
+    public string? Motivo { get; init; }
+    public RadarSessaoAtivaInfo? SessaoAtiva { get; init; }
+}
+
+// Identificacao da sessao que ja ocupa a instalacao, devolvida na
+// recusa de uma segunda ativacao para o app mostrar origem e fim sem
+// precisar consultar a sessao de novo.
+public sealed record RadarSessaoAtivaInfo(Guid SessaoId, string Origem,
+    Guid? ProgramacaoId, DateTimeOffset InicioUtc, DateTimeOffset FimUtc);
+
+// Erro estruturado do store: codigo estavel, motivo legivel e, no
+// conflito de sessao unica, a sessao ativa identificada.
+internal sealed record RadarErroStore(string Codigo, string? Motivo = null,
+    RadarSessaoAtivaInfo? SessaoAtiva = null)
+{
+    public static RadarErroStore? TentarLer(string payload)
+    {
+        if (payload.Length == 0 || payload[0] != '{') return null;
+        try
+        {
+            var erro = JsonSerializer.Deserialize<RadarErroStore>(payload, RadarService.Json);
+            return string.IsNullOrEmpty(erro?.Codigo) ? null : erro;
+        }
+        catch (JsonException) { return null; }
+    }
 }
 
 // Somente dados internos; nunca serializar este comando numa resposta ou log.
 public sealed record RadarCommand(string Operacao, Guid InstalacaoId, string Verificador,
     string Payload = "", long Revisao = 0, Guid? SessaoId = null, int MaxRegistros = 500, int MaxSessoes = 2000,
-    long OcorrenciaMs = 0);
+    long OcorrenciaMs = 0, string Origem = "manual", Guid? ProgramacaoId = null,
+    long BaseFimMs = 0);
 public sealed record RadarStoreResult(int Status, string Payload);
 internal sealed record RadarStoredSession(Guid SessaoId, Guid InstalacaoId, Guid ParadaId,
     RadarContexto[] Contextos, Guid[] LinhasSelecionadas, Guid[] LinhasPrioritarias,
     int AntecedenciaMinutos, string Estado, long CriadaEmMs, long ExpiraEmMs, long Revisao)
 {
+    // Campos da sessao unica; sessao gravada antes deles nao os tem e
+    // vale como manual comecando na criacao.
+    public string? Origem { get; init; }
+    public Guid? ProgramacaoId { get; init; }
+    public long? InicioEmMs { get; init; }
+    public long? OcorrenciaMs { get; init; }
     public RadarSessaoResponse Response() => new(SessaoId, InstalacaoId, ParadaId, Contextos,
         LinhasSelecionadas, LinhasPrioritarias, AntecedenciaMinutos, Estado,
-        DateTimeOffset.FromUnixTimeMilliseconds(CriadaEmMs), DateTimeOffset.FromUnixTimeMilliseconds(ExpiraEmMs), Revisao);
+        DateTimeOffset.FromUnixTimeMilliseconds(CriadaEmMs), DateTimeOffset.FromUnixTimeMilliseconds(ExpiraEmMs), Revisao,
+        Origem ?? "manual", ProgramacaoId,
+        DateTimeOffset.FromUnixTimeMilliseconds(InicioEmMs ?? CriadaEmMs),
+        DateTimeOffset.FromUnixTimeMilliseconds(ExpiraEmMs));
 }
 public interface IRadarStore
 {
@@ -57,6 +98,12 @@ public interface IRadarService
     Task<RadarSessaoResponse?> ConsultarAsync(string authorization, CancellationToken ct);
     Task<RadarSessaoResponse> ConfigurarAsync(string authorization, RadarConfigurarRequest request, bool ativar, CancellationToken ct);
     Task EncerrarAsync(string authorization, Guid sessaoId, CancellationToken ct);
+    // Estende a sessao ativa em 30 min, com teto total de 4h desde o
+    // inicio; recusa com motivo sem sessao ou com o teto atingido.
+    Task<RadarSessaoResponse> EstenderAsync(string authorization, CancellationToken ct);
+    // Estender pelo botao do aviso de fim com o processo morto: token
+    // assinado de escopo unico, idempotente pela janela do aviso.
+    Task<RadarSessaoResponse> EstenderAssinadoAsync(Guid sessaoId, string? token, CancellationToken ct);
     // Parar radar pelo botao da notificacao com o processo morto: sem
     // credencial, o token assinado de escopo unico autoriza somente
     // encerrar esta sessao (ver RadarPararToken).
@@ -127,6 +174,22 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
     }
     public async Task EncerrarSessaoProgramacaoAsync(Guid instalacaoId, Guid sessaoId, CancellationToken ct)
         => await Call(new("scheduled-end", instalacaoId, "", SessaoId: sessaoId), ct);
+    public async Task<RadarSessaoResponse> EstenderAsync(string authorization, CancellationToken ct)
+    {
+        var result = await Call(Parse(authorization) with { Operacao = "extend" }, ct);
+        return JsonSerializer.Deserialize<RadarStoredSession>(result, Json)!.Response();
+    }
+    public async Task<RadarSessaoResponse> EstenderAssinadoAsync(Guid sessaoId, string? token, CancellationToken ct)
+    {
+        var validado = protector is null ? null
+            : RadarEstenderToken.Validar(protector, token, sessaoId,
+                (clock ?? TimeProvider.System).GetUtcNow());
+        if (validado is not { } dono)
+            throw new RadarException(401, "token_estender_invalido");
+        var result = await Call(new("extend-signed", dono.InstalacaoId, "",
+            SessaoId: sessaoId, BaseFimMs: dono.BaseFimMs), ct);
+        return JsonSerializer.Deserialize<RadarStoredSession>(result, Json)!.Response();
+    }
     public async Task RevogarAsync(string authorization, CancellationToken ct)
         => await Call(Parse(authorization) with { Operacao = "revoke" }, ct);
 
@@ -209,8 +272,17 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
     private async Task<string> Call(RadarCommand command, CancellationToken ct)
     {
         var result = await store.ExecutarAsync(command, ct);
-        if (result.Status >= 400) throw new RadarException(result.Status, result.Payload);
+        if (result.Status >= 400) throw Erro(result);
         return result.Payload;
+    }
+
+    internal static RadarException Erro(RadarStoreResult result)
+    {
+        var erro = RadarErroStore.TentarLer(result.Payload);
+        return erro is null
+            ? new RadarException(result.Status, result.Payload)
+            : new RadarException(result.Status, erro.Codigo)
+                { Motivo = erro.Motivo, SessaoAtiva = erro.SessaoAtiva };
     }
 
     internal static RadarCommand Parse(string authorization)

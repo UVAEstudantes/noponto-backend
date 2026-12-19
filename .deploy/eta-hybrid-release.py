@@ -51,6 +51,7 @@ RADAR_LIMITS = {
     'MaxSessoesPorCiclo': (1, 2000), 'MaxSessoesPorParada': (1, 1000),
     'MaxContextosPorParada': (1, 200), 'MaxEventosPorParada': (1, 2000),
     'MaxConcorrencia': (1, 4), 'QueryTimeoutSeconds': (1, 30), 'CandidateTtlSeconds': (1, 120),
+    'JanelaValidadeOcorrenciaMinutos': (1, 55),
     'Push__MaxRequestsPerMinute': (1, 600), 'Push__MaxPendingReceipts': (1, 1024),
     'Push__MaxAttempts': (1, 3), 'Push__MaxConcurrency': (1, 2), 'Push__MinIntervalSeconds': (1, 300)}
 RADAR_FILES = ('/run/secrets/radar-push-encryption.key', '/run/secrets/radar-expo-access-token')

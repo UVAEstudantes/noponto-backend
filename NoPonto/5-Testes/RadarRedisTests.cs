@@ -112,6 +112,105 @@ public sealed class RadarRedisTests : IAsyncLifetime
     }
 
     [RadarRedisFact]
+    public async Task EstenderSoma30MinComTetoDe4hEAssinadoIdempotente()
+    {
+        var installation = await Register();
+        // Sem sessao, recusa com motivo.
+        var semSessao = await Assert.ThrowsAsync<RadarException>(
+            () => service.EstenderAsync(Auth(installation), default));
+        Assert.Equal("sem_sessao_ativa", semSessao.Codigo);
+        Assert.NotNull(semSessao.Motivo);
+        var session = await Activate(installation);
+        Assert.Equal("manual", session.Origem);
+        Assert.Null(session.ProgramacaoId);
+        Assert.Equal(session.CriadaEm, session.InicioUtc);
+        // Segunda ativacao recusa identificando a sessao ativa, sem substituir.
+        var conflito = await Assert.ThrowsAsync<RadarException>(
+            () => service.ConfigurarAsync(Auth(installation), RadarCatalog.Request(), true, default));
+        Assert.Equal("sessao_ja_ativa", conflito.Codigo);
+        Assert.Equal(session.SessaoId, conflito.SessaoAtiva!.SessaoId);
+        Assert.Equal("manual", conflito.SessaoAtiva.Origem);
+        Assert.Equal(session.FimUtc, conflito.SessaoAtiva.FimUtc);
+        // Assinado pela janela do aviso: soma 30 uma vez so.
+        using var protector = new RadarTokenProtector();
+        var comProtector = new RadarService(store, new RadarCatalog(),
+            Options.Create(new RadarOptions()), protector);
+        var token = RadarEstenderToken.Criar(protector,
+            installation.InstalacaoId, session.SessaoId, session.FimUtc);
+        var estendida = await comProtector.EstenderAssinadoAsync(session.SessaoId, token, default);
+        Assert.Equal(session.FimUtc.AddMinutes(30), estendida.FimUtc);
+        var repetida = await comProtector.EstenderAssinadoAsync(session.SessaoId, token, default);
+        Assert.Equal(estendida.FimUtc, repetida.FimUtc);
+        // Autenticado soma de novo; o aviso antigo nao soma outra vez.
+        var mais = await service.EstenderAsync(Auth(installation), default);
+        Assert.Equal(estendida.FimUtc.AddMinutes(30), mais.FimUtc);
+        var janelaAntiga = await Assert.ThrowsAsync<RadarException>(
+            () => comProtector.EstenderAssinadoAsync(session.SessaoId, token, default));
+        Assert.Equal("janela_extensao_invalida", janelaAntiga.Codigo);
+        // Ate o teto de 4h desde o inicio; depois recusa com motivo.
+        var atual = mais;
+        while (atual.FimUtc < session.InicioUtc.AddHours(4))
+            atual = await service.EstenderAsync(Auth(installation), default);
+        Assert.Equal(session.InicioUtc.AddHours(4), atual.FimUtc);
+        var teto = await Assert.ThrowsAsync<RadarException>(
+            () => service.EstenderAsync(Auth(installation), default));
+        Assert.Equal("teto_extensao_atingido", teto.Codigo);
+        Assert.NotNull(teto.Motivo);
+        // Token de parar renovado vale ate o novo fim.
+        var parar = RadarPararToken.Criar(protector,
+            installation.InstalacaoId, session.SessaoId, atual.FimUtc);
+        Assert.Equal(installation.InstalacaoId, RadarPararToken.Validar(
+            protector, parar, session.SessaoId, session.FimUtc.AddMinutes(1)));
+    }
+
+    [RadarRedisFact]
+    public async Task AvisoFimReservaUmaVezPorFimEEstenderAbreJanelaNova()
+    {
+        var installation = await Register();
+        var session = await Activate(installation);
+        // Aproxima o fim para dentro da janela de 10 min, como o tempo
+        // faria, mantendo sessao e indices coerentes.
+        var fim = DateTimeOffset.UtcNow.AddMinutes(5);
+        var node = JsonNode.Parse((await Db.StringGetAsync(SessionKey(installation))).ToString())!;
+        node["expiraEmMs"] = fim.ToUnixTimeMilliseconds();
+        await Db.StringSetAsync(SessionKey(installation), node.ToJsonString(),
+            TimeSpan.FromHours(25));
+        await Db.SortedSetAddAsync(RadarRedisStore.Prefix + "active",
+            installation.InstalacaoId.ToString("D"), fim.ToUnixTimeMilliseconds());
+        await Db.SortedSetAddAsync(StopKey(session.ParadaId),
+            installation.InstalacaoId.ToString("D"), fim.ToUnixTimeMilliseconds());
+        var claim = await store.ExecutarAsync(
+            new("end-warning-claim", Guid.Empty, ""), default);
+        var claims = JsonDocument.Parse(claim.Payload).RootElement;
+        var reserva = Assert.Single(claims.EnumerateArray()
+            .Where(c => c.GetProperty("sessaoId").GetGuid() == session.SessaoId).ToArray());
+        // Segunda varredura nao reserva de novo enquanto envia.
+        var repetida = await store.ExecutarAsync(
+            new("end-warning-claim", Guid.Empty, ""), default);
+        Assert.DoesNotContain(session.SessaoId.ToString(),
+            repetida.Payload, StringComparison.OrdinalIgnoreCase);
+        await store.ExecutarAsync(new("end-warning-result",
+            installation.InstalacaoId, "", JsonSerializer.Serialize(new
+            {
+                sessaoId = session.SessaoId,
+                reserva = reserva.GetProperty("reserva").GetString(),
+                estadoFinal = $"enviado:{fim.ToUnixTimeMilliseconds()}"
+            })), default);
+        var depois = await store.ExecutarAsync(
+            new("end-warning-claim", Guid.Empty, ""), default);
+        Assert.DoesNotContain(session.SessaoId.ToString(),
+            depois.Payload, StringComparison.OrdinalIgnoreCase);
+        // Estender limpa o aviso: o fim novo so avisa na janela dele.
+        var estendida = await service.EstenderAsync(Auth(installation), default);
+        Assert.Equal(fim.ToUnixTimeMilliseconds() + 1800000,
+            estendida.FimUtc.ToUnixTimeMilliseconds());
+        var foraDaJanela = await store.ExecutarAsync(
+            new("end-warning-claim", Guid.Empty, ""), default);
+        Assert.DoesNotContain(session.SessaoId.ToString(),
+            foraDaJanela.Payload, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [RadarRedisFact]
     public async Task OutraInstalacaoEIdConhecidoNaoPermitemAcesso()
     {
         var a = await Register();

@@ -37,14 +37,21 @@ public sealed class RadarHttpFilter(IOptions<RadarOptions> options, RadarRateGat
         {
             if (e.Status == 401) context.HttpContext.Response.Headers.WWWAuthenticate = "Bearer realm=\"radar\"";
             if (e.Status == 429) context.HttpContext.Response.Headers.RetryAfter = e.Codigo == "limite_de_registros" ? "86400" : "60";
-            context.Result = Error(e.Status, e.Codigo);
+            context.Result = Error(e.Status, e.Codigo, e.Motivo, e.SessaoAtiva);
             context.ExceptionHandled = true;
         }
         return Task.CompletedTask;
     }
 
-    private static ObjectResult Error(int status, string code) => new(new ProblemDetails
+    private static ObjectResult Error(int status, string code, string? motivo = null,
+        RadarSessaoAtivaInfo? sessaoAtiva = null)
     {
-        Status = status, Title = code, Extensions = { ["code"] = code }
-    }) { StatusCode = status };
+        var problem = new ProblemDetails
+        {
+            Status = status, Title = code, Extensions = { ["code"] = code }
+        };
+        if (motivo is not null) problem.Extensions["motivo"] = motivo;
+        if (sessaoAtiva is not null) problem.Extensions["sessaoAtiva"] = sessaoAtiva;
+        return new ObjectResult(problem) { StatusCode = status };
+    }
 }
