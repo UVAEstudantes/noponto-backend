@@ -247,3 +247,9 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - Salvar com `Ativa=false` nao valida mais o contexto operacional: dado republicado nao impede desligar a programacao; ativar continua validando.
 - Consulta autenticada de status do push estende o TTL do token por ate 90 dias, e `ativada_sem_push` passa a exigir token registrado e com posse confirmada.
 - Sem migration ou variavel nova. Build validado no CI.
+
+## 2026-12-19 - Parar radar pela notificacao encerra a sessao no backend
+
+- O push nativo do Radar ativo passa a carregar `pararToken`: token HMAC de escopo unico (instalacao e sessao fixas, validade ate o fim da sessao), mesmo padrao do silenciar/antecipar, com dominio proprio. App antigo ignora o campo novo.
+- Novo `POST /radar/sessao/{sessaoId}/parar-assinado` com o mesmo gate/rate limit do controller: verifica assinatura e validade e encerra somente a sessao de id exato da instalacao dona, reusando a operacao interna `scheduled-end`; token adulterado, de outra sessao ou expirado retorna 401 generico, e repetir e idempotente.
+- Sem migration, variavel nova ou mudanca no caminho com credencial. Build aprovado com seis avisos preexistentes; teste de unidade do token adicionado, execucao da suite nao rodada neste ambiente, validar no CI. Deploy do backend deve preceder o APK com o receiver chamando a rota.

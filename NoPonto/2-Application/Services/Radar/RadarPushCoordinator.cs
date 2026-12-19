@@ -62,7 +62,8 @@ public static class RadarPushContent
         return false;
     }
 
-    public static ExpoRadarMessage? Criar(RadarPushSnapshot snapshot, string token, DateTimeOffset now)
+    public static ExpoRadarMessage? Criar(RadarPushSnapshot snapshot, string token, DateTimeOffset now,
+        string? pararToken = null)
     {
         var c = snapshot.Candidate;
         if (c.GeradoEm > now || c.ValidoAte <= now || c.Itens.Length > 3 || c.Itens.Any(i => i.PrevistoEm <= now)) return null;
@@ -79,7 +80,10 @@ public static class RadarPushContent
             data = new { mode = "remote-radar-native-v1", sessionId = c.SessaoId, revision = c.Revisao,
                 predictionVersion = snapshot.PredictionVersion, paradaId = c.ParadaId, paradaNome = c.ParadaNome,
                 contextKey, validUntil = until, items = c.Itens.Select(NativeItem),
-                additionalVehicles = c.Adicionais, additionalLines = c.LinhasAdicionais };
+                additionalVehicles = c.Adicionais, additionalLines = c.LinhasAdicionais,
+                // Botao Parar radar com o processo morto: token de escopo
+                // unico da sessao; app antigo ignora o campo novo.
+                pararToken };
         else
         {
             (title, body) = RadarPushText.Format(c, snapshot.Session, now);
@@ -134,7 +138,11 @@ public sealed class RadarPushCoordinator(IRadarPushStore store, IExpoPushGateway
             || snapshot.Candidate.ParadaId != expected.ParadaId || snapshot.Candidate.ConsultadoEm != expected.ConsultadoEm) return "stale";
         if (!RadarPushContent.Relevante(snapshot.Candidate, snapshot.PreviousTokenRevision == snapshot.TokenRevision ? snapshot.Previous : null, clock.GetUtcNow())) return "unchanged";
         if (!await contexts.ValidarAsync(snapshot.Session, ct)) return "context_invalid";
-        var message = RadarPushContent.Criar(snapshot, protector.Unprotect(snapshot.EncryptedToken), clock.GetUtcNow());
+        var message = RadarPushContent.Criar(snapshot, protector.Unprotect(snapshot.EncryptedToken), clock.GetUtcNow(),
+            snapshot.NativeV1
+                ? RadarPararToken.Criar(protector, snapshot.Session.InstalacaoId,
+                    snapshot.Session.SessaoId, snapshot.Session.ExpiraEm)
+                : null);
         if (message is null) return "expired";
         var claim = Guid.NewGuid().ToString("N");
         if (!await store.ClaimAsync(snapshot, claim, ct)) return "claimed_or_limited";

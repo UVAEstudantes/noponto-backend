@@ -57,6 +57,10 @@ public interface IRadarService
     Task<RadarSessaoResponse?> ConsultarAsync(string authorization, CancellationToken ct);
     Task<RadarSessaoResponse> ConfigurarAsync(string authorization, RadarConfigurarRequest request, bool ativar, CancellationToken ct);
     Task EncerrarAsync(string authorization, Guid sessaoId, CancellationToken ct);
+    // Parar radar pelo botao da notificacao com o processo morto: sem
+    // credencial, o token assinado de escopo unico autoriza somente
+    // encerrar esta sessao (ver RadarPararToken).
+    Task EncerrarAssinadoAsync(Guid sessaoId, string? token, CancellationToken ct);
     // Interno: encerra somente a sessao deterministica de uma ocorrencia
     // silenciada pelo token assinado do aviso previo, sem credencial. Nunca
     // exposto por endpoint; quem chama ja verificou a assinatura.
@@ -65,7 +69,8 @@ public interface IRadarService
 }
 
 public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repository catalogo,
-    IOptions<RadarOptions> options) : IRadarService
+    IOptions<RadarOptions> options, RadarTokenProtector? protector = null,
+    TimeProvider? clock = null) : IRadarService
 {
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
@@ -109,6 +114,17 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
 
     public async Task EncerrarAsync(string authorization, Guid sessaoId, CancellationToken ct)
         => await Call(Parse(authorization) with { Operacao = "end", SessaoId = sessaoId }, ct);
+    public async Task EncerrarAssinadoAsync(Guid sessaoId, string? token, CancellationToken ct)
+    {
+        var instalacaoId = protector is null ? null
+            : RadarPararToken.Validar(protector, token, sessaoId,
+                (clock ?? TimeProvider.System).GetUtcNow());
+        if (instalacaoId is not { } owner)
+            throw new RadarException(401, "token_parar_invalido");
+        // Mesma operacao interna do silenciar: encerra so a sessao com o
+        // id exato da instalacao dona do token, sem credencial.
+        await EncerrarSessaoProgramacaoAsync(owner, sessaoId, ct);
+    }
     public async Task EncerrarSessaoProgramacaoAsync(Guid instalacaoId, Guid sessaoId, CancellationToken ct)
         => await Call(new("scheduled-end", instalacaoId, "", SessaoId: sessaoId), ct);
     public async Task RevogarAsync(string authorization, CancellationToken ct)
