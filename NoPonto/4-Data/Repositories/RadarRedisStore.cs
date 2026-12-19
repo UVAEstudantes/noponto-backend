@@ -66,7 +66,7 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         -- fim dela; nada e substituido.
         local function conflitoSessao(s)
             return cjson.encode({codigo='sessao_ja_ativa',
-                motivo='Ja existe um monitoramento ativo nesta instalacao.',
+                motivo='Já existe um monitoramento ativo nesta instalação.',
                 sessaoAtiva={sessaoId=s.sessaoId, origem=s.origem or 'manual',
                     programacaoId=s.programacaoId or cjson.null,
                     inicioUtc=iso(s.inicioEmMs or s.criadaEmMs),

@@ -160,6 +160,10 @@ public static class RadarOcorrenciaEstado
             var (estado, texto) = RadarOcorrenciaResultado.EstadoFinal(ultimo);
             return new(estado, texto, p.UltimaOcorrenciaUtc, null);
         }
+        if (p.Estado == "pausada"
+            && RadarOcorrenciaResultado.EhAguardando(p.UltimoResultado))
+            return new("cancelada", "Cancelada nesta ocorrência",
+                p.UltimaOcorrenciaUtc, null);
         if (p.Estado == "erro")
             return new("falhou",
                 "Falhou: configuração incompatível com o catálogo atual",

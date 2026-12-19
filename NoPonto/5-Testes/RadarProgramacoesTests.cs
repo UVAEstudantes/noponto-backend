@@ -83,6 +83,32 @@ public sealed class RadarProgramacoesTests
     }
 
     [Fact]
+    public void ConflitoSessaoUnicaIdentificaOrigemEFim()
+    {
+        var sessaoId = Guid.NewGuid();
+        var programacaoId = Guid.NewGuid();
+        var payload = JsonSerializer.Serialize(new
+        {
+            codigo = "sessao_ja_ativa",
+            motivo = "Já existe um monitoramento ativo nesta instalação.",
+            sessaoAtiva = new
+            {
+                sessaoId, origem = "antecipada", programacaoId,
+                inicioUtc = "2026-11-16T10:40:00.000Z",
+                fimUtc = "2026-11-16T12:00:00.000Z"
+            }
+        });
+        var erro = RadarErroStore.TentarLer(payload);
+        Assert.Equal("sessao_ja_ativa", erro!.Codigo);
+        Assert.Equal(sessaoId, erro.SessaoAtiva!.SessaoId);
+        Assert.Equal("antecipada", erro.SessaoAtiva.Origem);
+        Assert.Equal(programacaoId, erro.SessaoAtiva.ProgramacaoId);
+        Assert.Equal(DateTimeOffset.Parse("2026-11-16T12:00:00Z"),
+            erro.SessaoAtiva.FimUtc);
+        Assert.Null(RadarErroStore.TentarLer("sessao_ja_ativa"));
+    }
+
+    [Fact]
     public void PrazoDeInicioRespeitaJanelaERestanteMinimo()
     {
         var ocorrencia = Now.AddHours(1);
