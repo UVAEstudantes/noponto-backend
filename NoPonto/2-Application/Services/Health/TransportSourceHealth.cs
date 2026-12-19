@@ -112,7 +112,10 @@ public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthSta
         "hybrid_primary_unavailable" => "primary_unavailable",
         "hybrid_support_unavailable" => "support_unavailable",
         "no_valid_records" or "hybrid_no_valid_observations" => "no_valid_data",
-        "timeout_coletor" or "acquisition_timeout" or "fallback_timeout" => "collection_timeout",
+        "timeout_coletor" or "acquisition_timeout" or "fallback_timeout" or "timeout"
+            or "gate_timeout" or "crosswalk_timeout" or "post_processing_timeout" => "collection_timeout",
+        "crosswalk_unavailable" => "crosswalk_unavailable",
+        _ when reason.StartsWith("http_", StringComparison.Ordinal) => "provider_http_error",
         _ => "collection_failed",
     };
 }
