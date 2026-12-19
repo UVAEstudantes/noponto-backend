@@ -84,7 +84,7 @@ var externalApiEndpoints = new ExternalApiEndpoints(builder.Configuration);
 builder.Services.AddSingleton(externalApiEndpoints);
 
 var gpsApiBaseUrl = builder.Configuration["GPS:API:BASE_URL"]
-    ?? "https://dados.mobilidade.rio/gps/sppo";
+    ?? "https://dados.mobilidade.rio/sppo/zirix/gps";
 
 if (!Uri.TryCreate(gpsApiBaseUrl, UriKind.Absolute, out var gpsApiBaseUri))
     throw new Exception("Configuração GPS__API__BASE_URL inválida.");
@@ -338,6 +338,13 @@ builder.Services.AddHttpClient<GpsDatarioClient>(client =>
 {
     client.BaseAddress = externalApiEndpoints.ItsBaseUrl;
     client.Timeout = TimeSpan.FromSeconds(gpsHttpTimeoutSeconds);
+})
+.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
+{
+    AutomaticDecompression =
+        System.Net.DecompressionMethods.GZip |
+        System.Net.DecompressionMethods.Deflate |
+        System.Net.DecompressionMethods.Brotli
 });
 
 builder.Services

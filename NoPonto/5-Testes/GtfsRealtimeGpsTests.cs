@@ -492,6 +492,44 @@ public sealed class GtfsRealtimeGpsTests(ITestOutputHelper output)
         await lookup.FindAsync(["a"], default);
         Assert.Equal(["a"], queries[^1]);
     }
+
+    [Fact]
+    public async Task GtfsPrimaryCanUseZirixWindowAsExplicitFallback()
+    {
+        var primary = new FakeSnapshot(GpsSourceNames.GtfsRealtimeBus,
+            new(StatusFonteGps.Falha, [], TimeSpan.Zero, "timeout"));
+        var observation = new GpsObservation { VehicleId = "A12345", Latitude = -22.9,
+            Longitude = -43.2, GpsTimestamp = Now, ServiceCode = "838",
+            Source = GpsSourceNames.ZirixDirect, Provider = "ZIRIX" };
+        var fallback = new FakeWindow(GpsSourceNames.ZirixDirect,
+            new(StatusFonteGps.Sucesso, [observation, observation], TimeSpan.Zero));
+        var resolver = new GpsSourceResolver([primary, fallback],
+            Microsoft.Extensions.Options.Options.Create(new GpsSourcesOptions {
+                BusPrimarySource = GpsSourceNames.GtfsRealtimeBus,
+                BusFallbackSource = GpsSourceNames.ZirixDirect }));
+        var source = Assert.IsAssignableFrom<IStatusGpsSource>(resolver.GetPrimary(GpsModalNames.Bus));
+        var result = await source.GetResultAsync(default);
+        Assert.True(result.FallbackUsed); Assert.Single(result.Observations);
+        Assert.Equal(1, primary.Calls); Assert.Equal(1, fallback.Calls);
+    }
+
+    private sealed class FakeSnapshot(string name, GpsSourceReadResult result) : ISnapshotGpsSource
+    {
+        public string Name => name; public int Calls;
+        public Task<IReadOnlyList<GpsObservation>> GetPositionsAsync(CancellationToken ct)
+            => Task.FromResult(result.Observations);
+        public Task<GpsSourceReadResult> GetResultAsync(CancellationToken ct)
+        { Calls++; return Task.FromResult(result); }
+    }
+
+    private sealed class FakeWindow(string name, GpsSourceReadResult result) : IWindowedGpsSource
+    {
+        public string Name => name; public int Calls;
+        public Task<IReadOnlyList<GpsObservation>> GetPositionsAsync(CancellationToken ct)
+            => Task.FromResult(result.Observations);
+        public Task<GpsSourceReadResult> GetPositionsAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
+        { Calls++; return Task.FromResult(result); }
+    }
     private sealed class FailingLookup : IGtfsRealtimeRouteLookup
     {
         public Task<IReadOnlyList<GtfsRouteMapping>> FindAsync(string[] ids, CancellationToken ct)
