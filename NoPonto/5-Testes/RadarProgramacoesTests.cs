@@ -1,4 +1,5 @@
 using NoPonto.Application.Radar;
+using NoPonto.Domain.Entities;
 using Xunit;
 
 namespace NoPonto.Tests;
@@ -76,6 +77,74 @@ public sealed class RadarProgramacoesTests
         Assert.Equal(first, RadarProgramacoesExecutor.SessaoId(programacao, Now.ToOffset(TimeSpan.FromHours(-3))));
         Assert.NotEqual(first, RadarProgramacoesExecutor.SessaoId(programacao, Now.AddDays(7)));
         Assert.NotEqual(first, RadarProgramacoesExecutor.SessaoId(Guid.NewGuid(), Now));
+    }
+
+    [Fact]
+    public void PrazoDeInicioRespeitaJanelaERestanteMinimo()
+    {
+        var ocorrencia = Now.AddHours(1);
+        Assert.Equal(ocorrencia.AddMinutes(15),
+            RadarOcorrenciaResultado.PrazoInicio(ocorrencia, 15));
+        // Janela maior que o restante util: nao inicia com menos de 5 min.
+        Assert.Equal(ocorrencia.AddMinutes(55),
+            RadarOcorrenciaResultado.PrazoInicio(ocorrencia, 55));
+        Assert.Equal(TimeSpan.FromMinutes(1), RadarOcorrenciaResultado.EsperaRetry(1));
+        Assert.Equal(TimeSpan.FromMinutes(2), RadarOcorrenciaResultado.EsperaRetry(2));
+        Assert.Equal(TimeSpan.FromMinutes(4), RadarOcorrenciaResultado.EsperaRetry(3));
+        Assert.Equal(TimeSpan.FromMinutes(8), RadarOcorrenciaResultado.EsperaRetry(9));
+    }
+
+    [Fact]
+    public void EstadoOcorrenciaDerivaAguardandoExecutandoEFalha()
+    {
+        var ocorrencia = Now.AddMinutes(-5);
+        var p = new RadarProgramacao
+        {
+            Id = Guid.NewGuid(), Estado = "ativa",
+            ProximaExecucaoUtc = ocorrencia, UltimaOcorrenciaUtc = ocorrencia,
+        };
+        var aguardando = RadarOcorrenciaEstado.Derivar(p,
+            RadarOcorrenciaResultado.AguardandoSessao(1, Now.AddSeconds(30)),
+            null, Now, 15);
+        Assert.Equal("aguardando", aguardando.Estado);
+        Assert.Contains("monitoramento atual", aguardando.Motivo);
+        Assert.Equal(ocorrencia.AddHours(1), aguardando.FimOcorrenciaUtc);
+        // Passada a janela, o card ja mostra nao executada com motivo.
+        var vencida = RadarOcorrenciaEstado.Derivar(p,
+            RadarOcorrenciaResultado.AguardandoSessao(3, ocorrencia.AddMinutes(15)),
+            null, ocorrencia.AddMinutes(16), 15);
+        Assert.Equal("nao_executada", vencida.Estado);
+        Assert.Null(vencida.FimOcorrenciaUtc);
+        // Sessao da propria programacao: executando com o fim vigente.
+        var r = RadarCatalog.Request();
+        var sessao = new RadarSessaoResponse(Guid.NewGuid(), Guid.NewGuid(),
+            r.ParadaId, r.Contextos, r.LinhasSelecionadas, [], 10, "ativa",
+            ocorrencia, ocorrencia.AddHours(1), 1,
+            "programada", p.Id, ocorrencia, ocorrencia.AddHours(1));
+        var executando = RadarOcorrenciaEstado.Derivar(p, "ativada", sessao, Now, 15);
+        Assert.Equal("executando", executando.Estado);
+        Assert.Equal(ocorrencia.AddHours(1), executando.FimOcorrenciaUtc);
+        // Sessao de outra origem nao marca esta programacao executando.
+        var outra = sessao with { ProgramacaoId = Guid.NewGuid() };
+        Assert.Equal("aguardando", RadarOcorrenciaEstado.Derivar(p,
+            RadarOcorrenciaResultado.AguardandoSessao(1, Now), outra, Now, 15).Estado);
+        // Agendada, concluida, cancelada e falhou derivam do resultado.
+        p.ProximaExecucaoUtc = Now.AddDays(1);
+        Assert.Equal("agendada",
+            RadarOcorrenciaEstado.Derivar(p, null, null, Now, 15).Estado);
+        p.Estado = "concluida"; p.ProximaExecucaoUtc = null;
+        p.UltimoResultado = "ativada";
+        Assert.Equal("concluida",
+            RadarOcorrenciaEstado.Derivar(p, null, null, Now, 15).Estado);
+        p.UltimoResultado = "pulada";
+        Assert.Equal("cancelada",
+            RadarOcorrenciaEstado.Derivar(p, null, null, Now, 15).Estado);
+        p.UltimoResultado = "falhou_credencial_invalida";
+        var falhou = RadarOcorrenciaEstado.Derivar(p, null, null, Now, 15);
+        Assert.Equal("falhou", falhou.Estado);
+        Assert.Contains("credencial", falhou.Motivo);
+        p.Estado = "pausada"; p.UltimoResultado = null;
+        Assert.Null(RadarOcorrenciaEstado.Derivar(p, null, null, Now, 15).Estado);
     }
 
     [Fact]

@@ -22,6 +22,7 @@
         "Radar__MaxConcorrencia": "1",
         "Radar__QueryTimeoutSeconds": "5",
         "Radar__CandidateTtlSeconds": "45",
+        "Radar__JanelaValidadeOcorrenciaMinutos": "15",
         "Radar__Push__MaxRequestsPerMinute": "10",
         "Radar__Push__MaxPendingReceipts": "32",
         "Radar__Push__MaxAttempts": "3",

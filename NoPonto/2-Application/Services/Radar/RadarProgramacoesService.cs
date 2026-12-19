@@ -1,5 +1,6 @@
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
+using Microsoft.Extensions.Options;
 using NoPonto.Data.Repositories;
 using NoPonto.Domain.Entities;
 
@@ -19,12 +20,18 @@ public sealed record RadarProgramacaoRequest
 
 public sealed record RadarProgramacaoResponse(Guid Id, string Nome, string Fuso, TimeOnly HoraLocal,
     DateOnly? DataLocal, DayOfWeek[] Dias, string Estado, RadarConfigurarRequest Configuracao,
-    DateTimeOffset? ProximaExecucaoUtc, DateTimeOffset? UltimaOcorrenciaUtc, string? UltimoResultado, long Revisao)
+    DateTimeOffset? ProximaExecucaoUtc, DateTimeOffset? UltimaOcorrenciaUtc, string? UltimoResultado, long Revisao,
+    string? EstadoOcorrencia = null, string? MotivoOcorrencia = null,
+    DateTimeOffset? FimOcorrenciaUtc = null,
+    bool AplicouNaSessaoAtiva = false, bool Estrutural = false)
 {
-    internal static RadarProgramacaoResponse From(RadarProgramacao p) => new(p.Id, p.Nome, p.Fuso,
+    internal static RadarProgramacaoResponse From(RadarProgramacao p,
+        RadarEstadoOcorrencia? ocorrencia = null) => new(p.Id, p.Nome, p.Fuso,
         p.HoraLocal, p.DataLocal, p.Dias.Select(x => (DayOfWeek)x).ToArray(), p.Estado,
         JsonSerializer.Deserialize<RadarConfigurarRequest>(p.Configuracao, RadarService.Json)!,
-        p.ProximaExecucaoUtc, p.UltimaOcorrenciaUtc, p.UltimoResultado, p.Revisao);
+        p.ProximaExecucaoUtc, ocorrencia?.UltimaOcorrenciaUtc ?? p.UltimaOcorrenciaUtc,
+        p.UltimoResultado, p.Revisao,
+        ocorrencia?.Estado, ocorrencia?.Motivo, ocorrencia?.FimOcorrenciaUtc);
 }
 
 // OcorrenciaUtc obrigatoria: sem ela o pulo cairia na proxima ocorrencia
@@ -81,25 +88,63 @@ public sealed record RadarAnteciparOcorrenciaAssinadoRequest
 public sealed record RadarAnteciparOcorrenciaResponse(Guid ProgramacaoId,
     DateTimeOffset? OcorrenciaUtc, string Status, Guid? SessaoId,
     DateTimeOffset? InicioUtc, DateTimeOffset? FimUtc, bool PushDisponivel,
-    string Estado, DateTimeOffset? ProximaExecucaoUtc);
+    string Estado, DateTimeOffset? ProximaExecucaoUtc,
+    RadarSessaoAtivaInfo? SessaoAtiva = null);
 
 public sealed class RadarProgramacoesService(IRadarService auth, RadarService radar,
     RadarProgramacoesRepository repository, TimeProvider clock,
     RadarTokenProtector protector,
     ILogger<RadarProgramacoesService>? logger = null,
-    RadarProgramacoesExecutor? executor = null)
+    RadarProgramacoesExecutor? executor = null,
+    IOptions<RadarOptions>? options = null)
 {
     public async Task<RadarProgramacaoResponse> BuscarAsync(string credential, Guid id, CancellationToken ct)
     {
         var owner = await auth.InstalacaoAsync(credential, false, ct);
-        return RadarProgramacaoResponse.From(await repository.BuscarAsync(owner.InstalacaoId, id, ct)
-            ?? throw new RadarException(404, "programacao_inexistente"));
+        var p = await repository.BuscarAsync(owner.InstalacaoId, id, ct)
+            ?? throw new RadarException(404, "programacao_inexistente");
+        return (await ResponderAsync([p], credential, ct))[0];
     }
 
     public async Task<RadarProgramacaoResponse[]> ListarAsync(string credential, CancellationToken ct)
     {
         var owner = await auth.InstalacaoAsync(credential, false, ct);
-        return (await repository.ListarAsync(owner.InstalacaoId, ct)).Select(RadarProgramacaoResponse.From).ToArray();
+        return await ResponderAsync(
+            await repository.ListarAsync(owner.InstalacaoId, ct), credential, ct);
+    }
+
+    // Estado real da ocorrencia para o card: sessao ativa da propria
+    // programacao e executando; ocorrencia vencida aguardando sessao ou
+    // retry e aguardando com o fim original; o resto deriva do ultimo
+    // resultado e da proxima ocorrencia.
+    internal async Task<RadarProgramacaoResponse[]> ResponderAsync(
+        IReadOnlyList<RadarProgramacao> programacoes, string credential, CancellationToken ct)
+    {
+        if (programacoes.Count == 0) return [];
+        RadarSessaoResponse? sessao = null;
+        try { sessao = await auth.ConsultarAsync(credential, ct); }
+        catch (RadarException e) when (e.Status >= 500)
+        {
+            logger?.LogWarning(
+                "Radar programacoes: sessao indisponivel para derivar estado ({Codigo}).",
+                e.Codigo);
+        }
+        var ocorrencias = programacoes
+            .Where(p => p.ProximaExecucaoUtc.HasValue)
+            .Select(p => p.ProximaExecucaoUtc!.Value).Distinct().ToArray();
+        var execucoes = ocorrencias.Length == 0 ? []
+            : await repository.ListarExecucoesAsync(
+                programacoes.Select(p => p.Id).ToArray(), ocorrencias, ct);
+        var resultados = execucoes.ToDictionary(
+            x => (x.ProgramacaoId, x.OcorrenciaUtc), x => x.Resultado);
+        var agora = clock.GetUtcNow();
+        var janela = options?.Value.JanelaValidadeOcorrenciaMinutos ?? 15;
+        return programacoes.Select(p => RadarProgramacaoResponse.From(p,
+            RadarOcorrenciaEstado.Derivar(p,
+                p.ProximaExecucaoUtc is { } proxima
+                    && resultados.TryGetValue((p.Id, proxima), out var resultado)
+                    ? resultado : null,
+                sessao, agora, janela))).ToArray();
     }
 
     public async Task<RadarProgramacaoResponse> SalvarAsync(string credential, Guid? id,
@@ -151,7 +196,7 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
         await transaction.CommitAsync(ct);
         if (sessoes.Length > 0)
             await EncerrarSessaoDaProgramacaoAsync(credential, p.Id, sessoes, ct);
-        return RadarProgramacaoResponse.From(p);
+        return (await ResponderAsync([p], credential, ct))[0];
     }
 
     public async Task RemoverAsync(string credential, Guid id, long revisao, CancellationToken ct)
@@ -317,7 +362,7 @@ public sealed class RadarProgramacoesService(IRadarService auth, RadarService ra
             {
                 var proxima = p.ProximaExecucaoUtc.Value;
                 var execucao = await repository.BuscarExecucaoAsync(p.Id, proxima, ct);
-                if (execucao is not null && !RadarProgramacoesExecutor.EhEstadoAvisoPrevio(execucao.Resultado))
+                if (execucao is not null && !RadarOcorrenciaResultado.EhNaoFinal(execucao.Resultado))
                 {
                     // Ja pulada: idempotente. Ja ativada/antecipada com a
                     // proxima ainda apontando para ela (falha entre ativar

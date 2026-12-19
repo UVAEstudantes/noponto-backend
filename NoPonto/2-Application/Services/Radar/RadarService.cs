@@ -24,6 +24,10 @@ public sealed class RadarOptions
     public int MaxConcorrencia { get; set; } = 2;
     public int QueryTimeoutSeconds { get; set; } = 5;
     public int CandidateTtlSeconds { get; set; } = 45;
+    // Janela em que a ocorrencia programada ainda pode comecar se a
+    // sessao unica estiver ocupada ou a tentativa falhar de forma
+    // transitoria; o fim original nunca muda.
+    public int JanelaValidadeOcorrenciaMinutos { get; set; } = 15;
 }
 
 public sealed class RadarException(int status, string codigo) : Exception(codigo)

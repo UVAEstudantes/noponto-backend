@@ -194,22 +194,78 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
     }
 
     [RadarProgramacoesPostgresFact]
-    public async Task SessaoManualConflitaSemSubstituirEDataUnicaFicaEmErro()
+    public async Task SessaoManualConflitaSemSubstituirEOcorrenciaAguardaNaJanela()
     {
         var owner = await Register();
         var manual = await Radar().ConfigurarAsync(Auth(owner), RadarCatalog.Request(), true, default);
         await using var db = Db();
         var p = await Service(db).SalvarAsync(Auth(owner), null, Request() with { DataLocal = new(2026, 11, 16), Dias = [] }, default);
         clock.Now = DateTimeOffset.UtcNow;
-        await db.RadarProgramacoes.Where(x => x.Id == p.Id).ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, clock.Now.AddSeconds(-1)));
+        var ocorrencia = clock.Now.AddSeconds(-1);
+        await db.RadarProgramacoes.Where(x => x.Id == p.Id).ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, ocorrencia));
         db.ChangeTracker.Clear();
         await Executor(db).ExecutarAsync(owner.InstalacaoId, p.Id, default);
         var current = await Radar().ConsultarAsync(Auth(owner), default);
         Assert.Equal(manual.SessaoId, current!.SessaoId);
         Assert.Equal(manual.ExpiraEm, current.ExpiraEm);
-        Assert.Equal("sessao_ja_ativa", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
-        // Data unica que nao ativou nao conclui: fica em erro visivel.
+        Assert.Equal("manual", current.Origem);
+        // Aguarda dentro da janela: proxima continua sendo esta ocorrencia
+        // e o card mostra aguardando com o fim original.
+        Assert.StartsWith("aguardando_sessao:",
+            (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+        var aguardando = await Service(db).BuscarAsync(Auth(owner), p.Id, default);
+        Assert.Equal("aguardando", aguardando.EstadoOcorrencia);
+        Assert.NotNull(aguardando.MotivoOcorrencia);
+        Assert.Equal(ocorrencia, aguardando.UltimaOcorrenciaUtc);
+        Assert.Equal(ocorrencia.AddHours(1), aguardando.FimOcorrenciaUtc);
+        Assert.Equal("ativa", (await db.RadarProgramacoes.SingleAsync()).Estado);
+        // Janela vencida com a sessao ainda ativa: nao executada com
+        // motivo, e data unica fica em erro visivel.
+        clock.Now = ocorrencia.AddMinutes(16);
+        await Run(owner.InstalacaoId, p.Id);
+        db.ChangeTracker.Clear();
+        Assert.Equal("nao_executada_sessao_ativa",
+            (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
         Assert.Equal("erro", (await db.RadarProgramacoes.SingleAsync()).Estado);
+        var naoExecutada = await Service(db).BuscarAsync(Auth(owner), p.Id, default);
+        Assert.Equal("nao_executada", naoExecutada.EstadoOcorrencia);
+        Assert.Contains("outro monitoramento", naoExecutada.MotivoOcorrencia);
+        Assert.Equal(manual.SessaoId,
+            (await Radar().ConsultarAsync(Auth(owner), default))!.SessaoId);
+    }
+
+    [RadarProgramacoesPostgresFact]
+    public async Task OcorrenciaAguardandoAtivaQuandoSessaoLiberaComFimOriginal()
+    {
+        var owner = await Register();
+        var manual = await Radar().ConfigurarAsync(Auth(owner), RadarCatalog.Request(), true, default);
+        await using var db = Db();
+        var p = await Service(db).SalvarAsync(Auth(owner), null, Request(), default);
+        clock.Now = DateTimeOffset.UtcNow;
+        var ocorrencia = clock.Now.AddSeconds(-30);
+        await db.RadarProgramacoes.Where(x => x.Id == p.Id)
+            .ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, ocorrencia));
+        db.ChangeTracker.Clear();
+        await Executor(db).ExecutarAsync(owner.InstalacaoId, p.Id, default);
+        Assert.StartsWith("aguardando_sessao:",
+            (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+        // Libera a sessao unica e passa o intervalo de espera: ativa com
+        // o fim original, sem iniciar duas vezes ao repetir.
+        await Radar().EncerrarAsync(Auth(owner), manual.SessaoId, default);
+        clock.Now = clock.Now.AddSeconds(31);
+        await Run(owner.InstalacaoId, p.Id);
+        await Run(owner.InstalacaoId, p.Id);
+        var session = await Radar().ConsultarAsync(Auth(owner), default);
+        Assert.Equal(RadarProgramacoesExecutor.SessaoId(p.Id, ocorrencia), session!.SessaoId);
+        Assert.Equal("programada", session.Origem);
+        Assert.Equal(p.Id, session.ProgramacaoId);
+        Assert.Equal(ocorrencia.AddHours(1).ToUnixTimeMilliseconds(),
+            session.FimUtc.ToUnixTimeMilliseconds());
+        Assert.True(session.InicioUtc >= ocorrencia);
+        Assert.Equal(1, await db.RadarProgramacaoExecucoes.CountAsync());
+        var executando = await Service(db).BuscarAsync(Auth(owner), p.Id, default);
+        Assert.Equal("executando", executando.EstadoOcorrencia);
+        Assert.Equal(session.FimUtc, executando.FimOcorrenciaUtc);
     }
 
     [RadarProgramacoesPostgresFact]
@@ -347,14 +403,24 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         await Run(revoked.InstalacaoId, a.Id);
         catalog.Invalid = "parada";
         await Run(invalid.InstalacaoId, b.Id);
-        var saved = await db.RadarProgramacoes.OrderBy(x => x.UltimoResultado).ToListAsync();
-        // Credencial perdida (ex.: restart do Redis) e transitoria: segue ativa
-        // e reagendada, sem criar sessao nesta ocorrencia.
-        var semCredencial = Assert.Single(saved, p => p.UltimoResultado == "credencial_invalida");
+        // Credencial perdida (ex.: restart do Redis) repete com backoff
+        // dentro da janela, sem consumir a ocorrencia.
+        db.ChangeTracker.Clear();
+        var aguardando = await db.RadarProgramacoes.SingleAsync(x => x.Id == a.Id);
+        Assert.StartsWith("aguardando_retry:", aguardando.UltimoResultado);
+        Assert.Contains("credencial_invalida", aguardando.UltimoResultado);
+        Assert.Equal("ativa", aguardando.Estado);
+        // Janela vencida: falha registrada, programacao segue ativa para
+        // a proxima ocorrencia.
+        clock.Now = clock.Now.AddMinutes(16);
+        await Run(revoked.InstalacaoId, a.Id);
+        db.ChangeTracker.Clear();
+        var saved = await db.RadarProgramacoes.ToListAsync();
+        var semCredencial = Assert.Single(saved, p => p.UltimoResultado == "falhou_credencial_invalida");
         Assert.Equal("ativa", semCredencial.Estado);
         Assert.True(semCredencial.ProximaExecucaoUtc > clock.Now);
-        // Contexto invalido continua suspendendo ate o usuario corrigir.
-        var contextoInvalido = Assert.Single(saved, p => p.UltimoResultado == "parada_inexistente");
+        // Contexto invalido e definitivo: suspende ate o usuario corrigir.
+        var contextoInvalido = Assert.Single(saved, p => p.UltimoResultado == "falhou_parada_inexistente");
         Assert.Equal("erro", contextoInvalido.Estado);
         Assert.Null(contextoInvalido.ProximaExecucaoUtc);
         Assert.Null(await Radar().ConsultarAsync(Auth(invalid), default));
@@ -371,15 +437,24 @@ public sealed class RadarProgramacoesPostgresTests : IAsyncLifetime
         await db.RadarProgramacoes.ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, clock.Now.AddHours(-2)));
         db.ChangeTracker.Clear();
         await Run(owner.InstalacaoId, p.Id);
-        Assert.Equal("perdida", (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
+        Assert.Equal("nao_executada_janela_expirada",
+            (await db.RadarProgramacaoExecucoes.SingleAsync()).Resultado);
         Assert.Null(await Radar().ConsultarAsync(Auth(owner), default));
         await db.RadarProgramacoes.ExecuteUpdateAsync(x => x.SetProperty(y => y.ProximaExecucaoUtc, clock.Now.AddSeconds(-1)));
         db.ChangeTracker.Clear();
         var pending = await db.RadarProgramacoes.SingleAsync();
-        await Assert.ThrowsAsync<RadarException>(() => Executor(db, new UnavailableStore()).ExecutarAsync(owner.InstalacaoId, p.Id, default));
+        // Falha transitoria agenda retry com backoff, sem lancar nem
+        // consumir a ocorrencia.
+        await Executor(db, new UnavailableStore()).ExecutarAsync(owner.InstalacaoId, p.Id, default);
         await using var verify = Db();
         Assert.Equal(pending.ProximaExecucaoUtc, (await verify.RadarProgramacoes.SingleAsync()).ProximaExecucaoUtc);
-        Assert.Equal(1, await verify.RadarProgramacaoExecucoes.CountAsync());
+        Assert.Equal(2, await verify.RadarProgramacaoExecucoes.CountAsync());
+        Assert.StartsWith("aguardando_retry:",
+            (await verify.RadarProgramacaoExecucoes.OrderBy(x => x.OcorrenciaUtc).LastAsync()).Resultado);
+        // Antes do backoff nao repete; depois, ativa a mesma ocorrencia.
+        await Run(owner.InstalacaoId, p.Id);
+        Assert.Null(await Radar().ConsultarAsync(Auth(owner), default));
+        clock.Now = clock.Now.AddMinutes(2);
         await Run(owner.InstalacaoId, p.Id);
         Assert.NotNull(await Radar().ConsultarAsync(Auth(owner), default));
         Assert.Equal(2, await verify.RadarProgramacaoExecucoes.CountAsync());

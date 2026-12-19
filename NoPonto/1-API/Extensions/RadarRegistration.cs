@@ -23,7 +23,8 @@ public static class RadarRegistration
             && x.MaxParadasPorCiclo is >= 1 and <= 100 && x.MaxSessoesPorCiclo is >= 1 and <= 2000
             && x.MaxSessoesPorParada is >= 1 and <= 1000 && x.MaxContextosPorParada is >= 1 and <= 200
             && x.MaxEventosPorParada is >= 1 and <= 2000 && x.MaxConcorrencia is >= 1 and <= 4
-            && x.QueryTimeoutSeconds is >= 1 and <= 30 && x.CandidateTtlSeconds is >= 1 and <= 120,
+            && x.QueryTimeoutSeconds is >= 1 and <= 30 && x.CandidateTtlSeconds is >= 1 and <= 120
+            && x.JanelaValidadeOcorrenciaMinutos is >= 1 and <= 55,
             "Limites do worker Radar inválidos");
         services.AddSingleton<RadarRateGate>();
         services.AddScoped<RadarHttpFilter>();
