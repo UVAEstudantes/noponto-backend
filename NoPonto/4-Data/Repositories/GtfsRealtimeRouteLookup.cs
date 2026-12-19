@@ -5,13 +5,68 @@ using Npgsql;
 namespace NoPonto.Data.Repositories;
 
 // Reuses exactly the DATARIO_GTFS/ROUTE_ID identity created by the static GTFS importer.
-// One selective read-only query per snapshot; never an individual query per vehicle.
-public sealed class GtfsRealtimeRouteLookup(NpgsqlDataSource dataSource) : IGtfsRealtimeRouteLookup
+// Cache por rota evita repetir a mesma consulta a cada snapshot; so os misses vao
+// ao banco, numa consulta seletiva unica. Ambiguidade fica guardada inteira.
+public sealed class GtfsRealtimeRouteLookup : IGtfsRealtimeRouteLookup
 {
+    private static readonly TimeSpan PositiveTtl = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan NegativeTtl = TimeSpan.FromMinutes(1);
+    private const int MaxEntries = 10_000;
+    private readonly Func<string[], CancellationToken, Task<IReadOnlyList<GtfsRouteMapping>>> _query;
+    private readonly TimeProvider _clock;
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Entry> _cache = new(StringComparer.Ordinal);
+    private sealed record Entry(GtfsRouteMapping[] Mappings, DateTimeOffset ExpiresAt);
+
+    public GtfsRealtimeRouteLookup(NpgsqlDataSource dataSource, TimeProvider? clock = null)
+        : this((ids, ct) => QueryAsync(dataSource, ids, ct), clock) { }
+
+    internal GtfsRealtimeRouteLookup(
+        Func<string[], CancellationToken, Task<IReadOnlyList<GtfsRouteMapping>>> query, TimeProvider? clock = null)
+    { _query = query; _clock = clock ?? TimeProvider.System; }
+
     public async Task<IReadOnlyList<GtfsRouteMapping>> FindAsync(string[] routeIds, CancellationToken ct)
     {
         if (routeIds.Length == 0) return [];
         if (routeIds.Length > 10_000) throw new ArgumentOutOfRangeException(nameof(routeIds));
+        var distinct = routeIds.Distinct(StringComparer.Ordinal).ToArray();
+        var now = _clock.GetUtcNow();
+        var result = new List<GtfsRouteMapping>();
+        string[] misses;
+        lock (_gate)
+        {
+            misses = distinct.Where(id =>
+            {
+                if (_cache.TryGetValue(id, out var entry) && entry.ExpiresAt > now)
+                { result.AddRange(entry.Mappings); return false; }
+                return true;
+            }).ToArray();
+        }
+        if (misses.Length == 0) return result.AsReadOnly();
+        var fresh = await _query(misses, ct);
+        var grouped = fresh.GroupBy(x => x.RouteId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+        lock (_gate)
+        {
+            if (_cache.Count + misses.Length > MaxEntries)
+            {
+                foreach (var expired in _cache.Where(x => x.Value.ExpiresAt <= now).Select(x => x.Key).ToArray())
+                    _cache.Remove(expired);
+                if (_cache.Count + misses.Length > MaxEntries) _cache.Clear();
+            }
+            foreach (var id in misses)
+            {
+                var mappings = grouped.GetValueOrDefault(id) ?? [];
+                _cache[id] = new(mappings, now + (mappings.Length > 0 ? PositiveTtl : NegativeTtl));
+            }
+        }
+        result.AddRange(fresh);
+        return result.AsReadOnly();
+    }
+
+    private static async Task<IReadOnlyList<GtfsRouteMapping>> QueryAsync(
+        NpgsqlDataSource dataSource, string[] routeIds, CancellationToken ct)
+    {
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         await using (var guard = new NpgsqlCommand("SET TRANSACTION READ ONLY; SET LOCAL statement_timeout='2s';", connection, tx))

@@ -468,6 +468,30 @@ public sealed class GtfsRealtimeGpsTests(ITestOutputHelper output)
         Assert.Null(gtfs.LastSuccessAt); Assert.Equal("crosswalk_unavailable", gtfs.LastError);
     }
 
+
+    [Fact]
+    public async Task CrosswalkCachePreservesAmbiguityAndExpiresAbsenceFirst()
+    {
+        var clock = new Clock();
+        var queries = new List<string[]>();
+        var lookup = new GtfsRealtimeRouteLookup((ids, _) =>
+        {
+            queries.Add(ids);
+            IReadOnlyList<GtfsRouteMapping> found = ids.Contains("a")
+                ? [new("a", Guid.NewGuid(), "006", false), new("a", Guid.NewGuid(), "007", false)]
+                : [];
+            return Task.FromResult(found);
+        }, clock);
+        Assert.Equal(2, (await lookup.FindAsync(["a", "b"], default)).Count);
+        Assert.Equal(2, (await lookup.FindAsync(["a", "b"], default)).Count);
+        Assert.Single(queries);
+        clock.Now = clock.Now.AddMinutes(2);
+        Assert.Equal(2, (await lookup.FindAsync(["a", "b"], default)).Count);
+        Assert.Equal(["b"], queries[^1]);
+        clock.Now = clock.Now.AddMinutes(9);
+        await lookup.FindAsync(["a"], default);
+        Assert.Equal(["a"], queries[^1]);
+    }
     private sealed class FailingLookup : IGtfsRealtimeRouteLookup
     {
         public Task<IReadOnlyList<GtfsRouteMapping>> FindAsync(string[] ids, CancellationToken ct)
