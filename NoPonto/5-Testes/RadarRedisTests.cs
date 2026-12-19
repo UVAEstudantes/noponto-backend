@@ -112,6 +112,58 @@ public sealed class RadarRedisTests : IAsyncLifetime
     }
 
     [RadarRedisFact]
+    public async Task EstenderSoma30MinComTetoDe4hEAssinadoIdempotente()
+    {
+        var installation = await Register();
+        // Sem sessao, recusa com motivo.
+        var semSessao = await Assert.ThrowsAsync<RadarException>(
+            () => service.EstenderAsync(Auth(installation), default));
+        Assert.Equal("sem_sessao_ativa", semSessao.Codigo);
+        Assert.NotNull(semSessao.Motivo);
+        var session = await Activate(installation);
+        Assert.Equal("manual", session.Origem);
+        Assert.Null(session.ProgramacaoId);
+        Assert.Equal(session.CriadaEm, session.InicioUtc);
+        // Segunda ativacao recusa identificando a sessao ativa, sem substituir.
+        var conflito = await Assert.ThrowsAsync<RadarException>(
+            () => service.ConfigurarAsync(Auth(installation), RadarCatalog.Request(), true, default));
+        Assert.Equal("sessao_ja_ativa", conflito.Codigo);
+        Assert.Equal(session.SessaoId, conflito.SessaoAtiva!.SessaoId);
+        Assert.Equal("manual", conflito.SessaoAtiva.Origem);
+        Assert.Equal(session.FimUtc, conflito.SessaoAtiva.FimUtc);
+        // Assinado pela janela do aviso: soma 30 uma vez so.
+        using var protector = new RadarTokenProtector();
+        var comProtector = new RadarService(store, new RadarCatalog(),
+            Options.Create(new RadarOptions()), protector);
+        var token = RadarEstenderToken.Criar(protector,
+            installation.InstalacaoId, session.SessaoId, session.FimUtc);
+        var estendida = await comProtector.EstenderAssinadoAsync(session.SessaoId, token, default);
+        Assert.Equal(session.FimUtc.AddMinutes(30), estendida.FimUtc);
+        var repetida = await comProtector.EstenderAssinadoAsync(session.SessaoId, token, default);
+        Assert.Equal(estendida.FimUtc, repetida.FimUtc);
+        // Autenticado soma de novo; o aviso antigo nao soma outra vez.
+        var mais = await service.EstenderAsync(Auth(installation), default);
+        Assert.Equal(estendida.FimUtc.AddMinutes(30), mais.FimUtc);
+        var janelaAntiga = await Assert.ThrowsAsync<RadarException>(
+            () => comProtector.EstenderAssinadoAsync(session.SessaoId, token, default));
+        Assert.Equal("janela_extensao_invalida", janelaAntiga.Codigo);
+        // Ate o teto de 4h desde o inicio; depois recusa com motivo.
+        var atual = mais;
+        while (atual.FimUtc < session.InicioUtc.AddHours(4))
+            atual = await service.EstenderAsync(Auth(installation), default);
+        Assert.Equal(session.InicioUtc.AddHours(4), atual.FimUtc);
+        var teto = await Assert.ThrowsAsync<RadarException>(
+            () => service.EstenderAsync(Auth(installation), default));
+        Assert.Equal("teto_extensao_atingido", teto.Codigo);
+        Assert.NotNull(teto.Motivo);
+        // Token de parar renovado vale ate o novo fim.
+        var parar = RadarPararToken.Criar(protector,
+            installation.InstalacaoId, session.SessaoId, atual.FimUtc);
+        Assert.Equal(installation.InstalacaoId, RadarPararToken.Validar(
+            protector, parar, session.SessaoId, session.FimUtc.AddMinutes(1)));
+    }
+
+    [RadarRedisFact]
     public async Task OutraInstalacaoEIdConhecidoNaoPermitemAcesso()
     {
         var a = await Register();

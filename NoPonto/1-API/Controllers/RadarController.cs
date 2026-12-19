@@ -68,6 +68,20 @@ public sealed class RadarController(IRadarService service) : ControllerBase
         return NoContent();
     }
 
+    /// <summary>Estende a sessão ativa em 30 min, com teto total de 4h desde o início.</summary>
+    [HttpPost("sessao/estender")]
+    [ProducesResponseType(typeof(RadarSessaoResponse), 200)]
+    public async Task<IActionResult> Estender(CancellationToken ct)
+        => Ok(await service.EstenderAsync(Credential, ct));
+
+    /// <summary>Estender pelo botão do aviso de fim, sem credencial: token assinado da janela do aviso, idempotente.</summary>
+    [HttpPost("sessao/{sessaoId:guid}/estender-assinado")]
+    [ProducesResponseType(typeof(RadarSessaoResponse), 200)]
+    public async Task<IActionResult> EstenderAssinado(Guid sessaoId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RadarEstenderAssinadoRequest? request,
+        CancellationToken ct)
+        => Ok(await service.EstenderAssinadoAsync(sessaoId, request?.Token, ct));
+
     /// <summary>Parar radar pelo botão da notificação, sem credencial: token assinado de escopo único da sessão.</summary>
     [HttpPost("sessao/{sessaoId:guid}/parar-assinado")]
     public async Task<IActionResult> PararAssinado(Guid sessaoId,
@@ -84,4 +98,11 @@ public sealed record RadarPararAssinadoRequest
 {
     public string Token { get; init; } = "";
     public override string ToString() => "RadarPararAssinadoRequest(redacted)";
+}
+
+// Token do estender assinado; ToString redigido para nao ir a log.
+public sealed record RadarEstenderAssinadoRequest
+{
+    public string Token { get; init; } = "";
+    public override string ToString() => "RadarEstenderAssinadoRequest(redacted)";
 }

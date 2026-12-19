@@ -99,7 +99,7 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         local stored = redis.call('HGET', KEYS[1], 'verifier')
         local expiry = tonumber(redis.call('HGET', KEYS[1], 'expires') or '0')
         -- Operações internas do worker: nunca recebem credencial nem são expostas por endpoint.
-        local scheduled = op == 'scheduled-activate' or op == 'scheduled-activate-early' or op == 'scheduled-push-status' or op == 'scheduled-end'
+        local scheduled = op == 'scheduled-activate' or op == 'scheduled-activate-early' or op == 'scheduled-push-status' or op == 'scheduled-end' or op == 'extend-signed' or op == 'end-warning-result'
         if scheduled then verifier = stored or '' end
         -- Comparação de comprimento fixo sem saída antecipada por byte.
         local difference = 0
@@ -137,6 +137,8 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
         -- Encerra so a sessao com o id exato (ocorrencia silenciada pelo
         -- token assinado); sessao manual ou de outra programacao nao casa.
         if op == 'scheduled-end' then op = 'end' end
+        local extendSigned = op == 'extend-signed'
+        if extendSigned then op = 'extend' end
         if scheduledActivate then
             local previous = redis.call('GET', KEYS[6])
             if previous then return cjson.decode(previous) end
@@ -308,6 +310,44 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
                 redis.call('SET', KEYS[2], encode(s), 'PX', retention)
             end
             return {204, ''}
+        end
+        if op == 'extend' then
+            -- Estende 30 min com teto total de 4h desde o inicio real.
+            -- Assinado e idempotente pela janela do aviso: repetir o
+            -- mesmo fim base devolve a sessao sem somar de novo; aviso
+            -- de janela antiga nao estende sessao ja estendida.
+            if not s or s.estado ~= 'ativa'
+                or (extendSigned and s.sessaoId ~= ARGV[6]) then
+                return {409, cjson.encode({codigo='sem_sessao_ativa',
+                    motivo='Não há monitoramento ativo para estender.'})}
+            end
+            if extendSigned
+                and tonumber(s.extensaoAssinadaBaseMs or 0) == tonumber(ARGV[13]) then
+                return {200, encode(s)}
+            end
+            if extendSigned and s.expiraEmMs ~= tonumber(ARGV[13]) then
+                return {409, cjson.encode({codigo='janela_extensao_invalida',
+                    motivo='Este aviso de fim já foi usado ou a sessão já foi estendida.'})}
+            end
+            local teto = (s.inicioEmMs or s.criadaEmMs) + 14400000
+            if s.expiraEmMs >= teto then
+                return {409, cjson.encode({codigo='teto_extensao_atingido',
+                    motivo='Limite total de 4 horas de monitoramento atingido.'})}
+            end
+            s.expiraEmMs = math.min(s.expiraEmMs + 1800000, teto)
+            s.revisao = s.revisao + 1
+            s.avisoFim = nil
+            if extendSigned then s.extensaoAssinadaBaseMs = tonumber(ARGV[13]) end
+            local encoded = encode(s)
+            redis.call('SET', KEYS[2], encoded, 'PX', s.expiraEmMs - now + retention)
+            local stop = stopKey(s.paradaId)
+            redis.call('ZADD', stop, s.expiraEmMs, owner)
+            redis.call('ZADD', KEYS[5], s.expiraEmMs, owner)
+            local tail = redis.call('ZRANGE', stop, -1, -1, 'WITHSCORES')
+            local maximum = tonumber(tail[2])
+            redis.call('PEXPIREAT', stop, maximum + 60000)
+            redis.call('ZADD', KEYS[3], maximum, s.paradaId)
+            return {200, encoded}
         end
         if op == 'activate' then
             if s and s.estado == 'ativa' then

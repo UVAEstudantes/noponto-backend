@@ -223,4 +223,27 @@ public sealed class RadarProgramacoesTests
         var silenciar = RadarAvisoPrevioToken.Criar(protector, instalacao, sessao, Now);
         Assert.Null(RadarPararToken.Validar(protector, silenciar, sessao, Now));
     }
+
+    [Fact]
+    public void TokenEstenderValeSoParaAquelaSessaoEJanela()
+    {
+        using var protector = new RadarTokenProtector();
+        var instalacao = Guid.NewGuid();
+        var sessao = Guid.NewGuid();
+        var fim = Now.AddHours(1);
+        var token = RadarEstenderToken.Criar(protector, instalacao, sessao, fim);
+        var validado = RadarEstenderToken.Validar(protector, token, sessao, Now);
+        Assert.Equal(instalacao, validado!.Value.InstalacaoId);
+        Assert.Equal(fim.ToUnixTimeMilliseconds(), validado.Value.BaseFimMs);
+        Assert.Null(RadarEstenderToken.Validar(protector, token, Guid.NewGuid(), Now));
+        using var outraChave = new RadarTokenProtector();
+        Assert.Null(RadarEstenderToken.Validar(outraChave, token, sessao, Now));
+        Assert.Null(RadarEstenderToken.Validar(protector, token, sessao, fim));
+        Assert.Null(RadarEstenderToken.Validar(protector, token + "x", sessao, Now));
+        Assert.Null(RadarEstenderToken.Validar(protector, null, sessao, Now));
+        // Token de parar nao estende e token de estender nao para.
+        var parar = RadarPararToken.Criar(protector, instalacao, sessao, fim);
+        Assert.Null(RadarEstenderToken.Validar(protector, parar, sessao, Now));
+        Assert.Null(RadarPararToken.Validar(protector, token, sessao, Now));
+    }
 }

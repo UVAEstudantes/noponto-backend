@@ -98,6 +98,12 @@ public interface IRadarService
     Task<RadarSessaoResponse?> ConsultarAsync(string authorization, CancellationToken ct);
     Task<RadarSessaoResponse> ConfigurarAsync(string authorization, RadarConfigurarRequest request, bool ativar, CancellationToken ct);
     Task EncerrarAsync(string authorization, Guid sessaoId, CancellationToken ct);
+    // Estende a sessao ativa em 30 min, com teto total de 4h desde o
+    // inicio; recusa com motivo sem sessao ou com o teto atingido.
+    Task<RadarSessaoResponse> EstenderAsync(string authorization, CancellationToken ct);
+    // Estender pelo botao do aviso de fim com o processo morto: token
+    // assinado de escopo unico, idempotente pela janela do aviso.
+    Task<RadarSessaoResponse> EstenderAssinadoAsync(Guid sessaoId, string? token, CancellationToken ct);
     // Parar radar pelo botao da notificacao com o processo morto: sem
     // credencial, o token assinado de escopo unico autoriza somente
     // encerrar esta sessao (ver RadarPararToken).
@@ -168,6 +174,22 @@ public sealed class RadarService(IRadarStore store, IEstruturaLeituraV2Repositor
     }
     public async Task EncerrarSessaoProgramacaoAsync(Guid instalacaoId, Guid sessaoId, CancellationToken ct)
         => await Call(new("scheduled-end", instalacaoId, "", SessaoId: sessaoId), ct);
+    public async Task<RadarSessaoResponse> EstenderAsync(string authorization, CancellationToken ct)
+    {
+        var result = await Call(Parse(authorization) with { Operacao = "extend" }, ct);
+        return JsonSerializer.Deserialize<RadarStoredSession>(result, Json)!.Response();
+    }
+    public async Task<RadarSessaoResponse> EstenderAssinadoAsync(Guid sessaoId, string? token, CancellationToken ct)
+    {
+        var validado = protector is null ? null
+            : RadarEstenderToken.Validar(protector, token, sessaoId,
+                (clock ?? TimeProvider.System).GetUtcNow());
+        if (validado is not { } dono)
+            throw new RadarException(401, "token_estender_invalido");
+        var result = await Call(new("extend-signed", dono.InstalacaoId, "",
+            SessaoId: sessaoId, BaseFimMs: dono.BaseFimMs), ct);
+        return JsonSerializer.Deserialize<RadarStoredSession>(result, Json)!.Response();
+    }
     public async Task RevogarAsync(string authorization, CancellationToken ct)
         => await Call(Parse(authorization) with { Operacao = "revoke" }, ct);
 
