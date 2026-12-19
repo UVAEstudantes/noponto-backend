@@ -1,5 +1,14 @@
 # Histórico
 
+## 2026-12-19 — Fontes descontinuadas fora dos caminhos ligaveis
+
+- Listagem oficial do data.rio: ativas em beta ITS Centralizada, GTFS-RT onibus e GTFS-RT BRT. SPPO Zirix, GPS BRT, Conecta, Sistema RIO e GPS SPPO antigo descontinuados.
+- Fallback do GTFS-RT de onibus passa a ser a ITS Centralizada pelo wrapper existente. O fallback Zirix saiu.
+- Resolver rejeita ZIRIX_DIRECT e BRT_CURRENT como primaria, fallback ou shadow. Defaults e appsettings apontam para GTFSRT_BUS e GTFSRT_BRT, shadows vazias.
+- Adaptadores Zirix e BRT antigo fora do DI. Clientes legados ficam sem registro, so para testes e historico.
+- Producao segue GTFSRT_BUS primario conforme o deploy. A hibrida ITS primaria com apoio GTFS continua opt-in pelo override documental.
+
+
 ## 2026-12-18 — Radar Programado: log das recusas do Antecipar
 
 - Antecipar que nao ativa (pulada, cedo_demais, expirada, ocorrencia_invalida, credencial_invalida, sessao_ja_ativa) agora registra warning com programacao, ocorrencia e status; token assinado invalido registra warning sem o token. Antes a recusa so aparecia no app como falha generica de conexao e o servidor nao tinha a causa. Sem mudanca de contrato, migration ou variavel nova.
