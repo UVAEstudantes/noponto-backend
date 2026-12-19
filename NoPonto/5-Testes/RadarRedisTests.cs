@@ -164,6 +164,53 @@ public sealed class RadarRedisTests : IAsyncLifetime
     }
 
     [RadarRedisFact]
+    public async Task AvisoFimReservaUmaVezPorFimEEstenderAbreJanelaNova()
+    {
+        var installation = await Register();
+        var session = await Activate(installation);
+        // Aproxima o fim para dentro da janela de 10 min, como o tempo
+        // faria, mantendo sessao e indices coerentes.
+        var fim = DateTimeOffset.UtcNow.AddMinutes(5);
+        var node = JsonNode.Parse((await Db.StringGetAsync(SessionKey(installation))).ToString())!;
+        node["expiraEmMs"] = fim.ToUnixTimeMilliseconds();
+        await Db.StringSetAsync(SessionKey(installation), node.ToJsonString(),
+            TimeSpan.FromHours(25));
+        await Db.SortedSetAddAsync(RadarRedisStore.Prefix + "active",
+            installation.InstalacaoId.ToString("D"), fim.ToUnixTimeMilliseconds());
+        await Db.SortedSetAddAsync(StopKey(session.ParadaId),
+            installation.InstalacaoId.ToString("D"), fim.ToUnixTimeMilliseconds());
+        var claim = await store.ExecutarAsync(
+            new("end-warning-claim", Guid.Empty, ""), default);
+        var claims = JsonDocument.Parse(claim.Payload).RootElement;
+        var reserva = Assert.Single(claims.EnumerateArray()
+            .Where(c => c.GetProperty("sessaoId").GetGuid() == session.SessaoId).ToArray());
+        // Segunda varredura nao reserva de novo enquanto envia.
+        var repetida = await store.ExecutarAsync(
+            new("end-warning-claim", Guid.Empty, ""), default);
+        Assert.DoesNotContain(session.SessaoId.ToString(),
+            repetida.Payload, StringComparison.OrdinalIgnoreCase);
+        await store.ExecutarAsync(new("end-warning-result",
+            installation.InstalacaoId, "", JsonSerializer.Serialize(new
+            {
+                sessaoId = session.SessaoId,
+                reserva = reserva.GetProperty("reserva").GetString(),
+                estadoFinal = $"enviado:{fim.ToUnixTimeMilliseconds()}"
+            })), default);
+        var depois = await store.ExecutarAsync(
+            new("end-warning-claim", Guid.Empty, ""), default);
+        Assert.DoesNotContain(session.SessaoId.ToString(),
+            depois.Payload, StringComparison.OrdinalIgnoreCase);
+        // Estender limpa o aviso: o fim novo so avisa na janela dele.
+        var estendida = await service.EstenderAsync(Auth(installation), default);
+        Assert.Equal(fim.ToUnixTimeMilliseconds() + 1800000,
+            estendida.FimUtc.ToUnixTimeMilliseconds());
+        var foraDaJanela = await store.ExecutarAsync(
+            new("end-warning-claim", Guid.Empty, ""), default);
+        Assert.DoesNotContain(session.SessaoId.ToString(),
+            foraDaJanela.Payload, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [RadarRedisFact]
     public async Task OutraInstalacaoEIdConhecidoNaoPermitemAcesso()
     {
         var a = await Register();

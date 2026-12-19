@@ -1,3 +1,6 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using NoPonto.Application.Avisos;
 using NoPonto.Application.Radar;
 using NoPonto.Domain.Entities;
 using Xunit;
@@ -222,6 +225,88 @@ public sealed class RadarProgramacoesTests
         // Token do aviso previo nao para sessao, mesmo com os mesmos ids.
         var silenciar = RadarAvisoPrevioToken.Criar(protector, instalacao, sessao, Now);
         Assert.Null(RadarPararToken.Validar(protector, silenciar, sessao, Now));
+    }
+
+    [Fact]
+    public async Task AvisoFimProximoCarregaTipoETokensAssinados()
+    {
+        using var protector = new RadarTokenProtector();
+        var instalacao = Guid.NewGuid();
+        var sessao = Guid.NewGuid();
+        var fim = Now.AddMinutes(10);
+        var store = new FimStore(instalacao, sessao, Now, fim);
+        var push = new FimPush();
+        var clock = new FimClock { Now = Now };
+        var servico = new RadarFimProximoService(store, protector, clock,
+            NullLogger<RadarFimProximoService>.Instance, push);
+        Assert.Equal(1, await servico.AvisarAsync(default));
+        var aviso = Assert.Single(push.Avisos);
+        Assert.Equal(fim, aviso.ValidoAte);
+        Assert.True(aviso.SomenteDados);
+        Assert.True(aviso.PrioridadeAlta);
+        var dados = JsonDocument.Parse(JsonSerializer.Serialize(aviso.Dados)).RootElement;
+        Assert.Equal("radar_fim_proximo", dados.GetProperty("tipo").GetString());
+        Assert.Equal(sessao, dados.GetProperty("sessaoId").GetGuid());
+        Assert.Equal(fim, dados.GetProperty("fimUtc").GetDateTimeOffset());
+        Assert.True(dados.GetProperty("podeEstender").GetBoolean());
+        var estender = dados.GetProperty("estenderToken").GetString();
+        var validado = RadarEstenderToken.Validar(protector, estender, sessao, Now);
+        Assert.Equal(instalacao, validado!.Value.InstalacaoId);
+        Assert.Equal(fim.ToUnixTimeMilliseconds(), validado.Value.BaseFimMs);
+        Assert.Equal(instalacao, RadarPararToken.Validar(protector,
+            dados.GetProperty("pararToken").GetString(), sessao, Now));
+        // Resultado gravado na sessao para nao avisar de novo neste fim.
+        Assert.Equal("end-warning-result", store.Last!.Operacao);
+        Assert.Contains("enviado:", store.Last.Payload);
+    }
+
+    private sealed class FimClock : TimeProvider
+    {
+        public DateTimeOffset Now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private sealed class FimStore(Guid instalacao, Guid sessao,
+        DateTimeOffset inicio, DateTimeOffset fim) : IRadarStore
+    {
+        public RadarCommand? Last;
+        public Task<RadarStoreResult> ExecutarAsync(RadarCommand command, CancellationToken ct)
+        {
+            Last = command;
+            if (command.Operacao != "end-warning-claim")
+                return Task.FromResult(new RadarStoreResult(200, ""));
+            var claims = JsonSerializer.Serialize(new[]
+            {
+                new
+                {
+                    instalacaoId = instalacao, sessaoId = sessao,
+                    origem = "programada", programacaoId = Guid.NewGuid(),
+                    inicioMs = inicio.ToUnixTimeMilliseconds(),
+                    fimMs = fim.ToUnixTimeMilliseconds(),
+                    reserva = $"enviando:{fim.ToUnixTimeMilliseconds()}:{inicio.ToUnixTimeSeconds()}:1"
+                }
+            }, RadarService.Json);
+            return Task.FromResult(new RadarStoreResult(200, claims));
+        }
+    }
+
+    private sealed class FimPush : IAvisosPushDispatcher
+    {
+        public List<(object Dados, DateTimeOffset ValidoAte, bool SomenteDados, bool PrioridadeAlta)> Avisos { get; } = [];
+        public Task<AvisosPushResultado> EnviarAsync(string titulo, string mensagem,
+            object dados, DateTimeOffset? validoAte, CancellationToken ct)
+            => throw new NotSupportedException();
+        public Task<AvisosPushResultado> EnviarParaInstalacoesAsync(
+            IReadOnlyCollection<Guid> instalacoes, string titulo, string mensagem,
+            object dados, CancellationToken ct) => throw new NotSupportedException();
+        public Task<AvisosPushResultado> EnviarParaInstalacaoRadarAsync(
+            Guid instalacaoId, string titulo, string mensagem, object dados,
+            DateTimeOffset validoAte, string rotulo, CancellationToken ct,
+            bool somenteDados = false, bool prioridadeAlta = false)
+        {
+            Avisos.Add((dados, validoAte, somenteDados, prioridadeAlta));
+            return Task.FromResult(new AvisosPushResultado("enviado", 1, 1, 0));
+        }
     }
 
     [Fact]

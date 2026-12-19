@@ -96,6 +96,57 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             redis.call('PEXPIRE', KEYS[1], credentialLifetime)
             return {201, tostring(now+credentialLifetime)}
         end
+        if op == 'end-warning-claim' then
+            -- Reserva as sessoes que terminam em ate 10 min e ainda nao
+            -- foram avisadas neste fim. O estado vive na propria sessao:
+            -- enviando:{fimMs}:{claimUnix}:{tentativa},
+            -- enviado:{fimMs} e falha:{fimMs}:{tentativa}:{proximaUnix}.
+            local due = redis.call('ZRANGEBYSCORE', KEYS[5],
+                '(' .. (now + 60000), now + 600000, 'LIMIT', 0, 100)
+            local claims = {}
+            for _, ownerId in ipairs(due) do
+                local key = prefix .. 'session:' .. string.gsub(ownerId, '-', '')
+                local rawSession = redis.call('GET', key)
+                if rawSession then
+                    local s = cjson.decode(rawSession)
+                    if s.estado == 'ativa' and s.expiraEmMs > now + 60000
+                        and s.expiraEmMs <= now + 600000 then
+                        local tentativa = nil
+                        local aviso = s.avisoFim
+                        if not aviso then
+                            tentativa = 1
+                        else
+                            local estado, fimMs, a, b = string.match(aviso,
+                                '^(%a+):(%d+):?(%d*):?(%d*)$')
+                            if tonumber(fimMs) ~= s.expiraEmMs then
+                                tentativa = 1
+                            elseif estado == 'falha' and tonumber(a) < 3
+                                and tonumber(b) * 1000 <= now then
+                                tentativa = tonumber(a) + 1
+                            elseif estado == 'enviando' and tonumber(b) < 3
+                                and now - tonumber(a) * 1000 >= 180000 then
+                                tentativa = tonumber(b) + 1
+                            end
+                        end
+                        if tentativa then
+                            local reserva = 'enviando:' .. s.expiraEmMs .. ':'
+                                .. math.floor(now / 1000) .. ':' .. tentativa
+                            s.avisoFim = reserva
+                            redis.call('SET', key, encode(s), 'PX',
+                                s.expiraEmMs - now + retention)
+                            claims[#claims + 1] = {
+                                instalacaoId = ownerId, sessaoId = s.sessaoId,
+                                origem = s.origem or 'manual',
+                                programacaoId = s.programacaoId or cjson.null,
+                                inicioMs = s.inicioEmMs or s.criadaEmMs,
+                                fimMs = s.expiraEmMs, reserva = reserva}
+                        end
+                    end
+                end
+            end
+            if #claims == 0 then return {200, '[]'} end
+            return {200, cjson.encode(claims)}
+        end
         local stored = redis.call('HGET', KEYS[1], 'verifier')
         local expiry = tonumber(redis.call('HGET', KEYS[1], 'expires') or '0')
         -- Operações internas do worker: nunca recebem credencial nem são expostas por endpoint.
@@ -293,6 +344,15 @@ public sealed class RadarRedisStore(IConnectionMultiplexer redis) : IRadarStore
             s.estado = 'expirada'
             s.revisao = s.revisao+1
             redis.call('SET', KEYS[2], encode(s), 'PX', math.max(1, s.expiraEmMs+retention-now))
+        end
+        if op == 'end-warning-result' then
+            local p = cjson.decode(ARGV[4])
+            if s and s.sessaoId == p.sessaoId and s.avisoFim == p.reserva then
+                s.avisoFim = p.estadoFinal
+                redis.call('SET', KEYS[2], encode(s), 'PX',
+                    math.max(1, s.expiraEmMs - now + retention))
+            end
+            return {200, ''}
         end
         if op == 'revoke' then
             dropPush()

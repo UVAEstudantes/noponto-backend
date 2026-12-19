@@ -23,6 +23,14 @@ internal static class RadarPushText
         return (title, body);
     }
 
+    // Aviso de fim proximo: titulo com o tempo restante e corpo com a
+    // acao disponivel; no teto de 4h nao promete extensao.
+    public static (string Title, string Body) FormatFimProximo(int minutos, bool podeEstender)
+        => ($"Radar termina em {Math.Clamp(minutos, 1, 10)} min",
+            podeEstender
+                ? "Estenda por mais 30 min se ainda estiver esperando."
+                : "Limite total de 4 horas de monitoramento atingido.");
+
     public static (string Title, string Body) Format(RadarConteudoCandidato candidate, RadarSessaoResponse session,
         DateTimeOffset now)
     {
