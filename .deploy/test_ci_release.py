@@ -12,7 +12,7 @@ from test_radar_release import release, base, running, IMAGE, PREVIOUS
 
 
 class CiReleaseTests(unittest.TestCase):
-    def execute(self, check=False, failure=None, drift=False, sequence='167'):
+    def execute(self, check=False, failure=None, drift=False, sequence='167', env_text=None, merged=None):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             original = base()
@@ -32,14 +32,20 @@ class CiReleaseTests(unittest.TestCase):
                 before['Config']['Env'].append('PhysicalEta__Unexpected=true')
             candidate = copy.deepcopy(original)
             candidate['services']['api']['image'] = 'ghcr.io/guilhermedesales/noponto-api@' + IMAGE
+            if merged:
+                candidate['services']['api']['environment'].update(merged)
             after = running(candidate, IMAGE)
+            env_file = root / 'server.env'
+            if env_text is not None:
+                env_file.write_text(env_text)
             args = types.SimpleNamespace(state=str(root), sequence=sequence, image=candidate['services']['api']['image'],
                                          commit='c' * 40, check=check)
             fcntl = types.SimpleNamespace(flock=lambda *a: None, LOCK_EX=1, LOCK_NB=2)
             signals = types.SimpleNamespace(SIGHUP=1, SIGINT=2, SIGTERM=15, signal=lambda *a: None)
             def command(command, *args):
                 return IMAGE if command[:3] == ['docker', 'image', 'inspect'] else ''
-            with (patch.object(release, 'radar_private'), patch.object(release, 'inspect', side_effect=[before, before] if failure else [before, after]),
+            with (patch.object(release, 'radar_private'), patch.object(release, 'ENV_FILE', env_file),
+                 patch.object(release, 'inspect', side_effect=[before, before] if failure else [before, after]),
                  patch.object(release, 'run', side_effect=command) as run, patch.object(release, 'up') as up,
                  patch.object(release, 'healthy', side_effect=[failure, None] if failure else None),
                  patch.dict(sys.modules, {'fcntl': fcntl, 'signal': signals})):
@@ -85,3 +91,64 @@ class CiReleaseTests(unittest.TestCase):
                 self.assertEqual(metadata, json.loads(files['active.manual.json']))
                 self.assertEqual('166', files['active.run'].decode().strip())
                 self.assertEqual(['ci-active.json', 'ci-previous.json'], [c.args[0].name for c in up.call_args_list])
+
+    def test_server_env_new_and_changed_apply_only_to_candidate(self):
+        env_text = ('APPVERSAO__VERSAORECENTE=1.7.21-beta\n'
+                    'UNRELATED=changed\n'
+                    'POSTGRES_PORT=9999\nREDIS_PORT=6380\n'
+                    'Radar__Enabled=false\nPhysicalEta__Enabled=false\n'
+                    'ASPNETCORE_ENVIRONMENT=Development\n'
+                    'NOVA_SEM_PREFIXO=ignored\nVAZIA__CHAVE=\n')
+        merged = {'APPVERSAO__VERSAORECENTE': '1.7.21-beta', 'UNRELATED': 'changed'}
+        original, _, _, files, _, up, error = self.execute(env_text=env_text, merged=merged)
+        self.assertIsNone(error)
+        candidate = json.loads(files['ci-active.json'])
+        self.assertEqual('1.7.21-beta', candidate['services']['api']['environment']['APPVERSAO__VERSAORECENTE'])
+        self.assertEqual('changed', candidate['services']['api']['environment']['UNRELATED'])
+        self.assertEqual('Production', candidate['services']['api']['environment']['ASPNETCORE_ENVIRONMENT'])
+        self.assertEqual('true', candidate['services']['api']['environment']['Radar__Enabled'])
+        self.assertEqual('true', candidate['services']['api']['environment']['PhysicalEta__Enabled'])
+        self.assertNotIn('POSTGRES_PORT', candidate['services']['api']['environment'])
+        self.assertNotIn('NOVA_SEM_PREFIXO', candidate['services']['api']['environment'])
+        self.assertNotIn('VAZIA__CHAVE', candidate['services']['api']['environment'])
+        self.assertEqual(original['services']['redis'], candidate['services']['redis'])
+        self.assertEqual(original['services']['api']['ports'], candidate['services']['api']['ports'])
+        self.assertEqual(original['services']['api']['volumes'], candidate['services']['api']['volumes'])
+        # Rollback guarda o ambiente anterior a mesclagem.
+        self.assertEqual(original['services']['api']['environment'],
+                         json.loads(files['ci-previous.json'])['services']['api']['environment'])
+        self.assertEqual(1, up.call_count)
+
+    def test_server_env_dollar_value_aborts_before_any_change(self):
+        _, _, _, files, _, up, error = self.execute(env_text='APPVERSAO__VERSAORECENTE=1.7$21\n')
+        self.assertIsInstance(error, AssertionError)
+        up.assert_not_called()
+        self.assertNotIn('ci-active.json', files)
+
+    def test_check_with_server_env_writes_nothing(self):
+        _, _, _, files, run, up, error = self.execute(
+            check=True, env_text='APPVERSAO__VERSAORECENTE=1.7.21-beta\n')
+        self.assertIsNone(error)
+        run.assert_not_called(); up.assert_not_called()
+        self.assertNotIn('ci-active.json', files)
+        self.assertEqual('166', files['active.run'].decode().strip())
+
+    def test_failed_health_rolls_back_merged_env_too(self):
+        merged = {'APPVERSAO__VERSAORECENTE': '1.7.21-beta'}
+        original, _, _, files, _, _, error = self.execute(
+            failure=RuntimeError('health'),
+            env_text='APPVERSAO__VERSAORECENTE=1.7.21-beta\n', merged=merged)
+        self.assertIsInstance(error, RuntimeError)
+        restored = json.loads(files['ci-active.json'])
+        self.assertEqual(original['services']['api']['environment'],
+                         restored['services']['api']['environment'])
+
+    def test_parse_and_merge_rules(self):
+        values = release.parse_dotenv(
+            '# comentario\nexport A__B="valor com espaco" # nota\nA__B=ultimo\nC__D=simples # nota\n')
+        self.assertEqual({'A__B': 'ultimo', 'C__D': 'simples'}, values)
+        self.assertEqual({'APPVERSAO__VERSAORECENTE': 'nova'}, release.server_env_updates(
+            {'appversao__versaorecente': 'nova'}, {'APPVERSAO__VERSAORECENTE': 'velha'}))
+        self.assertEqual({}, release.server_env_updates(
+            {'Radar__Push__BaseUrl': 'https://exp.host/'},
+            {'Radar__Push__BaseUrl': 'https://exp.host/'}))
