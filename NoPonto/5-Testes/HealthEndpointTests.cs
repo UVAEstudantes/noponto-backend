@@ -56,6 +56,7 @@ public sealed class HealthEndpointTests
             Assert.Equal("degraded", json.GetProperty("status").GetString());
             Assert.Equal("unavailable", json.GetProperty("sources").GetProperty("sppo").GetProperty("status").GetString());
             Assert.Equal("healthy", json.GetProperty("sources").GetProperty("brt").GetProperty("status").GetString());
+            Assert.Equal("unknown", json.GetProperty("sources").GetProperty("trem").GetProperty("status").GetString());
             Assert.Equal(clock.Now, json.GetProperty("checkedAt").GetDateTimeOffset());
             Assert.Equal(HttpStatusCode.OK, (await http.GetAsync("/health/ready")).StatusCode);
         }

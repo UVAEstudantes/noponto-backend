@@ -14,8 +14,8 @@ public sealed record DependencyHealthResponse(string Status, string? Reason);
 public sealed record TransportHealthResponse(string Status, DateTimeOffset CheckedAt,
     TransportSourcesResponse Sources, TransportProvidersResponse Providers);
 
-/// <summary>Operational SPPO and BRT collection states.</summary>
-public sealed record TransportSourcesResponse(SourceHealthResponse Sppo, SourceHealthResponse Brt);
+/// <summary>Operational bus, BRT and train provider states.</summary>
+public sealed record TransportSourcesResponse(SourceHealthResponse Sppo, SourceHealthResponse Brt, SourceHealthResponse Trem);
 
 /// <summary>Acquisition states of ITS and GTFS-RT BUS, when observed.</summary>
 public sealed record TransportProvidersResponse(SourceHealthResponse Its, SourceHealthResponse GtfsRt);

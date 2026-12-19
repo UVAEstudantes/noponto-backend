@@ -18,12 +18,21 @@ public sealed class GtfsRealtimeGpsOptions
     public bool CrosswalkValidated { get; init; }
     public int MaxResponseBytes { get; init; } = 2_000_000;
     public int MaxEntities { get; init; } = 5_000;
-    public int TimeoutSeconds { get; init; } = 15;
+    // TimeoutSeconds limita cada tentativa HTTP. AcquisitionTimeoutSeconds limita
+    // tentativa, espera e a repeticao curta dentro do mesmo ciclo de coleta.
+    public int TimeoutSeconds { get; init; } = 20;
+    public int AcquisitionTimeoutSeconds { get; init; } = 30;
+    public int ProcessingTimeoutSeconds { get; init; } = 8;
+    public int GateTimeoutSeconds { get; init; } = 5;
+    public int RetryDelayMilliseconds { get; init; } = 750;
     public int IntervalSeconds { get; init; } = 30;
     public int MaxAgeSeconds { get; init; } = 300;
 
     public bool LimitsValid() => MaxResponseBytes is >= 1024 and <= 8_000_000
         && MaxEntities is >= 1 and <= 10_000 && TimeoutSeconds is >= 1 and <= 30
+        && AcquisitionTimeoutSeconds >= TimeoutSeconds && AcquisitionTimeoutSeconds <= 45
+        && ProcessingTimeoutSeconds is >= 1 and <= 30 && GateTimeoutSeconds is >= 1 and <= 30
+        && RetryDelayMilliseconds is >= 0 and <= 5_000
         && IntervalSeconds is >= 30 and <= 300 && MaxAgeSeconds is >= 1 and <= 300;
 
     public void RequireOperational(string modal)
@@ -145,11 +154,18 @@ public sealed record GtfsHttpSnapshot(bool Success, GtfsParsedSnapshot? Snapshot
 {
     public DateTimeOffset? ReceivedAtUtc { get; init; }
     internal GtfsHttpAcquisition Acquisition { get; init; }
+    internal GtfsPhaseTimings Phases { get; init; }
 }
 
 internal enum GtfsHttpAcquisition { Failed, LocalCache, Downloaded, NotModified }
 
-// One client instance per modal. Bounded body, serialized acquisition, HTTP cache and no retries.
+// Tempos internos da aquisicao. Headers, corpo e parse ficam separados para o
+// log mostrar onde o ciclo gastou o orcamento sem expor payload nem identificadores.
+internal readonly record struct GtfsPhaseTimings(double GateMs, double HeadersMs,
+    double BodyMs, double ParseMs, int Attempts, long Bytes, int? HttpStatus);
+
+// One client instance per modal. Bounded body, serialized acquisition, HTTP cache
+// and one short retry for transient failures inside the acquisition budget.
 public sealed class GtfsRealtimeGpsClient(HttpClient http, Uri endpoint,
     GtfsRealtimeGpsOptions options, TimeProvider? clock = null, PhysicalDiagnostics? diagnostics = null)
 {
@@ -164,32 +180,86 @@ public sealed class GtfsRealtimeGpsClient(HttpClient http, Uri endpoint,
 
     public async Task<GtfsHttpSnapshot> ReadAsync(CancellationToken cancellationToken)
     {
+        var gateWatch = Stopwatch.StartNew();
         await _gate.WaitAsync(cancellationToken);
+        gateWatch.Stop();
         var timer = Stopwatch.StartNew();
+        var phases = new GtfsPhaseTimings(gateWatch.Elapsed.TotalMilliseconds, 0, 0, 0, 0, 0, null);
         try
         {
             if (!options.LimitsValid()) throw new InvalidOperationException("Invalid GTFS-RT limits.");
             if (_clock.GetUtcNow() < _nextRequest && _last is not null)
-                return _mustRevalidate
+                return (_mustRevalidate
                     ? new(false, null, "cache_requires_validation", timer.Elapsed, true) { Acquisition = GtfsHttpAcquisition.LocalCache }
-                    : _last with { Reused = true, Duration = timer.Elapsed, Acquisition = GtfsHttpAcquisition.LocalCache };
+                    : _last with { Reused = true, Duration = timer.Elapsed, Acquisition = GtfsHttpAcquisition.LocalCache })
+                    with { Phases = phases };
+            var acquisitionStarted = _clock.GetUtcNow();
+            _nextRequest = acquisitionStarted.AddSeconds(options.IntervalSeconds);
+            var deadline = acquisitionStarted.AddSeconds(options.AcquisitionTimeoutSeconds);
+
+            for (var attempt = 1; ; attempt++)
+            {
+                var remaining = deadline - _clock.GetUtcNow();
+                if (remaining <= TimeSpan.Zero)
+                    return RecordFailure("timeout", timer.Elapsed, phases with { Attempts = attempt - 1 });
+                var attemptBudget = remaining < TimeSpan.FromSeconds(options.TimeoutSeconds)
+                    ? remaining : TimeSpan.FromSeconds(options.TimeoutSeconds);
+                phases = phases with { Attempts = attempt, HeadersMs = 0, BodyMs = 0, ParseMs = 0, Bytes = 0, HttpStatus = null };
+                var outcome = await AttemptAsync(cancellationToken, attemptBudget, timer);
+                phases = outcome.Phases with { GateMs = gateWatch.Elapsed.TotalMilliseconds, Attempts = attempt };
+                if (outcome.Snapshot is not null) return outcome.Snapshot with { Phases = phases };
+
+                var retryDelay = RetryDelay(outcome, deadline);
+                if (attempt >= 2 || retryDelay is null)
+                    return RecordFailure(outcome.Failure!, timer.Elapsed, phases);
+                if (retryDelay.Value > TimeSpan.Zero)
+                    await Task.Delay(retryDelay.Value, _clock, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Do not let the previous successful body masquerade as this failed attempt.
+            RecordFailure("acquisition_cancelled", timer.Elapsed, phases);
+            throw;
+        }
+        finally { _gate.Release(); }
+    }
+
+    private TimeSpan? RetryDelay(AttemptOutcome outcome, DateTimeOffset deadline)
+    {
+        if (!outcome.Transient) return null;
+        var delay = outcome.RetryAfter ?? TimeSpan.FromMilliseconds(options.RetryDelayMilliseconds);
+        // Repetir sem tempo util para baixar o corpo so atrasa o fallback e a proxima coleta.
+        return _clock.GetUtcNow() + delay + TimeSpan.FromSeconds(2) <= deadline ? delay : null;
+    }
+
+    private async Task<AttemptOutcome> AttemptAsync(CancellationToken cancellationToken,
+        TimeSpan attemptBudget, Stopwatch timer)
+    {
+        var phases = default(GtfsPhaseTimings);
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(attemptBudget);
+        try
+        {
             var requestStarted = _clock.GetUtcNow();
-            _nextRequest = requestStarted.AddSeconds(options.IntervalSeconds);
-            using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            budget.CancelAfter(TimeSpan.FromSeconds(options.TimeoutSeconds));
             using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
             if (_etag is not null) request.Headers.TryAddWithoutValidation("If-None-Match", _etag);
             if (_lastModified.HasValue) request.Headers.IfModifiedSince = _lastModified;
+            var headersWatch = Stopwatch.StartNew();
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token);
+            headersWatch.Stop();
             var responseReceived = _clock.GetUtcNow();
+            phases = phases with { HeadersMs = headersWatch.Elapsed.TotalMilliseconds, HttpStatus = (int)response.StatusCode };
+            TimeSpan? retryAfter = null;
             if (response.Headers.RetryAfter is { } retry)
             {
                 var until = retry.Date ?? _clock.GetUtcNow().Add(retry.Delta ?? TimeSpan.Zero);
+                retryAfter = until > _clock.GetUtcNow() ? until - _clock.GetUtcNow() : TimeSpan.Zero;
                 if (until > _nextRequest) _nextRequest = until;
             }
             var notModified = response.StatusCode == HttpStatusCode.NotModified;
             if (notModified && !IdentifiesStoredResponse(response))
-                return RecordFailure("http_304_validator_mismatch", timer.Elapsed);
+                return new(null, "http_304_validator_mismatch", false, null, phases);
             var cachePolicy = response.Headers.CacheControl;
             // RFC 9111 section 3.2: a supplied field replaces the entire stored field.
             // Only omission of Cache-Control in a valid 304 retains the previous policy.
@@ -216,14 +286,19 @@ public sealed class GtfsRealtimeGpsClient(HttpClient http, Uri endpoint,
                 {
                     _etag = null; _lastModified = null; _cacheMaxAge = null;
                     _last = new(false, null, "cache_not_reusable", timer.Elapsed, false);
-                    return validated;
+                    return new(validated, null, false, null, phases);
                 }
-                return _last = validated;
+                return new(_last = validated, null, false, null, phases);
             }
             if (!response.IsSuccessStatusCode)
-                return RecordFailure($"http_{(int)response.StatusCode}", timer.Elapsed);
+            {
+                var status = (int)response.StatusCode;
+                return new(null, $"http_{status}", status == 429 || status >= 500,
+                    status == 429 ? retryAfter : null, phases);
+            }
             if (response.Content.Headers.ContentLength > options.MaxResponseBytes)
                 throw new InvalidDataException("GTFS-RT response limit.");
+            var bodyWatch = Stopwatch.StartNew();
             await using var stream = await response.Content.ReadAsStreamAsync(budget.Token);
             using var buffer = new MemoryStream();
             var chunk = new byte[8192];
@@ -234,29 +309,32 @@ public sealed class GtfsRealtimeGpsClient(HttpClient http, Uri endpoint,
                     throw new InvalidDataException("GTFS-RT response limit.");
                 buffer.Write(chunk, 0, read);
             }
+            bodyWatch.Stop();
+            phases = phases with { BodyMs = bodyWatch.Elapsed.TotalMilliseconds, Bytes = buffer.Length };
+            var parseWatch = Stopwatch.StartNew();
             var parsed = GtfsRealtimeGpsParser.Parse(buffer.ToArray(), options, _clock.GetUtcNow(), diagnostics);
+            parseWatch.Stop();
+            phases = phases with { ParseMs = parseWatch.Elapsed.TotalMilliseconds };
             _etag = response.Headers.ETag?.ToString();
             _lastModified = response.Content.Headers.LastModified;
             if (response.Headers.CacheControl?.NoStore == true)
             {
                 _etag = null; _lastModified = null; _cacheMaxAge = null;
                 _last = new(false, null, "cache_not_reusable", timer.Elapsed, false);
-                return new(true, parsed, null, timer.Elapsed, false) { ReceivedAtUtc = _clock.GetUtcNow(), Acquisition = GtfsHttpAcquisition.Downloaded };
+                return new(new(true, parsed, null, timer.Elapsed, false) { ReceivedAtUtc = _clock.GetUtcNow(), Acquisition = GtfsHttpAcquisition.Downloaded }, null, false, null, phases);
             }
-            return _last = new(true, parsed, null, timer.Elapsed, false) { ReceivedAtUtc = _clock.GetUtcNow(), Acquisition = GtfsHttpAcquisition.Downloaded };
+            return new(_last = new(true, parsed, null, timer.Elapsed, false) { ReceivedAtUtc = _clock.GetUtcNow(), Acquisition = GtfsHttpAcquisition.Downloaded }, null, false, null, phases);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // The source's acquisition budget is also a caller cancellation here.
-            // Do not let the previous successful body masquerade as this failed attempt.
-            RecordFailure("acquisition_cancelled", timer.Elapsed);
-            throw;
-        }
-        catch (OperationCanceledException) { return RecordFailure("timeout", timer.Elapsed); }
-        catch (Exception ex) when (ex is HttpRequestException or IOException or InvalidDataException or InvalidProtocolBufferException)
-        { return RecordFailure("invalid_or_unavailable_feed", timer.Elapsed); }
-        finally { _gate.Release(); }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) { return new(null, "timeout", true, null, phases); }
+        catch (Exception ex) when (ex is HttpRequestException or IOException)
+        { return new(null, "invalid_or_unavailable_feed", true, null, phases); }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidProtocolBufferException)
+        { return new(null, "invalid_or_unavailable_feed", false, null, phases); }
     }
+
+    private sealed record AttemptOutcome(GtfsHttpSnapshot? Snapshot, string? Failure,
+        bool Transient, TimeSpan? RetryAfter, GtfsPhaseTimings Phases);
 
     private bool IdentifiesStoredResponse(HttpResponseMessage response)
     {
@@ -272,12 +350,12 @@ public sealed class GtfsRealtimeGpsClient(HttpClient http, Uri endpoint,
         return _etag is null && _lastModified is null;
     }
 
-    private GtfsHttpSnapshot RecordFailure(string reason, TimeSpan duration)
+    private GtfsHttpSnapshot RecordFailure(string reason, TimeSpan duration, GtfsPhaseTimings phases)
     {
         // A validator is only useful while its complete representation is retained.
         // Keep the already planned HTTP/cache/Retry-After deadline on failure.
         _etag = null;
         _lastModified = null;
-        return _last = new(false, null, reason, duration, false);
+        return _last = new(false, null, reason, duration, false) { Phases = phases };
     }
 }

@@ -48,6 +48,28 @@ public sealed class TransportHealthTests
         Assert.Equal(clock.Now, result.Sources.Brt.LastSuccessAt);
     }
 
+
+    [Fact]
+    public void TrainHealthIsOnDemandAndNeedsRepeatedProviderFailures()
+    {
+        var (clock, health) = Fixture();
+        health.Record(TransportFeed.Sppo, StatusFonteGps.Sucesso, clock.Now);
+        health.Record(TransportFeed.Brt, StatusFonteGps.Sucesso, clock.Now);
+        Assert.Equal("unknown", health.Capture().Sources.Trem.Status);
+        Assert.Equal("healthy", health.Capture().Status);
+        health.RecordProvider(TransportFeed.Trem, true);
+        clock.Advance(3600);
+        health.Record(TransportFeed.Sppo, StatusFonteGps.Sucesso, clock.Now);
+        health.Record(TransportFeed.Brt, StatusFonteGps.Sucesso, clock.Now);
+        Assert.Equal("healthy", health.Capture().Sources.Trem.Status);
+        for (var i = 0; i < 3; i++) health.RecordProvider(TransportFeed.Trem, false, "timeout");
+        var trem = health.Capture().Sources.Trem;
+        Assert.Equal("unavailable", trem.Status);
+        Assert.Equal("collection_timeout", trem.LastError);
+        health.RecordProvider(TransportFeed.Trem, true);
+        Assert.Equal("healthy", health.Capture().Sources.Trem.Status);
+    }
+
     [Fact]
     public void IsolatedFailureIsDegradedAndRecoveryClearsFailureStreak()
     {

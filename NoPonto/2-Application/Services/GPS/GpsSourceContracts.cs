@@ -87,7 +87,7 @@ public sealed class GpsSourcesOptions
     public string? BusFallbackSource { get; init; }
     public GpsBusSupportMode BusSupportMode { get; init; } = GpsBusSupportMode.FullFallback;
     public int BusFallbackProbeIntervalSeconds { get; init; } = 60;
-    public int BusFallbackTimeoutSeconds { get; init; } = 10;
+    public int BusFallbackTimeoutSeconds { get; init; } = 20;
     public string BrtPrimarySource { get; init; } = GpsSourceNames.BrtCurrent;
     public string[] BusShadowSources { get; init; } = [GpsSourceNames.Datario];
     public string[] BrtShadowSources { get; init; } = [GpsSourceNames.Datario];
@@ -118,20 +118,26 @@ public sealed class GpsSourceResolver : IGpsSourceResolver, IDisposable
                 && (!string.Equals(_options.BusPrimarySource, GpsSourceNames.ItsCurrent, StringComparison.OrdinalIgnoreCase)
                     || !string.Equals(_options.BusFallbackSource, GpsSourceNames.GtfsRealtimeBus, StringComparison.OrdinalIgnoreCase))))
             throw new InvalidOperationException("Hybrid BUS support requires ITS_CURRENT primary and GTFSRT_BUS support.");
-        if (string.Equals(_options.BusPrimarySource, GpsSourceNames.ItsCurrent, StringComparison.OrdinalIgnoreCase)
-            && !string.IsNullOrWhiteSpace(_options.BusFallbackSource))
+        if (!string.IsNullOrWhiteSpace(_options.BusFallbackSource)
+            && (string.Equals(_options.BusPrimarySource, GpsSourceNames.ItsCurrent, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(_options.BusPrimarySource, GpsSourceNames.GtfsRealtimeBus, StringComparison.OrdinalIgnoreCase)))
         {
             var fallback = Resolve(_options.BusFallbackSource, GpsModalNames.Bus, "fallback");
-            var supported = (string.Equals(fallback.Name, GpsSourceNames.GtfsRealtimeBus, StringComparison.OrdinalIgnoreCase)
+            var itsPrimary = string.Equals(_options.BusPrimarySource, GpsSourceNames.ItsCurrent, StringComparison.OrdinalIgnoreCase);
+            var supported = itsPrimary
+                ? (string.Equals(fallback.Name, GpsSourceNames.GtfsRealtimeBus, StringComparison.OrdinalIgnoreCase)
                     && fallback is ISnapshotGpsSource)
-                || (string.Equals(fallback.Name, GpsSourceNames.ZirixDirect, StringComparison.OrdinalIgnoreCase)
-                    && fallback is IWindowedGpsSource); // Retained only for existing explicit legacy consumers.
+                  || (string.Equals(fallback.Name, GpsSourceNames.ZirixDirect, StringComparison.OrdinalIgnoreCase)
+                    && fallback is IWindowedGpsSource)
+                : string.Equals(fallback.Name, GpsSourceNames.ZirixDirect, StringComparison.OrdinalIgnoreCase)
+                    && fallback is IWindowedGpsSource;
             if (!supported || _options.BusFallbackProbeIntervalSeconds is < 10 or > 600
                 || _options.BusFallbackTimeoutSeconds is < 1 or > 90
                 || Resolve(_options.BusPrimarySource, GpsModalNames.Bus, "primária") is not ISnapshotGpsSource primary)
-                throw new InvalidOperationException("ITS BUS fallback requires GTFSRT_BUS snapshot (or explicit legacy ZIRIX_DIRECT window) and valid acquisition limits.");
-            // Validate opt-in, speed unit and crosswalk before starting ITS. A configured
-            // but unusable backup must fail selection, not remain hidden until an outage.
+                throw new InvalidOperationException("BUS fallback requires a supported snapshot primary, GTFSRT_BUS support for ITS or ZIRIX_DIRECT window for GTFS, and valid acquisition limits.");
+            // Validate opt-in, speed unit and crosswalk before starting. A configured
+            // but unusable source must fail selection, not remain hidden until an outage.
+            if (primary is GtfsRealtimeGpsSource primaryGtfs) primaryGtfs.RequireOperational(GpsModalNames.Bus);
             if (fallback is GtfsRealtimeGpsSource gtfs) gtfs.RequireOperational(GpsModalNames.Bus);
             _busWithFallback = new ItsFallbackGpsSource(primary, fallback, _options, clock ?? TimeProvider.System, logger,
                 lifetime?.ApplicationStopping ?? default, itsOptions?.Value);

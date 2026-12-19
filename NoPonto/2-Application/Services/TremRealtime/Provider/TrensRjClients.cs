@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Options;
 using NoPonto.Application.TremRealtime.Contracts;
 using NoPonto.Application.TremRealtime.Options;
+using NoPonto.Application.Health;
 
 namespace NoPonto.Application.TremRealtime.Provider;
 
@@ -17,7 +18,7 @@ public interface ITrensRjPlanClient
     Task<TrensRjClientResult<TrensRjPlanResponse>> PlanAsync(TrensRjPlanRequest request, CancellationToken cancellationToken = default);
 }
 
-public sealed class TrensRjRealtimeClient(HttpClient http, IOptions<TremRealtimeOptions> options, ITrensRjRequestBudget budget, ITremPairSingleFlight singleFlight, TremRealtimeMetrics metrics, ILogger<TrensRjRealtimeClient> logger) : ITrensRjRealtimeClient
+public sealed class TrensRjRealtimeClient(HttpClient http, IOptions<TremRealtimeOptions> options, ITrensRjRequestBudget budget, ITremPairSingleFlight singleFlight, TremRealtimeMetrics metrics, ILogger<TrensRjRealtimeClient> logger, TransportSourceHealth? health = null) : ITrensRjRealtimeClient
 {
     public Task<TrensRjClientResult<TrensRjNextEnvelope>> GetNextAsync(TremSentinelPairKey pair, CancellationToken cancellationToken = default)
     {
@@ -35,11 +36,11 @@ public sealed class TrensRjRealtimeClient(HttpClient http, IOptions<TremRealtime
         var result = await TrensRjHttp.ReadAsync<TrensRjNextEnvelope>(http, () => http.GetAsync(path, CancellationToken.None));
         if (result.Status == TrensRjClientStatus.Success && result.Value?.NoService == true) result = result with { Status = TrensRjClientStatus.NoService, Value = null };
         else if (result.Status == TrensRjClientStatus.Success && result.Value?.Departures is null) result = result with { Status = TrensRjClientStatus.InvalidPayload, Value = null };
-        metrics.Result(result.Status); return result;
+        metrics.Result(result.Status); TrensRjHealth.Record(health, result.Status, result.Diagnostic); return result;
     }
 }
 
-public sealed class TrensRjPlanClient(HttpClient http, IOptions<TremRealtimeOptions> options, ITrensRjRequestBudget budget, TremRealtimeMetrics metrics, ILogger<TrensRjPlanClient> logger) : ITrensRjPlanClient
+public sealed class TrensRjPlanClient(HttpClient http, IOptions<TremRealtimeOptions> options, ITrensRjRequestBudget budget, TremRealtimeMetrics metrics, ILogger<TrensRjPlanClient> logger, TransportSourceHealth? health = null) : ITrensRjPlanClient
 {
     public async Task<TrensRjClientResult<TrensRjPlanResponse>> PlanAsync(TrensRjPlanRequest request, CancellationToken cancellationToken = default)
     {
@@ -49,7 +50,22 @@ public sealed class TrensRjPlanClient(HttpClient http, IOptions<TremRealtimeOpti
         if (lease is null) { metrics.Result(TrensRjClientStatus.RateLimited); return new(TrensRjClientStatus.RateLimited, Diagnostic: "local_budget"); }
         var result = await TrensRjHttp.ReadAsync<TrensRjPlanResponse>(http, () => http.PostAsJsonAsync("/trips/plan", request, cancellationToken));
         if (result.Status == TrensRjClientStatus.Success && result.Value?.Options is null) result = result with { Status = TrensRjClientStatus.InvalidPayload, Value = null };
-        metrics.Result(result.Status); return result;
+        metrics.Result(result.Status); TrensRjHealth.Record(health, result.Status, result.Diagnostic); return result;
+    }
+}
+
+internal static class TrensRjHealth
+{
+    // Orcamento local e recurso desligado nao sao queda do provedor.
+    public static void Record(TransportSourceHealth? health, TrensRjClientStatus status, string? diagnostic)
+    {
+        if (health is null || diagnostic == "local_budget") return;
+        if (status is TrensRjClientStatus.Success or TrensRjClientStatus.NoService)
+            health.RecordProvider(TransportFeed.Trem, true);
+        else if (status is TrensRjClientStatus.Timeout or TrensRjClientStatus.ProviderError
+            or TrensRjClientStatus.InvalidPayload or TrensRjClientStatus.RateLimited)
+            health.RecordProvider(TransportFeed.Trem, false,
+                status == TrensRjClientStatus.Timeout ? "timeout" : "provider_unavailable");
     }
 }
 

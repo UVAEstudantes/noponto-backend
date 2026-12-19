@@ -306,7 +306,7 @@ public sealed class GtfsRealtimeGpsTests(ITestOutputHelper output)
         var client = Client(handler);
         var first = await client.ReadAsync(default); var second = await client.ReadAsync(default);
         Assert.False(first.Success); Assert.Equal($"http_{status}", first.Failure);
-        Assert.True(second.Reused); Assert.Equal(1, handler.Calls);
+        Assert.True(second.Reused); Assert.Equal(status == 429 ? 1 : 2, handler.Calls);
     }
 
     [Fact]
@@ -323,7 +323,7 @@ public sealed class GtfsRealtimeGpsTests(ITestOutputHelper output)
     public async Task TimeoutAndCallerCancellationRemainDistinct()
     {
         var handler = new Handler(async (_, ct) => { await Task.Delay(Timeout.Infinite, ct); return Response(Feed()); });
-        var client = Client(handler, new GtfsRealtimeGpsOptions { TimeoutSeconds = 1 });
+        var client = Client(handler, new GtfsRealtimeGpsOptions { TimeoutSeconds = 1, AcquisitionTimeoutSeconds = 1, RetryDelayMilliseconds = 0 });
         Assert.Equal("timeout", (await client.ReadAsync(default)).Failure);
         using var cancel = new CancellationTokenSource(); cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.ReadAsync(cancel.Token));
@@ -434,7 +434,106 @@ public sealed class GtfsRealtimeGpsTests(ITestOutputHelper output)
         Assert.Equal(StatusFonteGps.Falha,(await bus.ReadAsync(default)).Status);
         Assert.Equal(StatusFonteGps.Falha,(await brt.ReadAsync(default)).Status);
         Assert.Equal(0,legacyBus.Calls); Assert.Equal(0,legacyBrt.Calls); Assert.Equal(0,lookup.Calls);
-        Assert.Equal(2,handler.Calls);
+        Assert.Equal(4,handler.Calls); // uma repeticao curta por modal
+    }
+
+    [Fact]
+    public async Task TransientHttpFailureRetriesOnceWithinSameCycle()
+    {
+        var calls = 0;
+        var handler = new Handler((_, _) => Task.FromResult(++calls == 1
+            ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+            : Response(Feed())));
+        var client = Client(handler, new GtfsRealtimeGpsOptions { RetryDelayMilliseconds = 0 });
+        var result = await client.ReadAsync(default);
+        Assert.True(result.Success); Assert.Equal(2, handler.Calls);
+        Assert.Equal(2, result.Phases.Attempts); Assert.True(result.Phases.Bytes > 0);
+    }
+
+    [Fact]
+    public async Task CrosswalkFailureDoesNotRecordGtfsSuccess()
+    {
+        var options = new GtfsRealtimeGpsOptions { BusEnabled = true,
+            BusSpeedUnit = GtfsSpeedUnit.KilometresPerHour, CrosswalkValidated = true,
+            RetryDelayMilliseconds = 0 };
+        var health = new NoPonto.Application.Health.TransportSourceHealth(new Clock(),
+            Microsoft.Extensions.Options.Options.Create(new NoPonto.Application.Health.HealthStatusOptions { WarmupSeconds = 0 }));
+        var source = new GtfsRealtimeGpsSource(GpsModalNames.Bus,
+            Client(new Handler((_, _) => Task.FromResult(Response(Feed()))), options),
+            new FailingLookup(), options, NullLogger<GtfsRealtimeGpsSource>.Instance, health: health);
+        var result = await source.ReadAsync(default);
+        Assert.Equal(StatusFonteGps.Falha, result.Status);
+        Assert.Equal("crosswalk_unavailable", result.FailureReason);
+        var gtfs = health.Capture().Providers.GtfsRt;
+        Assert.Null(gtfs.LastSuccessAt); Assert.Equal("crosswalk_unavailable", gtfs.LastError);
+    }
+
+
+    [Fact]
+    public async Task CrosswalkCachePreservesAmbiguityAndExpiresAbsenceFirst()
+    {
+        var clock = new Clock();
+        var queries = new List<string[]>();
+        var lookup = new GtfsRealtimeRouteLookup((ids, _) =>
+        {
+            queries.Add(ids);
+            IReadOnlyList<GtfsRouteMapping> found = ids.Contains("a")
+                ? [new("a", Guid.NewGuid(), "006", false), new("a", Guid.NewGuid(), "007", false)]
+                : [];
+            return Task.FromResult(found);
+        }, clock);
+        Assert.Equal(2, (await lookup.FindAsync(["a", "b"], default)).Count);
+        Assert.Equal(2, (await lookup.FindAsync(["a", "b"], default)).Count);
+        Assert.Single(queries);
+        clock.Now = clock.Now.AddMinutes(2);
+        Assert.Equal(2, (await lookup.FindAsync(["a", "b"], default)).Count);
+        Assert.Equal(["b"], queries[^1]);
+        clock.Now = clock.Now.AddMinutes(9);
+        await lookup.FindAsync(["a"], default);
+        Assert.Equal(["a"], queries[^1]);
+    }
+
+    [Fact]
+    public async Task GtfsPrimaryCanUseZirixWindowAsExplicitFallback()
+    {
+        var primary = new FakeSnapshot(GpsSourceNames.GtfsRealtimeBus,
+            new(StatusFonteGps.Falha, [], TimeSpan.Zero, "timeout"));
+        var observation = new GpsObservation { VehicleId = "A12345", Latitude = -22.9,
+            Longitude = -43.2, GpsTimestamp = Now, ServiceCode = "838",
+            Source = GpsSourceNames.ZirixDirect, Provider = "ZIRIX" };
+        var fallback = new FakeWindow(GpsSourceNames.ZirixDirect,
+            new(StatusFonteGps.Sucesso, [observation, observation], TimeSpan.Zero));
+        var resolver = new GpsSourceResolver([primary, fallback],
+            Microsoft.Extensions.Options.Options.Create(new GpsSourcesOptions {
+                BusPrimarySource = GpsSourceNames.GtfsRealtimeBus,
+                BusFallbackSource = GpsSourceNames.ZirixDirect }));
+        var source = Assert.IsAssignableFrom<IStatusGpsSource>(resolver.GetPrimary(GpsModalNames.Bus));
+        var result = await source.GetResultAsync(default);
+        Assert.True(result.FallbackUsed); Assert.Single(result.Observations);
+        Assert.Equal(1, primary.Calls); Assert.Equal(1, fallback.Calls);
+    }
+
+    private sealed class FakeSnapshot(string name, GpsSourceReadResult result) : ISnapshotGpsSource
+    {
+        public string Name => name; public int Calls;
+        public Task<IReadOnlyList<GpsObservation>> GetPositionsAsync(CancellationToken ct)
+            => Task.FromResult(result.Observations);
+        public Task<GpsSourceReadResult> GetResultAsync(CancellationToken ct)
+        { Calls++; return Task.FromResult(result); }
+    }
+
+    private sealed class FakeWindow(string name, GpsSourceReadResult result) : IWindowedGpsSource
+    {
+        public string Name => name; public int Calls;
+        public Task<IReadOnlyList<GpsObservation>> GetPositionsAsync(CancellationToken ct)
+            => Task.FromResult(result.Observations);
+        public Task<GpsSourceReadResult> GetPositionsAsync(DateTimeOffset from, DateTimeOffset to, CancellationToken ct)
+        { Calls++; return Task.FromResult(result); }
+    }
+    private sealed class FailingLookup : IGtfsRealtimeRouteLookup
+    {
+        public Task<IReadOnlyList<GtfsRouteMapping>> FindAsync(string[] ids, CancellationToken ct)
+            => throw new IOException("fixture");
     }
     private sealed class ForbiddenLegacy(string name) : IGpsSource
     {
