@@ -8,6 +8,7 @@ public static class GpsSourceNames
     public const string Datario = "DATARIO";
     public const string ItsCurrent = "ITS_CURRENT";
     public const string GtfsRealtimeBus = "GTFSRT_BUS";
+    public const string GtfsRealtimeBrt = "GTFSRT_BRT";
     public const string BrtCurrent = "BRT_CURRENT";
 }
 
@@ -82,15 +83,15 @@ public enum GpsBusSupportMode { FullFallback, Hybrid }
 public sealed class GpsSourcesOptions
 {
     public const string Section = "GpsSources";
-    public string BusPrimarySource { get; init; } = GpsSourceNames.ZirixDirect;
+    public string BusPrimarySource { get; init; } = GpsSourceNames.GtfsRealtimeBus;
     // Shadows are diagnostic only; fallback is an explicit operational opt-in.
     public string? BusFallbackSource { get; init; }
     public GpsBusSupportMode BusSupportMode { get; init; } = GpsBusSupportMode.FullFallback;
     public int BusFallbackProbeIntervalSeconds { get; init; } = 60;
     public int BusFallbackTimeoutSeconds { get; init; } = 20;
-    public string BrtPrimarySource { get; init; } = GpsSourceNames.BrtCurrent;
-    public string[] BusShadowSources { get; init; } = [GpsSourceNames.Datario];
-    public string[] BrtShadowSources { get; init; } = [GpsSourceNames.Datario];
+    public string BrtPrimarySource { get; init; } = GpsSourceNames.GtfsRealtimeBrt;
+    public string[] BusShadowSources { get; init; } = [];
+    public string[] BrtShadowSources { get; init; } = [];
 }
 
 public interface IGpsSourceResolver
@@ -111,6 +112,15 @@ public sealed class GpsSourceResolver : IGpsSourceResolver, IDisposable
     {
         _sources = sources.ToDictionary(x => x.Name, StringComparer.OrdinalIgnoreCase);
         _options = options.Value;
+        // Fontes descontinuadas pela prefeitura nao entram em nenhum caminho
+        // ligavel: primaria, fallback ou shadow.
+        foreach (var name in new[] { _options.BusPrimarySource, _options.BrtPrimarySource,
+                     _options.BusFallbackSource ?? "" }
+                     .Concat(_options.BusShadowSources).Concat(_options.BrtShadowSources))
+            if (string.Equals(name, GpsSourceNames.ZirixDirect, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(name, GpsSourceNames.BrtCurrent, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException(
+                    $"Fonte GPS '{name}' descontinuada; use ITS_CURRENT, GTFSRT_BUS ou GTFSRT_BRT.");
         if (_options.BusSupportMode == GpsBusSupportMode.Hybrid && itsOptions is not null && !itsOptions.Value.IsValid())
             throw new InvalidOperationException("Invalid ITS acquisition limits.");
         if (!Enum.IsDefined(_options.BusSupportMode)
@@ -123,18 +133,16 @@ public sealed class GpsSourceResolver : IGpsSourceResolver, IDisposable
                 || string.Equals(_options.BusPrimarySource, GpsSourceNames.GtfsRealtimeBus, StringComparison.OrdinalIgnoreCase)))
         {
             var fallback = Resolve(_options.BusFallbackSource, GpsModalNames.Bus, "fallback");
-            var itsPrimary = string.Equals(_options.BusPrimarySource, GpsSourceNames.ItsCurrent, StringComparison.OrdinalIgnoreCase);
-            var supported = itsPrimary
-                ? (string.Equals(fallback.Name, GpsSourceNames.GtfsRealtimeBus, StringComparison.OrdinalIgnoreCase)
-                    && fallback is ISnapshotGpsSource)
-                  || (string.Equals(fallback.Name, GpsSourceNames.ZirixDirect, StringComparison.OrdinalIgnoreCase)
-                    && fallback is IWindowedGpsSource)
-                : string.Equals(fallback.Name, GpsSourceNames.ZirixDirect, StringComparison.OrdinalIgnoreCase)
-                    && fallback is IWindowedGpsSource;
+            // Pares suportados, so APIs ativas: ITS com apoio GTFS (hibrida ou
+            // fallback completo) e GTFS com fallback ITS.
+            var supported = fallback is ISnapshotGpsSource
+                && !string.Equals(fallback.Name, _options.BusPrimarySource, StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(fallback.Name, GpsSourceNames.GtfsRealtimeBus, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(fallback.Name, GpsSourceNames.ItsCurrent, StringComparison.OrdinalIgnoreCase));
             if (!supported || _options.BusFallbackProbeIntervalSeconds is < 10 or > 600
                 || _options.BusFallbackTimeoutSeconds is < 1 or > 90
                 || Resolve(_options.BusPrimarySource, GpsModalNames.Bus, "primária") is not ISnapshotGpsSource primary)
-                throw new InvalidOperationException("BUS fallback requires a supported snapshot primary, GTFSRT_BUS support for ITS or ZIRIX_DIRECT window for GTFS, and valid acquisition limits.");
+                throw new InvalidOperationException("BUS fallback requires ITS_CURRENT and GTFSRT_BUS as the snapshot pair and valid acquisition limits.");
             // Validate opt-in, speed unit and crosswalk before starting. A configured
             // but unusable source must fail selection, not remain hidden until an outage.
             if (primary is GtfsRealtimeGpsSource primaryGtfs) primaryGtfs.RequireOperational(GpsModalNames.Bus);

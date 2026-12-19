@@ -83,12 +83,6 @@ var builder = WebApplication.CreateBuilder(args);
 var externalApiEndpoints = new ExternalApiEndpoints(builder.Configuration);
 builder.Services.AddSingleton(externalApiEndpoints);
 
-var gpsApiBaseUrl = builder.Configuration["GPS:API:BASE_URL"]
-    ?? "https://dados.mobilidade.rio/sppo/zirix/gps";
-
-if (!Uri.TryCreate(gpsApiBaseUrl, UriKind.Absolute, out var gpsApiBaseUri))
-    throw new Exception("Configuração GPS__API__BASE_URL inválida.");
-
 var gpsHttpTimeoutSeconds = GetOptionalPositiveInt(
     builder.Configuration["GPS:HTTP_TIMEOUT_SECONDS"],
     defaultValue: 15,
@@ -300,39 +294,6 @@ builder.Services.AddHttpClient<ITrensRjPlanClient, TrensRjPlanClient>((services,
 // HTTP CLIENTS
 // --------------------------------------------------------------------
 
-// GPS SPPO
-builder.Services.AddHttpClient<GpsSppoClient>(client =>
-{
-    client.BaseAddress = gpsApiBaseUri;
-    // O timeout SPPO pertence ao coletor dedicado. O handler tipado nao deve
-    // encerrar a transferencia antes do budget proprio configurado nele.
-    client.Timeout = Timeout.InfiniteTimeSpan;
-})
-.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-{
-    AutomaticDecompression =
-        System.Net.DecompressionMethods.GZip |
-        System.Net.DecompressionMethods.Deflate |
-        System.Net.DecompressionMethods.Brotli
-});
-
-// GPS BRT
-var brtApiBaseUrl = builder.Configuration["GPS:BRT:BASE_URL"]
-    ?? "https://dados.mobilidade.rio/gps/brt";
-
-builder.Services.AddHttpClient<GpsBrtClient>(client =>
-{
-    client.BaseAddress = new Uri(brtApiBaseUrl);
-    client.Timeout = TimeSpan.FromSeconds(gpsHttpTimeoutSeconds);
-})
-.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
-{
-    AutomaticDecompression =
-        System.Net.DecompressionMethods.GZip |
-        System.Net.DecompressionMethods.Deflate |
-        System.Net.DecompressionMethods.Brotli
-});
-
 // Shared Data.Rio contract. ITS_CURRENT opts into bounded acquisition; DATARIO keeps its legacy path.
 builder.Services.AddHttpClient<GpsDatarioClient>(client =>
 {
@@ -355,8 +316,6 @@ builder.Services
     .Validate(options => !string.IsNullOrWhiteSpace(options.BrtPrimarySource),
         "GpsSources:BrtPrimarySource é obrigatório.")
     .ValidateOnStart();
-builder.Services.AddSingleton<ZirixGpsSource>();
-builder.Services.AddSingleton<BrtCurrentGpsSource>();
 builder.Services.AddSingleton<DatarioGpsSource>();
 builder.Services.AddOptions<ItsCurrentOptions>()
     .Bind(builder.Configuration.GetSection(ItsCurrentOptions.Section))
@@ -364,8 +323,6 @@ builder.Services.AddOptions<ItsCurrentOptions>()
     .ValidateOnStart();
 builder.Services.AddSingleton<ItsCurrentGpsSource>();
 builder.Services.AddSingleton<IGpsSource>(sp => sp.GetRequiredService<ItsCurrentGpsSource>());
-builder.Services.AddSingleton<IGpsSource>(sp => sp.GetRequiredService<ZirixGpsSource>());
-builder.Services.AddSingleton<IGpsSource>(sp => sp.GetRequiredService<BrtCurrentGpsSource>());
 builder.Services.AddSingleton<IGpsSource>(sp => sp.GetRequiredService<DatarioGpsSource>());
 builder.Services.AddSingleton<IGpsSourceResolver, GpsSourceResolver>();
 
