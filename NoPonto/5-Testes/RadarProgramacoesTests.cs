@@ -133,4 +133,25 @@ public sealed class RadarProgramacoesTests
         Assert.Equal(instalacao, RadarAvisoPrevioToken.Validar(
             protector, silenciar, programacao, ocorrencia, Now));
     }
+
+    [Fact]
+    public void TokenPararSoEncerraAPropriaSessaoDentroDaValidade()
+    {
+        using var protector = new RadarTokenProtector();
+        var instalacao = Guid.NewGuid();
+        var sessao = Guid.NewGuid();
+        var expira = Now.AddHours(1);
+        var token = RadarPararToken.Criar(protector, instalacao, sessao, expira);
+        Assert.Equal(instalacao, RadarPararToken.Validar(protector, token, sessao, Now));
+        // Outra sessao, outra chave, expirado ou adulterado: invalido.
+        Assert.Null(RadarPararToken.Validar(protector, token, Guid.NewGuid(), Now));
+        using var outraChave = new RadarTokenProtector();
+        Assert.Null(RadarPararToken.Validar(outraChave, token, sessao, Now));
+        Assert.Null(RadarPararToken.Validar(protector, token, sessao, expira));
+        Assert.Null(RadarPararToken.Validar(protector, token + "x", sessao, Now));
+        Assert.Null(RadarPararToken.Validar(protector, null, sessao, Now));
+        // Token do aviso previo nao para sessao, mesmo com os mesmos ids.
+        var silenciar = RadarAvisoPrevioToken.Criar(protector, instalacao, sessao, Now);
+        Assert.Null(RadarPararToken.Validar(protector, silenciar, sessao, Now));
+    }
 }

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using NoPonto.Application.Radar;
 using NoPonto.API.Middlewares;
 
@@ -66,4 +67,21 @@ public sealed class RadarController(IRadarService service) : ControllerBase
         await service.EncerrarAsync(Credential, sessaoId, ct);
         return NoContent();
     }
+
+    /// <summary>Parar radar pelo botão da notificação, sem credencial: token assinado de escopo único da sessão.</summary>
+    [HttpPost("sessao/{sessaoId:guid}/parar-assinado")]
+    public async Task<IActionResult> PararAssinado(Guid sessaoId,
+        [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RadarPararAssinadoRequest? request,
+        CancellationToken ct)
+    {
+        await service.EncerrarAssinadoAsync(sessaoId, request?.Token, ct);
+        return NoContent();
+    }
+}
+
+// Token do parar assinado; ToString redigido para nao ir a log.
+public sealed record RadarPararAssinadoRequest
+{
+    public string Token { get; init; } = "";
+    public override string ToString() => "RadarPararAssinadoRequest(redacted)";
 }
