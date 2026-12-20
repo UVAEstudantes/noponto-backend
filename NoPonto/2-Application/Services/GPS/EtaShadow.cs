@@ -33,6 +33,15 @@ public sealed class EtaShadowOptions
     public int IntervaloCapturaSegundos { get; set; } = 60;
     public int OrcamentoMb { get; set; } = 250;
     public int FlushSegundos { get; set; } = 60;
+    // Coleta automatica: worker consulta paradas em rotacao pelo mesmo
+    // caminho da folha de chegadas, sem depender de usuario olhando parada.
+    // Orcamento de paradas por ciclo pensado para o servidor caseiro: cada
+    // parada consultada captura os veiculos a caminho dela, entao poucas
+    // paradas por minuto ja geram amostra de sobra sem saturar pendentes.
+    public bool ColetaAutomatica { get; set; } = true;
+    public int IntervaloColetaSegundos { get; set; } = 60;
+    public int MaxParadasPorCiclo { get; set; } = 8;
+    public int OrcamentoCicloSegundos { get; set; } = 20;
     // Marcado na subida quando Enabled veio ligado com limite invalido, para
     // a leitura admin distinguir desligado de configuracao recusada.
     public bool ConfiguracaoInvalida { get; set; }
@@ -46,6 +55,9 @@ public sealed class EtaShadowOptions
         && IntervaloCapturaSegundos is >= 5 and <= 3600
         && OrcamentoMb is >= 1 and <= 4096
         && FlushSegundos is >= 10 and <= 3600
+        && IntervaloColetaSegundos is >= 15 and <= 3600
+        && MaxParadasPorCiclo is >= 1 and <= 64
+        && OrcamentoCicloSegundos is >= 5 and <= 120
         && LinhasAmostradas is { Length: <= 100 };
 }
 
@@ -89,6 +101,9 @@ public sealed class EtaShadowService(EtaShadowOptions options)
     private int _ultimoFlushCelulas;
     private long _totalFlushes, _ultimoTamanhoBytes;
     private string? _ultimoErroFlushTipo;
+    private long _coletaCiclos, _coletaParadas, _coletaFalhas;
+    private int _paradasUltimoCicloColeta;
+    private DateTimeOffset? _ultimoCicloColetaEm;
 
     public bool Ativo => options.Enabled && options.Valid() && !_paradoPorTeto;
     public bool ParadoPorTeto => _paradoPorTeto;
@@ -118,6 +133,20 @@ public sealed class EtaShadowService(EtaShadowOptions options)
         }
     }
 
+    // Foto da coleta automatica para a leitura admin mostrar se o worker
+    // esta consultando paradas sozinho, sem depender de uso do app.
+    public void RegistrarColetaAutomatica(DateTimeOffset agora, int paradas, int falhas)
+    {
+        lock (_gate)
+        {
+            _coletaCiclos++;
+            _coletaParadas += paradas;
+            _coletaFalhas += falhas;
+            _paradasUltimoCicloColeta = paradas;
+            _ultimoCicloColetaEm = agora;
+        }
+    }
+
     // Foto do estado em memoria para a leitura admin mostrar se a coleta
     // esta viva antes mesmo do proximo flush gravar no banco.
     public EtaShadowEstadoProcesso Estado()
@@ -141,7 +170,9 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 _fechadasProcesso, _semDesfechoProcesso, _ultimaCapturaEm,
                 _ultimoFechamentoEm, _ultimaExpiracaoEm, _ultimaObservacaoIdentidadeEm,
                 _ultimoFlushEm, _ultimoFlushCelulas, _totalFlushes, _ultimoTamanhoBytes,
-                _ultimoErroFlushEm, _ultimoErroFlushTipo);
+                _ultimoErroFlushEm, _ultimoErroFlushTipo,
+                _coletaCiclos, _coletaParadas, _coletaFalhas,
+                _paradasUltimoCicloColeta, _ultimoCicloColetaEm);
         }
     }
 
@@ -378,7 +409,9 @@ public sealed record EtaShadowEstadoProcesso(
     DateTimeOffset? UltimoFechamentoEm, DateTimeOffset? UltimaExpiracaoEm,
     DateTimeOffset? UltimaObservacaoIdentidadeEm, DateTimeOffset? UltimoFlushEm,
     int UltimoFlushCelulas, long TotalFlushes, long UltimoTamanhoBytes,
-    DateTimeOffset? UltimoErroFlushEm, string? UltimoErroFlushTipo);
+    DateTimeOffset? UltimoErroFlushEm, string? UltimoErroFlushTipo,
+    long ColetaCiclos, long ColetaParadas, long ColetaFalhas,
+    int ParadasUltimoCicloColeta, DateTimeOffset? UltimoCicloColetaEm);
 
 // Totais derivados das celulas gravadas. Percentuais em 0-100; nulo quando o
 // denominador ainda nao existe, para nao fingir zero onde nao ha amostra.
