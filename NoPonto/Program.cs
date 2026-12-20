@@ -261,6 +261,8 @@ builder.Services.AddOptions<NoPonto.Application.Health.HealthStatusOptions>()
     .Bind(builder.Configuration.GetSection(NoPonto.Application.Health.HealthStatusOptions.Section))
     .Validate(o => o.IsValid(), "Invalid health status limits.").ValidateOnStart();
 builder.Services.AddSingleton<NoPonto.Application.Health.TransportSourceHealth>();
+builder.Services.AddSingleton<NoPonto.Application.Health.FontesHistoricoService>();
+builder.Services.AddHostedService<NoPonto.Application.Services.BackgroundServices.FontesHistoricoWorker>();
 builder.Services.AddSingleton<NoPonto.Application.Health.BackendReadiness>();
 builder.Services.AddHealthChecks()
     .AddCheck<NoPonto.Data.Health.PostgresReadinessCheck>("postgres", tags: ["ready"])

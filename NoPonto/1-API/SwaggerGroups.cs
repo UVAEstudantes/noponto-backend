@@ -17,6 +17,7 @@ internal static class SwaggerGroups
                 "AdminAvisos" => ["Admin · Avisos"],
                 "AdminReportes" => ["Admin · Reportes"],
                 "AdminServidor" => ["Admin · Servidor"],
+                "AdminPainel" => ["Admin · Painel"],
                 _ => ["Administração"]
             };
         }
