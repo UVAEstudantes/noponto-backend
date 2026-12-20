@@ -39,6 +39,7 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
                 shadow.Options.AmostraOutrasLinhasPercentual,
                 shadow.Options.IntervaloCapturaSegundos,
                 shadow.Options.HorizonteMaximoMinutos),
+            ColetaAutomaticaDto.De(estado, shadow.Options),
             EtaShadowTotais.De(celulas),
             PorLinha(celulas), PorHorizonte(celulas)));
     }
@@ -60,7 +61,8 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
         return Ok(new EtaShadowResumoDto(
             DateTimeOffset.UtcNow, Limpar(linha), estado.Ativo, estado.MotivoInativo,
             estado.Pendentes, estado.UltimoFlushEm, estado.UltimaCapturaEm,
-            estado.UltimoFechamentoEm,
+            estado.UltimoFechamentoEm, shadow.Options.ColetaAutomatica,
+            estado.UltimoCicloColetaEm, estado.ParadasUltimoCicloColeta,
             Math.Round(armazenamento.TamanhoBytes / 1024.0 / 1024.0, 3),
             shadow.Options.OrcamentoMb,
             totais.Capturadas, totais.SemPrevisao, totais.Fechadas, totais.SemDesfecho,
@@ -198,8 +200,23 @@ public sealed record EtaShadowVisaoGeralDto(
     DateTimeOffset GeradoEm, string? LinhaFiltrada, bool Ativo, bool ParadoPorTeto,
     int Pendentes, long DescartesOverflow, int OrcamentoMb, EstadoDto Estado,
     MemoriaDto Memoria, FlushDto Flush, ArmazenamentoDto Armazenamento,
-    AmostragemDto Amostragem, EtaShadowTotais Totais,
+    AmostragemDto Amostragem, ColetaAutomaticaDto ColetaAutomatica,
+    EtaShadowTotais Totais,
     IReadOnlyList<ResumoChaveDto> PorLinha, IReadOnlyList<ResumoChaveDto> PorHorizonte);
+
+// Coleta automatica: worker consultando paradas em rotacao sozinho, sem
+// depender de usuario abrindo parada no app.
+public sealed record ColetaAutomaticaDto(
+    bool Habilitada, int IntervaloSegundos, int MaxParadasPorCiclo,
+    long CiclosDesdeInicio, long ParadasConsultadasDesdeInicio,
+    long FalhasDesdeInicio, int ParadasUltimoCiclo,
+    DateTimeOffset? UltimoCicloEm)
+{
+    public static ColetaAutomaticaDto De(EtaShadowEstadoProcesso e, EtaShadowOptions opcoes) => new(
+        opcoes.ColetaAutomatica, opcoes.IntervaloColetaSegundos,
+        opcoes.MaxParadasPorCiclo, e.ColetaCiclos, e.ColetaParadas,
+        e.ColetaFalhas, e.ParadasUltimoCicloColeta, e.UltimoCicloColetaEm);
+}
 
 public sealed record EstadoDto(
     DateTimeOffset IniciadoEm, bool Ativo, bool Habilitado, bool ConfiguracaoValida,
@@ -259,7 +276,9 @@ public sealed record ResumoChaveDto(string Chave, int Celulas, EtaShadowTotais T
 public sealed record EtaShadowResumoDto(
     DateTimeOffset GeradoEm, string? LinhaFiltrada, bool Ativo, string? MotivoInativo,
     int Pendentes, DateTimeOffset? UltimoFlushEm, DateTimeOffset? UltimaCapturaEm,
-    DateTimeOffset? UltimoFechamentoEm, double TamanhoMb, int OrcamentoMb,
+    DateTimeOffset? UltimoFechamentoEm, bool ColetaAutomatica,
+    DateTimeOffset? UltimoCicloColetaEm, int ParadasUltimoCicloColeta,
+    double TamanhoMb, int OrcamentoMb,
     long Capturadas, long SemPrevisao, long Fechadas, long SemDesfecho,
     double? CoberturaPercentual, double? ErroMedioMinutos,
     double? ErroAbsolutoMedioMinutos, double? Acerto2MinPercentual,
