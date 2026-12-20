@@ -24,6 +24,10 @@ public sealed class EtaShadowWorker(EtaShadowService shadow, EtaShadowRepository
                 var celulas = shadow.Drenar();
                 if (celulas.Count > 0)
                     await repository.GravarAsync(celulas, stoppingToken);
+                var serie = shadow.DrenarSerie();
+                if (serie.Count > 0)
+                    await repository.GravarSerieAsync(serie, stoppingToken);
+                await repository.PodarSerieAsync(shadow.Options.SerieRetencaoDias, stoppingToken);
                 var tamanho = await repository.TamanhoBytesAsync(stoppingToken);
                 shadow.RegistrarFlush(DateTimeOffset.UtcNow, celulas.Count, tamanho);
                 if (tamanho > (long)shadow.Options.OrcamentoMb * 1024 * 1024

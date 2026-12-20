@@ -244,4 +244,29 @@ public sealed class EtaShadowTests
         Assert.Equal(8, estado.ParadasUltimoCicloColeta);
         Assert.Equal(Agora, estado.UltimoCicloColetaEm);
     }
+
+    [Fact]
+    public void SerieAgrupaPorHoraDoRioEHistogramaFechaP90()
+    {
+        var servico = Servico();
+        servico.Capturar([Evento(Agora.AddMinutes(9))], Agora);
+        servico.Fechar([Passagem(Agora.AddMinutes(11))]);
+        var ponto = Assert.Single(servico.DrenarSerie(),
+            p => p.Horizonte == "5-10");
+        // 12:00 UTC e 09:00 no Rio; o balde comeca as 09:00 Rio = 12:00 UTC.
+        Assert.Equal(Agora, ponto.HoraInicioUtc);
+        Assert.Equal(1, ponto.Capturadas);
+        Assert.Equal(1, ponto.Fechadas);
+        Assert.Equal(1, ponto.HistogramaErroAbsoluto.Sum());
+        Assert.Equal(120, EtaShadowSeriePonto.P90(ponto.HistogramaErroAbsoluto));
+    }
+
+    [Fact]
+    public void P90InterpolaDentroDoBin()
+    {
+        var histograma = new long[12];
+        histograma[1] = 10; // todos entre 30 e 60 segundos
+        Assert.Equal(57, EtaShadowSeriePonto.P90(histograma));
+        Assert.Null(EtaShadowSeriePonto.P90(new long[12]));
+    }
 }
