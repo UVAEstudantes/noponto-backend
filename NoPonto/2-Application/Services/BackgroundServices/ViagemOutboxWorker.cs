@@ -11,7 +11,8 @@ namespace NoPonto.Application.Services.BackgroundServices;
 /// <summary>Consome o outbox PostgreSQL; Redis nao participa de claim, retry ou confirmacao.</summary>
 public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEventoRepository historico,
     ILogger<ViagemOutboxWorker> logger, IOptions<ViagemOutboxOptions>? configured = null,
-    EtaV2Metrics? etaV2Metrics = null, OutboxCleanupMetrics? cleanupMetrics = null) : BackgroundService
+    EtaV2Metrics? etaV2Metrics = null, OutboxCleanupMetrics? cleanupMetrics = null,
+    EtaShadowService? etaShadow = null) : BackgroundService
 {
     internal const string OldestProcessedSql = """
         SELECT "ProcessadoEmUtc" FROM "OutboxViagens"
@@ -133,6 +134,7 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
                 throw new OutboxLeaseLostException();
             await transaction.CommitAsync(ct);
             etaV2Metrics?.Realize(result.PrevisoesEtaFechadas);
+            try { etaShadow?.Fechar(events); } catch { }
             Interlocked.Add(ref _processed, items.Count);
             Interlocked.Add(ref _eventInserts, result.EventosInseridos);
             Interlocked.Add(ref _historyInserts, result.PassagensInseridas);
@@ -162,6 +164,7 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
                 ?? throw new FormatException("Payload de outbox vazio.");
             EventoViagemValidator.Validar(evento);
             await historico.PersistirAsync(evento, ct);
+            try { etaShadow?.Fechar([evento]); } catch { }
             await MarcarProcessadoAsync(item.EventId, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
