@@ -176,4 +176,72 @@ public sealed class EtaShadowTests
         servico.Capturar([Evento(Agora.AddMinutes(10), linha: "999")], Agora);
         Assert.Equal(0, servico.Pendentes);
     }
+
+    private static EtaShadowParadaCatalogo[] Catalogo(int paradasPorLinha = 10) =>
+        new[] { "621", "838", "855", "884", "100", "200" }
+            .SelectMany(linha => Enumerable.Range(0, paradasPorLinha)
+                .Select(i => new EtaShadowParadaCatalogo(linha,
+                    Guid.Parse($"00000000-0000-0000-0000-{int.Parse(linha):x4}{i:x8}"))))
+            .ToArray();
+
+    [Fact]
+    public void ColetaAutomaticaRespeitaOrcamentoEDistribuiLinhas()
+    {
+        var catalogo = Catalogo();
+        var selecionadas = EtaShadowColetaSeletor.Selecionar(catalogo,
+            ["621", "838", "855", "884"], ciclo: 0, maxParadas: 8,
+            incluirOutrasLinhas: true);
+        Assert.Equal(8, selecionadas.Count);
+        Assert.Equal(8, selecionadas.Distinct().Count());
+        // Seis das amostradas e duas das demais linhas.
+        var linhas = selecionadas.Select(id =>
+            catalogo.First(p => p.ParadaId == id).CodigoLinha).ToArray();
+        Assert.Equal(6, linhas.Count(linha => linha is "621" or "838" or "855" or "884"));
+        Assert.Equal(2, linhas.Count(linha => linha is "100" or "200"));
+    }
+
+    [Fact]
+    public void ColetaAutomaticaRotacionaParadasEntreCiclos()
+    {
+        var catalogo = Catalogo();
+        var primeiro = EtaShadowColetaSeletor.Selecionar(catalogo,
+            ["621", "838", "855", "884"], ciclo: 0, maxParadas: 8,
+            incluirOutrasLinhas: true);
+        var seguinte = EtaShadowColetaSeletor.Selecionar(catalogo,
+            ["621", "838", "855", "884"], ciclo: 1, maxParadas: 8,
+            incluirOutrasLinhas: true);
+        Assert.NotEqual(primeiro, seguinte);
+        // Ao longo dos ciclos as paradas das linhas amostradas sao cobertas.
+        var cobertas = Enumerable.Range(0, 30)
+            .SelectMany(ciclo => EtaShadowColetaSeletor.Selecionar(catalogo,
+                ["621"], ciclo, maxParadas: 1, incluirOutrasLinhas: false))
+            .Distinct().Count();
+        Assert.Equal(10, cobertas);
+    }
+
+    [Fact]
+    public void ColetaAutomaticaSemOutrasLinhasUsaSoAmostradas()
+    {
+        var selecionadas = EtaShadowColetaSeletor.Selecionar(Catalogo(),
+            ["838"], ciclo: 3, maxParadas: 8, incluirOutrasLinhas: false);
+        Assert.Equal(8, selecionadas.Count);
+        Assert.Empty(EtaShadowColetaSeletor.Selecionar([], ["838"], 0, 8, true));
+        Assert.Empty(EtaShadowColetaSeletor.Selecionar(Catalogo(), ["838"], 0, 0, true));
+    }
+
+    [Fact]
+    public void OpcoesInvalidasDaColetaDesligamShadow()
+    {
+        Assert.False(new EtaShadowOptions { Enabled = true, MaxParadasPorCiclo = 0 }.Valid());
+        Assert.False(new EtaShadowOptions { Enabled = true, IntervaloColetaSegundos = 1 }.Valid());
+        Assert.True(new EtaShadowOptions { Enabled = true }.Valid());
+        var servico = Servico();
+        servico.RegistrarColetaAutomatica(Agora, paradas: 8, falhas: 1);
+        var estado = servico.Estado();
+        Assert.Equal(1, estado.ColetaCiclos);
+        Assert.Equal(8, estado.ColetaParadas);
+        Assert.Equal(1, estado.ColetaFalhas);
+        Assert.Equal(8, estado.ParadasUltimoCicloColeta);
+        Assert.Equal(Agora, estado.UltimoCicloColetaEm);
+    }
 }
