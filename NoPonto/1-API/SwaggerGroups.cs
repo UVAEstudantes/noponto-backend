@@ -6,9 +6,18 @@ internal static class SwaggerGroups
 {
     internal static IList<string> Tags(ApiDescription api)
     {
-        if (string.Equals(api.GroupName, "admin", StringComparison.OrdinalIgnoreCase)) return ["Administração"];
         api.ActionDescriptor.RouteValues.TryGetValue("controller", out var controller);
         controller ??= "";
+        if (string.Equals(api.GroupName, "admin", StringComparison.OrdinalIgnoreCase))
+        {
+            return controller switch
+            {
+                "AdminEtaShadow" => ["Admin · ETA Shadow"],
+                "AdminAvisos" => ["Admin · Avisos"],
+                "AdminReportes" => ["Admin · Reportes"],
+                _ => ["Administração"]
+            };
+        }
         if (controller.StartsWith("Radar", StringComparison.Ordinal)) return ["Radar"];
         return controller switch
         {

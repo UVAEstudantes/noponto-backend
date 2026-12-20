@@ -25,6 +25,9 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
     [InlineData("FormasPagamento", null, "Tarifas e Pagamentos")]
     [InlineData("FutureController", null, "Sistema e Compatibilidade")]
     [InlineData("AdminSistema", "admin", "Administração")]
+    [InlineData("AdminEtaShadow", "admin", "Admin · ETA Shadow")]
+    [InlineData("AdminAvisos", "admin", "Admin · Avisos")]
+    [InlineData("AdminReportes", "admin", "Admin · Reportes")]
     public void TagsCentralizadasIncluemFallbackSemMudarDocumento(string controller, string? document, string expected)
     {
         var api = new ApiDescription { GroupName = document,
@@ -59,8 +62,14 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
         Assert.Equal(expected, doc.Paths.Values.SelectMany(x => x.Operations.Values).SelectMany(x => x.Tags)
             .Select(x => x.Name).Distinct().Order().ToArray());
         Assert.DoesNotContain(doc.Paths.Keys, x => x.StartsWith("/pois", StringComparison.OrdinalIgnoreCase));
-        Assert.All(after["admin"].Paths.Values.SelectMany(x => x.Operations.Values), op =>
-            Assert.Equal("Administração", Assert.Single(op.Tags).Name));
+        var admin = after["admin"];
+        Assert.Equal("Admin · ETA Shadow", Tag(admin, "/admin/eta-shadow", OperationType.Get));
+        Assert.Equal("Admin · ETA Shadow", Tag(admin, "/admin/eta-shadow/resumo", OperationType.Get));
+        Assert.Equal("Admin · Avisos", Tag(admin, "/admin/avisos", OperationType.Get));
+        Assert.Equal("Admin · Reportes", Tag(admin, "/admin/reportes", OperationType.Get));
+        Assert.All(admin.Paths.Values.SelectMany(x => x.Operations.Values), op =>
+            Assert.Contains(Assert.Single(op.Tags).Name,
+                new[] { "Administração", "Admin · ETA Shadow", "Admin · Avisos", "Admin · Reportes" }));
     }
 
     private static string Tag(OpenApiDocument doc, string path, OperationType method) =>
