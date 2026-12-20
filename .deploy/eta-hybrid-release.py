@@ -196,11 +196,14 @@ def radar_release(args):
 # identidade do runtime e os prefixos com release propria e validacao
 # dedicada (Radar, PhysicalEta, shadow). Radar__Push__BaseUrl e excecao
 # porque ja nasce do .env. Remover a linha do .env nao remove da API: a
-# mesclagem so adiciona e altera, nunca apaga.
+# mesclagem so adiciona e altera, nunca apaga. Unica excecao e ENV_PURGE,
+# variavel de fonte descontinuada que sai da configuracao ativa no deploy
+# e nao volta pelo .env; o rollback restaura o ambiente anterior inteiro.
 ENV_DENY = {'path', 'home', 'aspnetcore_environment', 'dotnet_environment', 'aspnetcore_urls',
             'postgres_port', 'redis_port', 'redis_maxmemory',
             'redis_container_memory_limit', 'redis_container_memory_reservation'}
 ENV_DENY_PREFIXES = ('physicaleta__', 'historicaletashadow__')
+ENV_PURGE = {'gps__api__base_url'}  # endpoint SPPO Zirix, descontinuado
 
 def parse_dotenv(text):
     """Le atribuicoes literais; nunca executa nem interpola o arquivo."""
@@ -227,7 +230,7 @@ def server_env_updates(values, current):
     updates = {}
     for key, value in values.items():
         folded = key.casefold()
-        if folded in ENV_DENY or folded.startswith(ENV_DENY_PREFIXES):
+        if folded in ENV_DENY or folded in ENV_PURGE or folded.startswith(ENV_DENY_PREFIXES):
             continue
         if folded.startswith('radar__') and folded != 'radar__push__baseurl':
             continue
@@ -288,6 +291,9 @@ def ci_release(args):
         updates = read_server_env_updates(actual)
         print('Ambiente do servidor aplicado na API: ' + ', '.join(sorted(updates))
               if updates else 'Ambiente do servidor sem alteracoes para a API.')
+        removals = [key for key in actual if key.casefold() in ENV_PURGE]
+        if removals:
+            print('Variavel de fonte descontinuada removida da API: ' + ', '.join(sorted(removals)))
         marker = STATE / 'active.run'
         previous_sequence = marker.read_text() if marker.exists() else None
         if previous_sequence is not None:
@@ -312,6 +318,8 @@ def ci_release(args):
         assert re.fullmatch('sha256:[a-f0-9]{64}', image_id)
         candidate = copy.deepcopy(original); candidate['services']['api']['image'] = args.image
         candidate['services']['api']['environment'].update(updates)
+        for key in removals:
+            candidate['services']['api']['environment'].pop(key, None)
         assert candidate['services']['api']['environment'].get('ASPNETCORE_ENVIRONMENT') == 'Production'
         radar_save('ci-previous.json', original)
         path = radar_save('ci-active.json', candidate)

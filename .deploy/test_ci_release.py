@@ -185,6 +185,22 @@ class CiReleaseTests(unittest.TestCase):
         self.assertEqual(original['services']['api']['environment'],
                          restored['services']['api']['environment'])
 
+    def test_discontinued_source_variable_purged_from_frozen_env(self):
+        # Apagar a linha do .env nao removia a copia congelada; o deploy
+        # remove a variavel da fonte descontinuada e ela nao volta pelo .env.
+        frozen = {'GPS__API__BASE_URL': 'https://dados.mobilidade.rio/sppo/zirix/gps'}
+        original, _, _, files, _, up, error = self.execute(
+            frozen_env=frozen,
+            env_text='GPS__API__BASE_URL=https://dados.mobilidade.rio/sppo/zirix/gps\n')
+        self.assertIsNone(error)
+        candidate = json.loads(files['ci-active.json'])
+        self.assertNotIn('GPS__API__BASE_URL', candidate['services']['api']['environment'])
+        # Rollback guarda o ambiente anterior inteiro, com a variavel.
+        self.assertEqual(frozen['GPS__API__BASE_URL'],
+                         json.loads(files['ci-previous.json'])['services']['api']
+                         ['environment']['GPS__API__BASE_URL'])
+        self.assertEqual(1, up.call_count)
+
     def test_parse_and_merge_rules(self):
         values = release.parse_dotenv(
             '# comentario\nexport A__B="valor com espaco" # nota\nA__B=ultimo\nC__D=simples # nota\n')
