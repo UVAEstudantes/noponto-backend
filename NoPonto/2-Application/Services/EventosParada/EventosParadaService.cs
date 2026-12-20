@@ -13,7 +13,7 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
     IOptions<PhysicalEtaOptions>? physicalEtaOptions = null,
     IRoadEtaDistances? roadEtaDistances = null,
     EtaCausalTestDiagnostics? testDiagnostics = null, AdaptiveEtaShadow? adaptiveShadow = null,
-    OperationalRoadEta? operationalEta = null)
+    OperationalRoadEta? operationalEta = null, EtaShadowService? etaShadow = null)
     : IEventosParadaService
 {
     public async Task<IReadOnlyList<EventoParadaDto>?> ListarAsync(Guid paradaId,
@@ -49,14 +49,16 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
         if (road.Length == 0) return [];
         var lineCodes = road.Select(x => x.CodigoLinha.ToUpperInvariant()).Distinct().ToArray();
         var positions = (await roadRuntime.ListarAsync(lineCodes, ct)).Posicoes;
-        return await ProjectRoadEventsAsync(road, positions, now, physicalEtaOptions?.Value, roadEtaDistances, ct, testDiagnostics, adaptiveShadow, operationalEta);
+        var events = await ProjectRoadEventsAsync(road, positions, now, physicalEtaOptions?.Value, roadEtaDistances, ct, testDiagnostics, adaptiveShadow, operationalEta, etaShadow);
+        try { etaShadow?.Capturar(events, now); } catch { }
+        return events;
     }
 
     internal static async Task<IReadOnlyList<EventoParadaDto>> ProjectRoadEventsAsync(
         StopContext[] road, IEnumerable<PosicaoVeiculoDto> positions, DateTimeOffset now,
         PhysicalEtaOptions? options, IRoadEtaDistances? resolver, CancellationToken ct,
         EtaCausalTestDiagnostics? testDiagnostics = null, AdaptiveEtaShadow? adaptiveShadow = null,
-        OperationalRoadEta? operationalEta = null)
+        OperationalRoadEta? operationalEta = null, EtaShadowService? etaShadow = null)
     {
         if (options?.Enabled != true) return ProjectRoadEvents(road, positions, now, options);
         var snapshot = positions.ToArray();
@@ -118,6 +120,8 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
                     PredictionValidUntilUtc = seconds.HasValue ? p.TimestampGps.AddSeconds(options.MaxAgeSeconds) : null,
                     DistanciaRestanteMetros = seconds.HasValue ? distance : null };
             }
+        // Shadow do ETA exibido: le o numero final, nunca altera o evento.
+        try { etaShadow?.Capturar(events, now); } catch { }
         if ((options.AdaptiveShadowEnabled || options.HybridShadowEnabled || options.HybridPublicEnabled) && adaptiveShadow is not null)
             foreach (var p in snapshot)
             {

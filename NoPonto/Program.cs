@@ -587,6 +587,18 @@ builder.Services.AddSingleton<EtaV2ShadowService>();
 builder.Services.AddHostedService<EtaV2BatchWorker>();
 builder.Services.AddHostedService<EtaV2MaintenanceWorker>();
 builder.Services.AddSingleton<IHistoricoEventoRepository, HistoricoEventoRepository>();
+// Shadow do ETA atual: configuracao invalida desliga a coleta, nunca a API.
+var etaShadowOptions = builder.Configuration.GetSection("EtaShadow").Get<EtaShadowOptions>() ?? new();
+if (etaShadowOptions.Enabled && !etaShadowOptions.Valid())
+{
+    Console.Error.WriteLine("EtaShadow disabled: invalid limits/configuration.");
+    etaShadowOptions.ConfiguracaoInvalida = true;
+    etaShadowOptions.Enabled = false;
+}
+builder.Services.AddSingleton(etaShadowOptions);
+builder.Services.AddSingleton<EtaShadowService>();
+builder.Services.AddSingleton<EtaShadowRepository>();
+builder.Services.AddHostedService<EtaShadowWorker>();
 builder.Services.AddHostedService<ViagemOutboxWorker>();
 
 builder.Services.AddTelemetriaMlCollection(builder.Configuration);
