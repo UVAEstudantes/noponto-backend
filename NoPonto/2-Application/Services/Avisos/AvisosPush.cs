@@ -8,7 +8,11 @@ namespace NoPonto.Application.Avisos;
 // O valor em claro nunca sai do dispatcher nem vai para log.
 public sealed record AvisosPushToken(
     Guid InstalacaoId, string Criptografado, string Fingerprint, bool Confirmado,
-    bool Proprio = false, long Revisao = 0);
+    bool Proprio = false, long Revisao = 0,
+    // So o enrollment proprio guarda plataforma, versao e atualizacao;
+    // token vindo do Radar fica sem esses campos.
+    string? Plataforma = null, string? VersaoApp = null,
+    DateTimeOffset? AtualizadoEm = null);
 
 // Acesso aos tokens e as travas compartilhadas de push (halt e limite global).
 // Implementado sobre o Redis do Radar, sem alterar o fluxo dele.
