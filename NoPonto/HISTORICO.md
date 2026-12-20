@@ -317,3 +317,10 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 
 - Os endpoints `GET /admin/eta-shadow*` retornavam 500 em producao: os filtros opcionais de `EtaShadowRepository.ListarAsync` iam como parametro nulo sem tipo declarado, e o Postgres recusa inferir o tipo no padrao `(@filtro IS NULL OR coluna = @filtro)` com erro 42P08. Os quatro filtros passam a ir como parametro `varchar` tipado, nulo ou nao. A gravacao do flush nao tinha o problema, todos os valores sao nao nulos e tipados pelo valor.
 - Sem migration nova e sem mudanca no app. Build Release aprovado com seis avisos preexistentes.
+
+## 2026-12-20 - Amostragem do shadow sem duplicar, resumao e secoes do admin
+
+- A lista de linhas sempre amostradas vinha duplicada na leitura admin: o binder de configuracao soma o array do `appsettings.json` ao padrao da classe de opcoes. A atribuicao de `LinhasAmostradas` agora deduplica preservando a ordem, ignorando caixa e espacos.
+- Novo `GET /admin/eta-shadow/resumo`, com filtro opcional `linha`: foto curta em uma tela com coleta viva, pendentes, ultimo flush, tamanho contra o orcamento, capturadas, cobertura, erro medio e absoluto em minutos, acertos de 2 e 5 min, saltos acima de 5 min, perdas de identidade, quebra por horizonte e linhas com mais amostra. Sem migration nova.
+- O documento admin do Swagger separa as secoes por area: `Admin · ETA Shadow`, `Admin · Avisos` e `Admin · Reportes`; o restante segue em `Administracao`. Rotas e contratos nao mudam, so as tags.
+- Build Release aprovado com seis avisos preexistentes. Testes do shadow e das tags aprovados por invocacao direta (15/16; o teste OpenAPI completo esbarra em versao de assembly do harness, validar no CI offline).

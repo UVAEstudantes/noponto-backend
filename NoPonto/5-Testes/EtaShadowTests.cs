@@ -158,6 +158,18 @@ public sealed class EtaShadowTests
     }
 
     [Fact]
+    public void LinhasAmostradasDuplicadasSaoDeduplicadas()
+    {
+        // O binder soma o array do appsettings ao padrao da classe.
+        var opcoes = new EtaShadowOptions();
+        opcoes.LinhasAmostradas = [.. opcoes.LinhasAmostradas, .. opcoes.LinhasAmostradas,
+            " 838 ", ""];
+        Assert.Equal(13, opcoes.LinhasAmostradas.Length);
+        Assert.Single(opcoes.LinhasAmostradas, linha => linha == "838");
+        Assert.Equal("621", opcoes.LinhasAmostradas[0]);
+    }
+
+    [Fact]
     public void LinhaForaDaAmostraNaoCaptura()
     {
         var servico = Servico();

@@ -10,10 +10,21 @@ public sealed class EtaShadowOptions
 {
     public bool Enabled { get; set; }
     // Linhas sempre amostradas; as demais entram pela amostra deterministica.
-    // Maior massa historica mais 838, 855 e 884, de uso frequente.
-    public string[] LinhasAmostradas { get; set; } =
+    // Maior massa historica mais 838, 855 e 884, de uso frequente. O binder
+    // de configuracao soma o array do appsettings ao padrao da classe, entao
+    // a atribuicao deduplica preservando a ordem.
+    private string[] _linhasAmostradas =
         ["621", "862", "371", "622", "852", "866", "863", "SP805", "652", "872",
          "838", "855", "884"];
+    public string[] LinhasAmostradas
+    {
+        get => _linhasAmostradas;
+        set => _linhasAmostradas = (value ?? [])
+            .Where(linha => !string.IsNullOrWhiteSpace(linha))
+            .Select(linha => linha.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
     public int AmostraOutrasLinhasPercentual { get; set; } = 10;
     public int MaxPendentes { get; set; } = 2000;
     public int MaxVeiculosIdentidade { get; set; } = 5000;
