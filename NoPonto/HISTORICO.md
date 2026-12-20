@@ -350,3 +350,8 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 
 - O teste do p90 esperava o erro exato de 120 s, mas o histograma so guarda o bin de 60 a 120 s; o p90 interpolado dentro do bin e 114 s, que e a leitura aproximada que a serie promete. Teste corrigido, calculo sem mudanca.
 - A secao `Admin · Login` do Swagger, das rotas de login do painel, entrou na lista de tags esperadas do teste OpenAPI, com cobertura da rota `POST /admin/login` e do mapeamento do controller.
+
+## 2026-12-20 - Saude do servidor no painel admin
+
+- Novo `GET /admin/servidor`, leitura estreita para a tela de servidor do painel: tempo ativo, memoria e threads do processo da API, processadores, discos visiveis de dentro do container e tamanho total do banco. Sem socket do Docker, sem comando externo e sem migration; falha ao ler o tamanho do banco vira campo nulo, nao erro da foto inteira.
+- Secao `Admin · Servidor` no documento admin do Swagger, com cobertura no teste de tags.

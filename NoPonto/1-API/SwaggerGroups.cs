@@ -16,6 +16,7 @@ internal static class SwaggerGroups
                 "AdminLogin" => ["Admin · Login"],
                 "AdminAvisos" => ["Admin · Avisos"],
                 "AdminReportes" => ["Admin · Reportes"],
+                "AdminServidor" => ["Admin · Servidor"],
                 _ => ["Administração"]
             };
         }

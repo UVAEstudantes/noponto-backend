@@ -29,6 +29,7 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
     [InlineData("AdminLogin", "admin", "Admin · Login")]
     [InlineData("AdminAvisos", "admin", "Admin · Avisos")]
     [InlineData("AdminReportes", "admin", "Admin · Reportes")]
+    [InlineData("AdminServidor", "admin", "Admin · Servidor")]
     public void TagsCentralizadasIncluemFallbackSemMudarDocumento(string controller, string? document, string expected)
     {
         var api = new ApiDescription { GroupName = document,
@@ -69,10 +70,11 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
         Assert.Equal("Admin · Avisos", Tag(admin, "/admin/avisos", OperationType.Get));
         Assert.Equal("Admin · Reportes", Tag(admin, "/admin/reportes", OperationType.Get));
         Assert.Equal("Admin · Login", Tag(admin, "/admin/login", OperationType.Post));
+        Assert.Equal("Admin · Servidor", Tag(admin, "/admin/servidor", OperationType.Get));
         Assert.All(admin.Paths.Values.SelectMany(x => x.Operations.Values), op =>
             Assert.Contains(Assert.Single(op.Tags).Name,
                 new[] { "Administração", "Admin · ETA Shadow", "Admin · Login",
-                    "Admin · Avisos", "Admin · Reportes" }));
+                    "Admin · Avisos", "Admin · Reportes", "Admin · Servidor" }));
     }
 
     private static string Tag(OpenApiDocument doc, string path, OperationType method) =>
