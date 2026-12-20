@@ -12,17 +12,22 @@ from test_radar_release import release, base, running, IMAGE, PREVIOUS
 
 
 class CiReleaseTests(unittest.TestCase):
-    def execute(self, check=False, failure=None, drift=False, sequence='167', env_text=None, merged=None):
+    def execute(self, check=False, failure=None, drift=False, sequence='167', env_text=None, merged=None,
+                marker='166', metadata_extra=None, frozen_env=None):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             original = base()
             original['services']['api']['environment'].update(
                 PhysicalEta__Enabled='true', HistoricalEtaShadow__Enabled='false', Radar__Enabled='true')
+            if frozen_env:
+                original['services']['api']['environment'].update(frozen_env)
             config = root / 'manual.json'
             config.write_text(json.dumps(original))
             metadata = {'configuration': str(config), 'image': PREVIOUS}
+            if metadata_extra:
+                metadata.update(metadata_extra)
             (root / 'active.manual.json').write_text(json.dumps(metadata))
-            (root / 'active.run').write_text('166\n')
+            (root / 'active.run').write_text(marker + '\n')
             (root / 'deploy.lock').touch()
             before = running(original)
             # A newer manual image is intentionally adopted only when configuration matches.
@@ -65,6 +70,43 @@ class CiReleaseTests(unittest.TestCase):
                 run.assert_not_called(); up.assert_not_called()
                 self.assertEqual({'manual.json', 'active.manual.json', 'active.run', 'deploy.lock'}, set(files))
                 self.assertEqual('166', files['active.run'].decode().strip())
+
+    def test_rerun_same_release_reapplies_server_env(self):
+        # Rerun mantem o run_id: mesma sequencia, commit e digest da release
+        # ja aplicada reaplica o ambiente sem trocar a imagem.
+        digest = 'ghcr.io/guilhermedesales/noponto-api@' + IMAGE
+        merged = {'GpsSources__BusFallbackSource': 'ITS_CURRENT'}
+        _, _, _, files, _, up, error = self.execute(
+            marker='167', sequence='167',
+            metadata_extra={'commit': 'c' * 40, 'digest': digest},
+            env_text='GpsSources__BusFallbackSource=ITS_CURRENT\n', merged=merged)
+        self.assertIsNone(error)
+        candidate = json.loads(files['ci-active.json'])
+        self.assertEqual('ITS_CURRENT',
+                         candidate['services']['api']['environment']['GpsSources__BusFallbackSource'])
+        self.assertEqual('167', files['active.run'].decode().strip())
+        self.assertEqual(1, up.call_count)
+
+    def test_equal_or_older_sequence_other_release_denied(self):
+        digest = 'ghcr.io/guilhermedesales/noponto-api@' + IMAGE
+        cases = (
+            # Mesma sequencia, outro commit.
+            dict(marker='167', sequence='167',
+                 metadata_extra={'commit': 'd' * 40, 'digest': digest}),
+            # Mesma sequencia e commit, outro digest.
+            dict(marker='167', sequence='167',
+                 metadata_extra={'commit': 'c' * 40, 'digest': digest + '0'}),
+            # Sequencia menor mesmo sendo a mesma release.
+            dict(marker='168', sequence='167',
+                 metadata_extra={'commit': 'c' * 40, 'digest': digest}),
+            # Mesma sequencia sem metadata de CI.
+            dict(marker='167', sequence='167'),
+        )
+        for case in cases:
+            with self.subTest(case=case):
+                _, _, _, _, run, up, error = self.execute(**case)
+                self.assertIsInstance(error, AssertionError)
+                run.assert_not_called(); up.assert_not_called()
 
     def test_success_changes_only_api_image_and_persists_digest_sequence_and_live_rollback(self):
         original, _, before, files, run, up, error = self.execute()

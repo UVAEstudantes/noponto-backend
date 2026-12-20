@@ -292,7 +292,16 @@ def ci_release(args):
         previous_sequence = marker.read_text() if marker.exists() else None
         if previous_sequence is not None:
             assert re.fullmatch('[0-9]+', previous_sequence.strip())
-            assert int(args.sequence) > int(previous_sequence)
+            # A sequencia e o run_id do workflow: rerun mantem o mesmo valor.
+            # Mesma sequencia so passa sendo a mesma release ja aplicada
+            # (commit e digest iguais aos do metadata), reaplicando o
+            # ambiente do servidor. Sequencia menor, ou igual com outra
+            # release, continua recusada.
+            same_release = (metadata.get('commit') == args.commit
+                            and metadata.get('digest') == args.image)
+            assert int(args.sequence) > int(previous_sequence) or (
+                int(args.sequence) == int(previous_sequence) and same_release), \
+                'Release antiga ou ja processada recusada.'
         if args.check:
             print('CI preflight aprovado: composicao ativa, mounts, Radar, PhysicalEta e Shadow preservados.'); return
         # Keep rollback bytes locally even if the previous registry reference has changed.
