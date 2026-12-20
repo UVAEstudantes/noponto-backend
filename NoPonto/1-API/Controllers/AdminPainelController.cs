@@ -2,8 +2,10 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using NoPonto.Application.Avisos;
+using NoPonto.Application.GPS;
 using NoPonto.Application.Health;
 using NoPonto.Application.Painel;
+using NoPonto.Data.Repositories;
 
 namespace NoPonto.API.Controllers;
 
@@ -20,6 +22,8 @@ public sealed class AdminPainelController(
     IAvisosPushTokenStore tokens,
     IOptions<AppVersaoOptions> versao,
     TransporteDbContext db,
+    EtaShadowRepository etaShadow,
+    EtaShadowService etaShadowService,
     TimeProvider clock) : ControllerBase
 {
     /// <summary>Historico em memoria da saude das fontes, amostrado a cada minuto.</summary>
@@ -92,5 +96,19 @@ public sealed class AdminPainelController(
                 r.CriadoEm, r.RespondidoEm))
             .ToListAsync(ct);
         return Ok(PainelReportes.Agregar(reportes, dias, agora));
+    }
+
+    /// <summary>Linhas com agregado do shadow, para busca no grafico do painel.</summary>
+    /// <param name="q">Trecho do codigo da linha, ex.: 838 ou SP8.</param>
+    [HttpGet("eta-shadow/linhas-disponiveis")]
+    [ProducesResponseType<IReadOnlyList<LinhaDisponivelDto>>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<IReadOnlyList<LinhaDisponivelDto>>> LinhasDisponiveis(
+        [FromQuery] string? q, CancellationToken ct)
+    {
+        var celulas = await etaShadow.ListarAsync(ct);
+        return Ok(PainelLinhasEta.Agregar(
+            celulas, q, etaShadowService.Options.LinhasAmostradas));
     }
 }
