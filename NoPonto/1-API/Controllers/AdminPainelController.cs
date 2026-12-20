@@ -72,4 +72,25 @@ public sealed class AdminPainelController(
                 .ThenBy(c => c.Chave, StringComparer.OrdinalIgnoreCase)
                 .ToArray()));
     }
+
+    /// <summary>Estatisticas dos reportes na janela, com serie por dia no horario do Rio.</summary>
+    /// <param name="dias">Janela em dias corridos, de 7 a 90. Padrao 30.</param>
+    [HttpGet("reportes/estatisticas")]
+    [ProducesResponseType<ReportesEstatisticasDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<ReportesEstatisticasDto>> ReportesEstatisticas(
+        [FromQuery] int dias = 30, CancellationToken ct = default)
+    {
+        dias = Math.Clamp(dias, 7, 90);
+        var agora = clock.GetUtcNow();
+        var desde = PainelReportes.DesdeUtc(dias, agora);
+        var reportes = await db.Reportes.AsNoTracking()
+            .Where(r => r.CriadoEm >= desde)
+            .Select(r => new ReporteResumo(
+                r.Tipo, r.Estado, r.Plataforma, r.VersaoApp,
+                r.CriadoEm, r.RespondidoEm))
+            .ToListAsync(ct);
+        return Ok(PainelReportes.Agregar(reportes, dias, agora));
+    }
 }
