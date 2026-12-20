@@ -279,7 +279,8 @@ public sealed partial class GpsPollingCadenciaTests
         Assert.NotNull(entries[3]["failure"]);
         Assert.Equal(2, f.Log.Entries.Count(x => x.ContainsKey("received")));
         Assert.All(entries, x => Assert.Equal(new[] { "{OriginalFormat}", "acquisition", "duration",
-            "failure", "reused", "source", "success", "count", "bodyAge", "readAge", "retained", "recent60" }
+            "failure", "reused", "source", "success", "count", "bodyAge", "readAge", "retained", "recent60",
+            "gateMs", "headersMs", "bodyMs", "parseMs", "attempts", "bytes", "httpStatus" }
             .Order(), x.Keys.Order()));
         Assert.Equal(entries[0]["count"], entries[1]["count"]);
         Assert.Equal(entries[0]["bodyAge"], entries[1]["bodyAge"]);

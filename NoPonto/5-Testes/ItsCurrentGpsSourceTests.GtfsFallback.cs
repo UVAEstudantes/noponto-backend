@@ -186,7 +186,7 @@ public sealed partial class ItsCurrentGpsSourceTests
 
     private static GpsSourceResolver SupportResolver(IGpsSource primary, IGpsSource fallback, Clock clock)
         => new([primary, fallback], Options.Create(new GpsSourcesOptions
-        { BusPrimarySource = GpsSourceNames.ItsCurrent, BusFallbackSource = "GTFSRT_BUS" }), clock);
+        { BusPrimarySource = GpsSourceNames.ItsCurrent, BusFallbackSource = "GTFSRT_BUS", BusFallbackTimeoutSeconds = 10 }), clock);
 
     private sealed class SnapshotSupportStub : ISnapshotGpsSource
     {

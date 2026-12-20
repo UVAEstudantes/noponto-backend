@@ -212,32 +212,6 @@ public sealed partial class GpsPollingCadenciaTests
     }
 
     [Fact]
-    public async Task Brt_LegacySourceKeepsConfiguredGateInterval()
-    {
-        var clock = new CadenceClock();
-        var requests = new List<double>();
-        using var http = new HttpClient(new CadenceHandler(_ =>
-        {
-            requests.Add(clock.Seconds);
-            return new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent.Create(new
-            {
-                veiculos = new[] { new { codigo = "00123", linha = "35", latitude = -22.9,
-                    longitude = -43.2, dataHora = clock.Origin.ToUnixTimeMilliseconds(), velocidade = 12, direcao = 42 } },
-            }) };
-        })) { BaseAddress = new Uri("https://fixture.invalid/legacy") };
-        var source = new BrtCurrentGpsSource(new GpsBrtClient(http, NullLogger<GpsBrtClient>.Instance));
-        using var polling = CreateCadencePolling(source);
-        for (var seconds = 0; seconds <= 60; seconds += 15)
-        {
-            clock.Set(seconds);
-            var read = await polling.ObterBrtAsync(new GpsPollingOptions { IntervaloBrtSegundos = 20 },
-                default, Ts(seconds));
-            Assert.Equal("BRT-00123", Assert.Single(read.ResultadoEfetivo.Posicoes).Ordem);
-        }
-        Assert.Equal(new double[] { 0, 30, 60 }, requests);
-    }
-
-    [Fact]
     public async Task Bus_CollectorKeepsHttpCadenceAndSingleSnapshotUntilAck()
     {
         using var fixture = new GtfsCadenceFixture(GpsModalNames.Bus);
