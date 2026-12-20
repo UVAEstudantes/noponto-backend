@@ -453,6 +453,17 @@ public sealed class GtfsRealtimeGpsTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public async Task SingleAttemptOptionDisablesTransientRetry()
+    {
+        var handler = new Handler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)));
+        var client = Client(handler, new GtfsRealtimeGpsOptions { MaxAcquisitionAttempts = 1, RetryDelayMilliseconds = 0 });
+        var result = await client.ReadAsync(default);
+        Assert.False(result.Success); Assert.Equal(1, handler.Calls); Assert.Equal(1, result.Phases.Attempts);
+        Assert.False(new GtfsRealtimeGpsOptions { MaxAcquisitionAttempts = 0 }.LimitsValid());
+        Assert.False(new GtfsRealtimeGpsOptions { MaxAcquisitionAttempts = 3 }.LimitsValid());
+    }
+
+    [Fact]
     public async Task CrosswalkFailureDoesNotRecordGtfsSuccess()
     {
         var options = new GtfsRealtimeGpsOptions { BusEnabled = true,

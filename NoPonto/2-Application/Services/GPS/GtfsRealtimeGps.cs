@@ -25,6 +25,9 @@ public sealed class GtfsRealtimeGpsOptions
     public int ProcessingTimeoutSeconds { get; init; } = 8;
     public int GateTimeoutSeconds { get; init; } = 5;
     public int RetryDelayMilliseconds { get; init; } = 750;
+    // Tentativas por ciclo de aquisicao: a primeira mais uma repeticao curta
+    // de falha transitoria. 1 desliga a repeticao.
+    public int MaxAcquisitionAttempts { get; init; } = 2;
     public int IntervalSeconds { get; init; } = 30;
     public int MaxAgeSeconds { get; init; } = 300;
 
@@ -33,6 +36,7 @@ public sealed class GtfsRealtimeGpsOptions
         && AcquisitionTimeoutSeconds >= TimeoutSeconds && AcquisitionTimeoutSeconds <= 45
         && ProcessingTimeoutSeconds is >= 1 and <= 30 && GateTimeoutSeconds is >= 1 and <= 30
         && RetryDelayMilliseconds is >= 0 and <= 5_000
+        && MaxAcquisitionAttempts is >= 1 and <= 2
         && IntervalSeconds is >= 30 and <= 300 && MaxAgeSeconds is >= 1 and <= 300;
 
     public void RequireOperational(string modal)
@@ -210,7 +214,7 @@ public sealed class GtfsRealtimeGpsClient(HttpClient http, Uri endpoint,
                 if (outcome.Snapshot is not null) return outcome.Snapshot with { Phases = phases };
 
                 var retryDelay = RetryDelay(outcome, deadline);
-                if (attempt >= 2 || retryDelay is null)
+                if (attempt >= options.MaxAcquisitionAttempts || retryDelay is null)
                     return RecordFailure(outcome.Failure!, timer.Elapsed, phases);
                 if (retryDelay.Value > TimeSpan.Zero)
                     await Task.Delay(retryDelay.Value, _clock, cancellationToken);
@@ -293,7 +297,9 @@ public sealed class GtfsRealtimeGpsClient(HttpClient http, Uri endpoint,
             if (!response.IsSuccessStatusCode)
             {
                 var status = (int)response.StatusCode;
-                return new(null, $"http_{status}", status == 429 || status >= 500,
+                // 429 so repete com Retry-After explicito dentro do orcamento;
+                // sem ele, repetir rapido so piora o limite do provedor.
+                return new(null, $"http_{status}", status >= 500 || (status == 429 && retryAfter.HasValue),
                     status == 429 ? retryAfter : null, phases);
             }
             if (response.Content.Headers.ContentLength > options.MaxResponseBytes)

@@ -10,7 +10,7 @@ public sealed partial class ItsCurrentGpsSourceTests
     private static GpsSourceResolver HybridResolver(IGpsSource primary, IGpsSource support, Clock clock)
         => new([primary,support], Options.Create(new GpsSourcesOptions
         { BusPrimarySource=GpsSourceNames.ItsCurrent, BusFallbackSource=GpsSourceNames.GtfsRealtimeBus,
-            BusSupportMode=GpsBusSupportMode.Hybrid }), clock);
+            BusSupportMode=GpsBusSupportMode.Hybrid, BusFallbackTimeoutSeconds=10 }), clock);
     private static GpsSourceReadResult Success(params GpsObservation[] points)
         => new(points.Length==0?StatusFonteGps.Vazio:StatusFonteGps.Sucesso,points,TimeSpan.Zero);
     private static GpsObservation HybridPoint(string source,string id,int age=5,string line="838")

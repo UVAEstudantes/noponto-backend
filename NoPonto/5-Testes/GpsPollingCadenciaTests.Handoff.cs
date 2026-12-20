@@ -16,10 +16,8 @@ public sealed partial class GpsPollingCadenciaTests
 {
     [Theory]
     [InlineData(null, true)]
-    [InlineData(GpsSourceNames.ZirixDirect, true)]
     [InlineData(GpsSourceNames.GtfsRealtimeBus, true)]
     [InlineData(null, false)]
-    [InlineData(GpsSourceNames.ZirixDirect, false)]
     [InlineData(GpsSourceNames.GtfsRealtimeBus, false)]
     public async Task ItsHandoff_WakesHealthyRestWithoutChangingFailureDelayOrAck(string? fallback, bool normal)
     {
@@ -29,10 +27,8 @@ public sealed partial class GpsPollingCadenciaTests
         if (fallback is not null)
         {
             var options = new GtfsRealtimeGpsOptions { BusEnabled = true, CrosswalkValidated = true, BusSpeedUnit = GtfsSpeedUnit.KilometresPerHour };
-            IGpsSource support = fallback == GpsSourceNames.ZirixDirect
-                ? new ZirixGpsSource(new GpsSppoClient(http, NullLogger<GpsSppoClient>.Instance))
-                : new GtfsRealtimeGpsSource(GpsModalNames.Bus, new(http, new("https://fixture.invalid/"), options),
-                    new CadenceLookup(GpsModalNames.Bus), options, NullLogger<GtfsRealtimeGpsSource>.Instance);
+            IGpsSource support = new GtfsRealtimeGpsSource(GpsModalNames.Bus, new(http, new("https://fixture.invalid/"), options),
+                new CadenceLookup(GpsModalNames.Bus), options, NullLogger<GtfsRealtimeGpsSource>.Instance);
             source = new GpsSourceResolver([source, support], Options.Create(new GpsSourcesOptions
             { BusPrimarySource = GpsSourceNames.ItsCurrent, BusFallbackSource = fallback })).GetPrimary("BUS");
         }

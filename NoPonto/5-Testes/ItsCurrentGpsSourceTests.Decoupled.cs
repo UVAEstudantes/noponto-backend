@@ -50,7 +50,7 @@ public sealed partial class ItsCurrentGpsSourceTests
 
     private static ItsFallbackGpsSource Decoupled(PrimaryStub primary, SnapshotSupportStub support, Clock clock,
         CaptureGpsLog<GpsSourceResolver>? log = null, CancellationToken stopping = default, ItsCurrentOptions? limits = null)
-        => new(primary, support, new GpsSourcesOptions { BusSupportMode = GpsBusSupportMode.Hybrid }, clock, log, stopping, limits);
+        => new(primary, support, new GpsSourcesOptions { BusSupportMode = GpsBusSupportMode.Hybrid, BusFallbackTimeoutSeconds = 10 }, clock, log, stopping, limits);
 
     private static SnapshotSupportStub FreshSupport(Clock clock, string id = "GTFS") => new()
     {

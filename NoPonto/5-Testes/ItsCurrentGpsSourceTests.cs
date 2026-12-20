@@ -290,7 +290,7 @@ public sealed partial class ItsCurrentGpsSourceTests
         Assert.True(store.Confirmar(batch.Geracao));
         await collector.ColetarUmaVezAsync(Now); Assert.Equal(2, calls); Assert.Null(store.Ler());
         Assert.Null(collector.WatermarkConfirmado);
-        Assert.Equal(GpsSourceNames.ZirixDirect, new GpsSourcesOptions().BusPrimarySource);
+        Assert.Equal(GpsSourceNames.GtfsRealtimeBus, new GpsSourcesOptions().BusPrimarySource);
     }
 
     [Fact]

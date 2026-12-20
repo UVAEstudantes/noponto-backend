@@ -74,13 +74,13 @@ public sealed class GpsSourceAbstractionTests
     }
 
     [Theory]
-    [InlineData(GpsModalNames.Bus, GpsSourceNames.ZirixDirect)]
-    [InlineData(GpsModalNames.Brt, GpsSourceNames.BrtCurrent)]
+    [InlineData(GpsModalNames.Bus, GpsSourceNames.GtfsRealtimeBus)]
+    [InlineData(GpsModalNames.Brt, GpsSourceNames.GtfsRealtimeBrt)]
     public void Resolver_SelecionaPrimariasPadrao(string modal, string expected)
     {
         var resolver = Resolver();
         Assert.Equal(expected, resolver.GetPrimary(modal).Name);
-        Assert.Equal(GpsSourceNames.Datario, Assert.Single(resolver.GetShadows(modal)).Name);
+        Assert.Empty(resolver.GetShadows(modal));
     }
 
     [Fact]
@@ -108,7 +108,7 @@ public sealed class GpsSourceAbstractionTests
     }
 
     private static GpsSourceResolver Resolver(GpsSourcesOptions? options = null)
-        => new([new StubSource(GpsSourceNames.ZirixDirect), new StubSource(GpsSourceNames.BrtCurrent),
+        => new([new StubSource(GpsSourceNames.GtfsRealtimeBus), new StubSource(GpsSourceNames.GtfsRealtimeBrt),
                 new StubSource(GpsSourceNames.Datario)],
             Options.Create(options ?? new GpsSourcesOptions()));
 

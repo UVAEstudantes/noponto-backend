@@ -30,7 +30,7 @@ public sealed partial class GpsPollingCadenciaTests
         f.Clock.Set(30);
         var timedOut = await f.Source.ReadAsync(default).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(StatusFonteGps.Falha, timedOut.Status);
-        Assert.Equal("acquisition_timeout", timedOut.FailureReason);
+        Assert.Equal("timeout", timedOut.FailureReason);
         Assert.Empty(timedOut.Observations);
         f.Clock.Set(40);
         var cached = await f.Source.ReadAsync(default);
@@ -38,7 +38,7 @@ public sealed partial class GpsPollingCadenciaTests
         Assert.Empty(cached.Observations);
         Assert.Equal(new double[] { 0, 30 }, f.Starts);
         Assert.Contains(f.Log.Entries, x => x.TryGetValue("reason", out var reason)
-            && Equals(reason, "acquisition_timeout"));
+            && Equals(reason, "timeout"));
         Assert.Single(f.Log.Entries, x => x.ContainsKey("received"));
         Assert.Equal(f.Clock.Origin, original.GpsTimestamp);
         Assert.Equal(f.Clock.Origin, original.ReceivedAtUtc);
@@ -91,7 +91,7 @@ public sealed partial class GpsPollingCadenciaTests
             if (number == 1) await Task.Delay(Timeout.InfiniteTimeSpan, ct);
             return f.Response(number);
         };
-        Assert.Equal("acquisition_timeout", (await f.Source.ReadAsync(default)).FailureReason);
+        Assert.Equal("timeout", (await f.Source.ReadAsync(default)).FailureReason);
         f.Clock.Set(10);
         var beforeInterval = await f.Source.ReadAsync(default);
         Assert.Equal(StatusFonteGps.Falha, beforeInterval.Status);
@@ -112,9 +112,9 @@ public sealed partial class GpsPollingCadenciaTests
             await Task.Delay(Timeout.InfiniteTimeSpan, ct);
             return f.Response(1);
         };
-        Assert.Equal("acquisition_timeout", (await f.Source.ReadAsync(default)).FailureReason);
+        Assert.Equal("timeout", (await f.Source.ReadAsync(default)).FailureReason);
         Assert.Contains(f.Log.Entries, x => x.TryGetValue("reason", out var reason)
-            && Equals(reason, "acquisition_timeout"));
+            && Equals(reason, "timeout"));
         Assert.DoesNotContain(f.Log.Entries, x => x.ContainsKey("received"));
     }
 
@@ -279,7 +279,8 @@ public sealed partial class GpsPollingCadenciaTests
         Assert.NotNull(entries[3]["failure"]);
         Assert.Equal(2, f.Log.Entries.Count(x => x.ContainsKey("received")));
         Assert.All(entries, x => Assert.Equal(new[] { "{OriginalFormat}", "acquisition", "duration",
-            "failure", "reused", "source", "success", "count", "bodyAge", "readAge", "retained", "recent60" }
+            "failure", "reused", "source", "success", "count", "bodyAge", "readAge", "retained", "recent60",
+            "gateMs", "headersMs", "bodyMs", "parseMs", "attempts", "bytes", "httpStatus" }
             .Order(), x.Keys.Order()));
         Assert.Equal(entries[0]["count"], entries[1]["count"]);
         Assert.Equal(entries[0]["bodyAge"], entries[1]["bodyAge"]);
@@ -319,7 +320,7 @@ public sealed partial class GpsPollingCadenciaTests
         using var f = new OutageFixture(GpsModalNames.Bus, sourceTimeoutSeconds: 1, lookup);
         var failed = await f.Source.ReadAsync(default);
         Assert.Equal(StatusFonteGps.Falha, failed.Status);
-        Assert.Equal("acquisition_timeout", failed.FailureReason);
+        Assert.Equal("crosswalk_timeout", failed.FailureReason);
         Assert.Empty(failed.Observations);
         f.Clock.Set(10);
         var recovered = Assert.Single((await f.Source.ReadAsync(default)).Observations);
@@ -412,15 +413,17 @@ public sealed partial class GpsPollingCadenciaTests
                 ModifiedSince.Add(request.Headers.IfModifiedSince);
                 return Reply(Starts.Count, request, ct);
             })) { Timeout = Timeout.InfiniteTimeSpan };
-            Client = new GtfsRealtimeGpsClient(_http, new Uri("https://fixture.invalid/positions"), Config(), Clock);
-            Source = new GtfsRealtimeGpsSource(modal, Client, lookup ?? new CadenceLookup(modal), Config(sourceTimeoutSeconds), Log);
+            var config = Config(sourceTimeoutSeconds);
+            Client = new GtfsRealtimeGpsClient(_http, new Uri("https://fixture.invalid/positions"), config, Clock);
+            Source = new GtfsRealtimeGpsSource(modal, Client, lookup ?? new CadenceLookup(modal), config, Log);
         }
 
         private static GtfsRealtimeGpsOptions Config(int timeout = 15) => new()
         {
             BusEnabled = true, BrtEnabled = true, CrosswalkValidated = true,
             BusSpeedUnit = GtfsSpeedUnit.KilometresPerHour, BrtSpeedUnit = GtfsSpeedUnit.KilometresPerHour,
-            TimeoutSeconds = timeout,
+            TimeoutSeconds = timeout, AcquisitionTimeoutSeconds = timeout,
+            ProcessingTimeoutSeconds = timeout, MaxAcquisitionAttempts = 1,
         };
 
         public HttpResponseMessage Response(int number)
