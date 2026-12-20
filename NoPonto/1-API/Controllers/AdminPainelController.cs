@@ -79,6 +79,7 @@ public sealed class AdminPainelController(
 
     /// <summary>Estatisticas dos reportes na janela, com serie por dia no horario do Rio.</summary>
     /// <param name="dias">Janela em dias corridos, de 7 a 90. Padrao 30.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
     [HttpGet("reportes/estatisticas")]
     [ProducesResponseType<ReportesEstatisticasDto>(200)]
     [ProducesResponseType(401)]
@@ -100,6 +101,7 @@ public sealed class AdminPainelController(
 
     /// <summary>Linhas com agregado do shadow, para busca no grafico do painel.</summary>
     /// <param name="q">Trecho do codigo da linha, ex.: 838 ou SP8.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
     [HttpGet("eta-shadow/linhas-disponiveis")]
     [ProducesResponseType<IReadOnlyList<LinhaDisponivelDto>>(200)]
     [ProducesResponseType(401)]

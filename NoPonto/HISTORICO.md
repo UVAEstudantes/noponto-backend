@@ -362,3 +362,12 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - Bloqueado responde 429 com `Retry-After`, codigo `login_bloqueado` e mensagem com o tempo de espera, igual para senha certa ou errada; a conferencia PBKDF2 nem roda durante o bloqueio. A quinta falha ja responde 429.
 - Estado em memoria no processo, limitado a 4096 IPs com despejo de quem esta parado; sem migration e sem Redis. Reiniciar a API zera os bloqueios. O IP e o `RemoteIpAddress`, ja reescrito pelo `X-Forwarded-For` quando `SEGURANCA__CONFIAR_PROXY` esta ligado; o header cru nunca e lido no login.
 - Ajustes opcionais no ambiente: `SEGURANCA__LOGIN_ADMIN_MAX_FALHAS`, `SEGURANCA__LOGIN_ADMIN_JANELA_MINUTOS` e `SEGURANCA__LOGIN_ADMIN_BLOQUEIO_MINUTOS`, com os padroes acima.
+
+## 2026-12-20 - Leituras de operacao do painel admin
+
+- Novo `AdminPainelController` (fora de `Controllers/Admin`, secao `Admin · Painel` no Swagger) com cinco leituras para o painel: historico de fontes, instalacoes, versoes, estatisticas de reportes e linhas do shadow. Protegidas pela chave de admin ou sessao do painel, como as demais rotas em `/admin`. Sem migration e sem socket do Docker.
+- `GET /admin/fontes/historico?horas=24` (1 a 48): worker amostra `TransportSourceHealth.Capture()` a cada 60s, com amostra inicial imediata, em anel em memoria de 48h. Resposta traz amostras por fonte (sppo, brt, trem, its, gtfsRt) e transicoes de status derivadas das amostras. Reiniciar a API zera o historico.
+- `GET /admin/painel/instalacoes`: contagens agregadas dos tokens de push (total, confirmados, proprios, radar, atualizados em 24h/7d, por plataforma e versao), sem expor token, fingerprint ou id. `AvisosPushToken` ganha plataforma, versao e atualizadoEm opcionais, lidos do enrollment proprio no Redis; token do Radar fica como "não informado".
+- `GET /admin/painel/versoes`: versao recente, minima suportada e URL de atualizacao configuradas, com distribuicao de versoes entre aparelhos com push e reportes.
+- `GET /admin/reportes/estatisticas?dias=30` (7 a 90): totais por estado e tipo (problema, sugestao, outro, normalizando variantes), respondidos e tempo medio de resposta, quebras por plataforma e versao e serie por dia no horario do Rio preenchendo dias vazios. Janela dos ultimos dias corridos incluindo hoje.
+- `GET /admin/eta-shadow/linhas-disponiveis?q=838`: linhas com agregado gravado agrupadas, busca por trecho do codigo, ordenadas por capturadas, teto de 50, com cobertura, erro absoluto medio e marca de serie disponivel para as linhas sempre amostradas.
