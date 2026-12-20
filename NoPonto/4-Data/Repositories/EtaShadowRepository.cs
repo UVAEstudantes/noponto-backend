@@ -78,10 +78,116 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
         await transaction.CommitAsync(ct);
     }
 
+    // Grava os deltas da serie por hora, aditivo como os agregados. O
+    // histograma soma bin a bin no SQL.
+    public async Task GravarSerieAsync(IReadOnlyList<EtaShadowSeriePonto> pontos, CancellationToken ct)
+    {
+        if (pontos.Count == 0) return;
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        foreach (var ponto in pontos)
+        {
+            await using var command = new NpgsqlCommand("""
+                INSERT INTO "EtaShadowSerieHora" (
+                    "HoraInicioUtc","CodigoLinha","Horizonte","Capturadas","SemPrevisao",
+                    "Fechadas","SemDesfecho","SomaErroSegundos","SomaErroAbsolutoSegundos",
+                    "Acerto2Min","Acerto5Min","SaltosAcima5Min","ComparacoesSalto",
+                    "AtualizacoesSemSentido","PerdasIdentidade","SegundosInvisivel",
+                    "HistogramaErroAbsoluto","AtualizadoEmUtc")
+                VALUES (@hora,@linha,@horizonte,@capturadas,@semPrevisao,@fechadas,
+                    @semDesfecho,@somaErro,@somaAbs,@acerto2,@acerto5,@saltos5,
+                    @comparacoes,@semSentido,@perdas,@invisivel,@histograma,now())
+                ON CONFLICT ("HoraInicioUtc","CodigoLinha","Horizonte") DO UPDATE SET
+                    "Capturadas"="EtaShadowSerieHora"."Capturadas"+EXCLUDED."Capturadas",
+                    "SemPrevisao"="EtaShadowSerieHora"."SemPrevisao"+EXCLUDED."SemPrevisao",
+                    "Fechadas"="EtaShadowSerieHora"."Fechadas"+EXCLUDED."Fechadas",
+                    "SemDesfecho"="EtaShadowSerieHora"."SemDesfecho"+EXCLUDED."SemDesfecho",
+                    "SomaErroSegundos"="EtaShadowSerieHora"."SomaErroSegundos"+EXCLUDED."SomaErroSegundos",
+                    "SomaErroAbsolutoSegundos"="EtaShadowSerieHora"."SomaErroAbsolutoSegundos"+EXCLUDED."SomaErroAbsolutoSegundos",
+                    "Acerto2Min"="EtaShadowSerieHora"."Acerto2Min"+EXCLUDED."Acerto2Min",
+                    "Acerto5Min"="EtaShadowSerieHora"."Acerto5Min"+EXCLUDED."Acerto5Min",
+                    "SaltosAcima5Min"="EtaShadowSerieHora"."SaltosAcima5Min"+EXCLUDED."SaltosAcima5Min",
+                    "ComparacoesSalto"="EtaShadowSerieHora"."ComparacoesSalto"+EXCLUDED."ComparacoesSalto",
+                    "AtualizacoesSemSentido"="EtaShadowSerieHora"."AtualizacoesSemSentido"+EXCLUDED."AtualizacoesSemSentido",
+                    "PerdasIdentidade"="EtaShadowSerieHora"."PerdasIdentidade"+EXCLUDED."PerdasIdentidade",
+                    "SegundosInvisivel"="EtaShadowSerieHora"."SegundosInvisivel"+EXCLUDED."SegundosInvisivel",
+                    "HistogramaErroAbsoluto"=ARRAY(
+                        SELECT "EtaShadowSerieHora"."HistogramaErroAbsoluto"[i]
+                             + EXCLUDED."HistogramaErroAbsoluto"[i]
+                        FROM generate_series(1, 12) AS i),
+                    "AtualizadoEmUtc"=now()
+                """, connection, transaction);
+            command.Parameters.AddWithValue("hora", ponto.HoraInicioUtc);
+            command.Parameters.AddWithValue("linha", ponto.CodigoLinha);
+            command.Parameters.AddWithValue("horizonte", ponto.Horizonte);
+            command.Parameters.AddWithValue("capturadas", ponto.Capturadas);
+            command.Parameters.AddWithValue("semPrevisao", ponto.SemPrevisao);
+            command.Parameters.AddWithValue("fechadas", ponto.Fechadas);
+            command.Parameters.AddWithValue("semDesfecho", ponto.SemDesfecho);
+            command.Parameters.AddWithValue("somaErro", ponto.SomaErroSegundos);
+            command.Parameters.AddWithValue("somaAbs", ponto.SomaErroAbsolutoSegundos);
+            command.Parameters.AddWithValue("acerto2", ponto.Acerto2Min);
+            command.Parameters.AddWithValue("acerto5", ponto.Acerto5Min);
+            command.Parameters.AddWithValue("saltos5", ponto.SaltosAcima5Min);
+            command.Parameters.AddWithValue("comparacoes", ponto.ComparacoesSalto);
+            command.Parameters.AddWithValue("semSentido", ponto.AtualizacoesSemSentido);
+            command.Parameters.AddWithValue("perdas", ponto.PerdasIdentidade);
+            command.Parameters.AddWithValue("invisivel", ponto.SegundosInvisivel);
+            command.Parameters.AddWithValue("histograma", ponto.HistogramaErroAbsoluto);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+    }
+
+    // Poda baldes alem da retencao; roda no flush, barato pela chave primaria.
+    public async Task PodarSerieAsync(int retencaoDias, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand(
+            "DELETE FROM \"EtaShadowSerieHora\" WHERE \"HoraInicioUtc\" < now() - make_interval(days => @dias)");
+        command.Parameters.AddWithValue("dias", retencaoDias);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    // Pontos da serie no periodo, com filtro opcional de linha e horizonte.
+    // Parametros nulos tipados, como em ListarAsync.
+    public async Task<IReadOnlyList<EtaShadowSeriePonto>> ListarSerieAsync(
+        DateTimeOffset desdeUtc, CancellationToken ct,
+        string? linha = null, string? horizonte = null)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT "HoraInicioUtc","CodigoLinha","Horizonte","Capturadas","SemPrevisao",
+                "Fechadas","SemDesfecho","SomaErroSegundos","SomaErroAbsolutoSegundos",
+                "Acerto2Min","Acerto5Min","SaltosAcima5Min","ComparacoesSalto",
+                "AtualizacoesSemSentido","PerdasIdentidade","SegundosInvisivel",
+                "HistogramaErroAbsoluto"
+            FROM "EtaShadowSerieHora"
+            WHERE "HoraInicioUtc" >= @desde
+              AND (@linha IS NULL OR "CodigoLinha" = @linha)
+              AND (@horizonte IS NULL OR "Horizonte" = @horizonte)
+            ORDER BY "HoraInicioUtc","CodigoLinha","Horizonte"
+            LIMIT 20000
+            """);
+        command.Parameters.AddWithValue("desde", desdeUtc);
+        command.Parameters.Add(ParametroTexto("linha", linha));
+        command.Parameters.Add(ParametroTexto("horizonte", horizonte));
+        var resultado = new List<EtaShadowSeriePonto>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            resultado.Add(new EtaShadowSeriePonto(
+                reader.GetFieldValue<DateTimeOffset>(0), reader.GetString(1),
+                reader.GetString(2), reader.GetInt64(3), reader.GetInt64(4),
+                reader.GetInt64(5), reader.GetInt64(6), reader.GetDouble(7),
+                reader.GetDouble(8), reader.GetInt64(9), reader.GetInt64(10),
+                reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13),
+                reader.GetInt64(14), reader.GetDouble(15),
+                reader.GetFieldValue<long[]>(16)));
+        return resultado;
+    }
+
     public async Task<long> TamanhoBytesAsync(CancellationToken ct)
     {
         await using var command = source.CreateCommand(
-            "SELECT pg_total_relation_size('\"EtaShadowAgregados\"')");
+            "SELECT pg_total_relation_size('\"EtaShadowAgregados\"') + pg_total_relation_size('\"EtaShadowSerieHora\"')");
         var valor = await command.ExecuteScalarAsync(ct);
         return valor is long tamanho ? tamanho : 0;
     }
@@ -89,7 +195,8 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
     public async Task<EtaShadowArmazenamento> ArmazenamentoAsync(CancellationToken ct)
     {
         await using var command = source.CreateCommand("""
-            SELECT pg_total_relation_size('"EtaShadowAgregados"'), count(*),
+            SELECT pg_total_relation_size('"EtaShadowAgregados"')
+                 + pg_total_relation_size('"EtaShadowSerieHora"'), count(*),
                 extract(epoch FROM max("AtualizadoEmUtc"))
             FROM "EtaShadowAgregados"
             """);

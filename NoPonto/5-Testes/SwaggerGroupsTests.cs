@@ -26,6 +26,7 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
     [InlineData("FutureController", null, "Sistema e Compatibilidade")]
     [InlineData("AdminSistema", "admin", "Administração")]
     [InlineData("AdminEtaShadow", "admin", "Admin · ETA Shadow")]
+    [InlineData("AdminLogin", "admin", "Admin · Login")]
     [InlineData("AdminAvisos", "admin", "Admin · Avisos")]
     [InlineData("AdminReportes", "admin", "Admin · Reportes")]
     public void TagsCentralizadasIncluemFallbackSemMudarDocumento(string controller, string? document, string expected)
@@ -67,9 +68,11 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
         Assert.Equal("Admin · ETA Shadow", Tag(admin, "/admin/eta-shadow/resumo", OperationType.Get));
         Assert.Equal("Admin · Avisos", Tag(admin, "/admin/avisos", OperationType.Get));
         Assert.Equal("Admin · Reportes", Tag(admin, "/admin/reportes", OperationType.Get));
+        Assert.Equal("Admin · Login", Tag(admin, "/admin/login", OperationType.Post));
         Assert.All(admin.Paths.Values.SelectMany(x => x.Operations.Values), op =>
             Assert.Contains(Assert.Single(op.Tags).Name,
-                new[] { "Administração", "Admin · ETA Shadow", "Admin · Avisos", "Admin · Reportes" }));
+                new[] { "Administração", "Admin · ETA Shadow", "Admin · Login",
+                    "Admin · Avisos", "Admin · Reportes" }));
     }
 
     private static string Tag(OpenApiDocument doc, string path, OperationType method) =>

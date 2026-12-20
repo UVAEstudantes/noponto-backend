@@ -44,6 +44,22 @@ if (args is ["--canonical-redis-self-test"])
     return;
 }
 
+// Gera o hash da senha do painel para o .env, lendo a senha do terminal
+// sem ela passar por chat nem ficar salva: dotnet NoPonto.dll --hash-senha-admin
+if (args.Contains("--hash-senha-admin"))
+{
+    Console.Write("Senha do painel admin: ");
+    var senha = Console.ReadLine();
+    if (string.IsNullOrWhiteSpace(senha) || senha.Length < 12)
+    {
+        Console.Error.WriteLine("Senha com pelo menos 12 caracteres.");
+        return;
+    }
+    Console.WriteLine("SEGURANCA__SENHA_ADMIN_HASH="
+        + NoPonto.API.Seguranca.SessaoAdmin.GerarHash(senha));
+    return;
+}
+
 if (NoPonto.Application.Tarifas.TarifasImportCommand.IsRequested(args))
 {
     Environment.ExitCode = await NoPonto.Application.Tarifas.TarifasImportCommand.ExecuteAsync(args);
@@ -93,6 +109,7 @@ if (!gpsHubRoute.StartsWith('/'))
     gpsHubRoute = $"/{gpsHubRoute}";
 
 builder.Services.AddControllers();
+builder.Services.AddSingleton<NoPonto.API.Seguranca.SessaoAdmin>();
 builder.Services.AdicionarLimiteRequisicoes(builder.Configuration);
 NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Configuration);
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
@@ -685,6 +702,7 @@ using (var scope = app.Services.CreateScope())
 app.UsarCompressaoPublica();
 app.UsarProxyConfiavelSeConfigurado(builder.Configuration);
 app.UseMiddleware<ExceptionMiddleware>();
+app.UseCors("CorsPadrao");
 app.UseRateLimiter();
 app.UseMiddleware<CabecalhosSegurancaMiddleware>();
 app.UseMiddleware<ChaveAdminMiddleware>();
@@ -703,8 +721,6 @@ app.UseSwaggerUI(options =>
 
     options.DocumentTitle = "NoPonto API - Documentação";
 });
-
-app.UseCors("CorsPadrao");
 
 app.MapHub<GpsHub>(gpsHubRoute);
 

@@ -332,3 +332,21 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - Orcamento pensado para o servidor caseiro: no maximo 8 paradas por ciclo de 60 s, consultas sequenciais com teto de 20 s por ciclo, catalogo de paradas em cache por uma hora, ciclo pulado com pendentes acima de tres quartos do teto e disjuntor que pausa a coleta por 10 min apos tres falhas seguidas. Desligavel por `EtaShadow__ColetaAutomatica=false`; limites novos validados na subida como os demais, configuracao invalida desliga a coleta sem derrubar a API.
 - Leitura admin ganha o bloco `coletaAutomatica` na visao geral e os campos de ultimo ciclo no resumo, para acompanhar pelo Swagger se o worker esta consultando sozinho. Sem migration nova e sem mudanca no app; com o shadow ja ligado no servidor, a coleta comeca no deploy.
 - Build Release aprovado com seis avisos preexistentes. Testes do shadow aprovados por invocacao direta (15/15, incluindo seletor, rotacao e opcoes da coleta); a suite via testhost nao conecta neste ambiente, validar no CI offline.
+
+## 2026-12-20 - Serie temporal do shadow do ETA
+
+- Novo `GET /admin/eta-shadow/serie` com pontos por hora no horario do Rio (balde gravado em UTC), filtros `linha`, `horizonte` e `dias` de 1 a 90: capturadas, cobertura, fechadas, sem desfecho, erro medio e absoluto em minutos, acerto de 5 min, saltos, perdas de identidade e p90 do erro absoluto aproximado por histograma de 12 bins. Balde recente vem marcado `parcial`, porque ainda recebe fechamentos e expiracoes.
+- Tabela nova `EtaShadowSerieHora`, uma linha por hora, linha e horizonte, escrita aditiva no mesmo flush dos agregados. Serie so das linhas sempre amostradas; o restante soma na sentinela de rede `*`, para limitar o numero de baldes no servidor. Retencao de 90 dias por padrao (`EtaShadow__SerieRetencaoDias`), podada no flush, e o tamanho fisico conferido contra o teto de 250 MB passa a somar agregados e serie.
+- Migration `20261220130000_EtaShadowSerieHora` manual em producao antes do deploy, como as demais, com registro em `__EFMigrationsHistory`; sem ela a API nao sobe em producao e o flush da serie falharia.
+
+## 2026-12-20 - Login do painel admin
+
+- `POST /admin/login` confere a senha contra hash PBKDF2 do ambiente (`SEGURANCA__SENHA_ADMIN_HASH`, formato sem `$` para o merge do `.env` no deploy aceitar) e devolve sessao em cookie httpOnly assinado com segredo proprio (`SEGURANCA__SESSAO_ADMIN_SEGREDO`, minimo 32 caracteres; duracao `SEGURANCA__SESSAO_ADMIN_HORAS`, padrao 12). `POST /admin/logout` apaga o cookie e `GET /admin/sessao` diz se a sessao vale. Trocar a senha invalida as sessoes abertas; logout apaga o cookie, token copiado vale ate expirar.
+- O middleware administrativo aceita cookie de sessao ou `X-Admin-Key`: painel entra com cookie, Swagger e scripts seguem com a chave, que nunca vai para o navegador. Login isento da chave so no middleware, mantendo o rate limit administrativo apertado. Sem chave e sem login configurado, continua 503 fechado.
+- CORS passa a rodar antes da chave para o preflight do navegador nao tomar 401. Origem do painel precisa estar em `CORS__ORIGINS__*` no servidor quando o painel morar em outra origem.
+- Gerador de hash no proprio binario: `dotnet NoPonto.dll --hash-senha-admin` le a senha do terminal e imprime a linha pronta do `.env`, sem a senha passar por chat.
+
+## 2026-12-20 - Testes da serie do ETA e das tags do admin
+
+- O teste do p90 esperava o erro exato de 120 s, mas o histograma so guarda o bin de 60 a 120 s; o p90 interpolado dentro do bin e 114 s, que e a leitura aproximada que a serie promete. Teste corrigido, calculo sem mudanca.
+- A secao `Admin · Login` do Swagger, das rotas de login do painel, entrou na lista de tags esperadas do teste OpenAPI, com cobertura da rota `POST /admin/login` e do mapeamento do controller.

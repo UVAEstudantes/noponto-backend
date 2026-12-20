@@ -164,6 +164,59 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
                 porLinha.Select(r => r.Totais.CoberturaPercentual).ToArray())));
     }
 
+    /// <summary>Serie temporal por hora no horario do Rio, com p90 aproximado.</summary>
+    /// <param name="linha">Filtra por linha, ex.: 838. Sem filtro, soma as linhas.</param>
+    /// <param name="horizonte">Filtra por horizonte, ex.: 5-10. Sem filtro, soma.</param>
+    /// <param name="dias">Janela em dias, de 1 a 90. Padrao 7.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
+    [HttpGet("serie")]
+    [ProducesResponseType<EtaShadowSerieDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<EtaShadowSerieDto>> Serie(
+        [FromQuery] string? linha, [FromQuery] string? horizonte,
+        [FromQuery] int dias = 7, CancellationToken ct = default)
+    {
+        dias = Math.Clamp(dias, 1, 90);
+        var desde = DateTimeOffset.UtcNow.AddDays(-dias);
+        var pontos = await repository.ListarSerieAsync(desde, ct,
+            Limpar(linha), Limpar(horizonte));
+        var porHora = pontos.GroupBy(p => p.HoraInicioUtc)
+            .OrderBy(g => g.Key)
+            .Select(g =>
+            {
+                var histograma = new long[EtaShadowSeriePonto.BordasHistograma.Length + 1];
+                foreach (var ponto in g)
+                    for (var i = 0; i < histograma.Length; i++)
+                        histograma[i] += ponto.HistogramaErroAbsoluto[i];
+                var capturadas = g.Sum(p => p.Capturadas);
+                var semPrevisao = g.Sum(p => p.SemPrevisao);
+                var fechadas = g.Sum(p => p.Fechadas);
+                var semDesfecho = g.Sum(p => p.SemDesfecho);
+                var perdas = g.Sum(p => p.PerdasIdentidade);
+                return new SerieHoraDto(
+                    g.Key, capturadas, semPrevisao, fechadas, semDesfecho,
+                    capturadas + semPrevisao > 0
+                        ? Math.Round(100.0 * capturadas / (capturadas + semPrevisao), 2) : null,
+                    fechadas + semDesfecho > 0
+                        ? Math.Round(100.0 * semDesfecho / (fechadas + semDesfecho), 2) : null,
+                    fechadas > 0 ? Math.Round(g.Sum(p => p.SomaErroSegundos) / fechadas / 60.0, 2) : null,
+                    fechadas > 0 ? Math.Round(g.Sum(p => p.SomaErroAbsolutoSegundos) / fechadas / 60.0, 2) : null,
+                    Minutos(EtaShadowSeriePonto.P90(histograma)),
+                    fechadas > 0 ? Math.Round(100.0 * g.Sum(p => p.Acerto5Min) / fechadas, 2) : null,
+                    g.Sum(p => p.SaltosAcima5Min), g.Sum(p => p.ComparacoesSalto),
+                    g.Sum(p => p.AtualizacoesSemSentido), perdas,
+                    Math.Round(g.Sum(p => p.SegundosInvisivel), 1),
+                    // Balde recente ainda recebe fechamentos e expiracoes.
+                    g.Key > DateTimeOffset.UtcNow.AddMinutes(
+                        -(shadow.Options.HorizonteMaximoMinutos
+                          + shadow.Options.ExpiracaoAposEstimativaMinutos)));
+            })
+            .ToArray();
+        return Ok(new EtaShadowSerieDto(DateTimeOffset.UtcNow, Limpar(linha),
+            Limpar(horizonte), dias, porHora));
+    }
+
     private static double? Minutos(double? segundos) =>
         segundos.HasValue ? Math.Round(segundos.Value / 60.0, 2) : null;
 
@@ -344,3 +397,17 @@ public sealed record EtaShadowGraficoDto(
     SerieGraficoDto ErroAbsolutoPorHorizonte, SerieGraficoDto ErroMedioPorHorizonte,
     SerieGraficoDto Acerto2MinPorHorizonte, SerieGraficoDto Acerto5MinPorHorizonte,
     SerieGraficoDto ErroAbsolutoPorLinha, SerieGraficoDto CoberturaPorLinha);
+
+
+public sealed record SerieHoraDto(
+    DateTimeOffset HoraInicioUtc, long Capturadas, long SemPrevisao,
+    long Fechadas, long SemDesfecho, double? CoberturaPercentual,
+    double? TaxaSemDesfechoPercentual, double? ErroMedioMinutos,
+    double? ErroAbsolutoMedioMinutos, double? P90ErroAbsolutoMinutos,
+    double? Acerto5MinPercentual, long SaltosAcima5Min, long ComparacoesSalto,
+    long AtualizacoesSemSentido, long PerdasIdentidade, double SegundosInvisivel,
+    bool Parcial);
+
+public sealed record EtaShadowSerieDto(
+    DateTimeOffset GeradoEm, string? LinhaFiltrada, string? HorizonteFiltrado,
+    int Dias, IReadOnlyList<SerieHoraDto> Pontos);

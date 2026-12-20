@@ -42,6 +42,9 @@ public sealed class EtaShadowOptions
     public int IntervaloColetaSegundos { get; set; } = 60;
     public int MaxParadasPorCiclo { get; set; } = 8;
     public int OrcamentoCicloSegundos { get; set; } = 20;
+    // Retencao da serie temporal por hora; depois disso o balde e podado no
+    // flush. Noventa dias de hora cabem folgados no teto de 250 MB.
+    public int SerieRetencaoDias { get; set; } = 90;
     // Marcado na subida quando Enabled veio ligado com limite invalido, para
     // a leitura admin distinguir desligado de configuracao recusada.
     public bool ConfiguracaoInvalida { get; set; }
@@ -58,7 +61,50 @@ public sealed class EtaShadowOptions
         && IntervaloColetaSegundos is >= 15 and <= 3600
         && MaxParadasPorCiclo is >= 1 and <= 64
         && OrcamentoCicloSegundos is >= 5 and <= 120
+        && SerieRetencaoDias is >= 7 and <= 730
         && LinhasAmostradas is { Length: <= 100 };
+}
+
+// Ponto da serie temporal: balde de uma hora no horario do Rio, por linha e
+// horizonte, com histograma do erro absoluto para p90 aproximado sem guardar
+// previsao individual. Bordas em segundos; o ultimo bin e aberto.
+public sealed record EtaShadowSeriePonto(
+    DateTimeOffset HoraInicioUtc, string CodigoLinha, string Horizonte,
+    long Capturadas, long SemPrevisao, long Fechadas, long SemDesfecho,
+    double SomaErroSegundos, double SomaErroAbsolutoSegundos,
+    long Acerto2Min, long Acerto5Min, long SaltosAcima5Min, long ComparacoesSalto,
+    long AtualizacoesSemSentido, long PerdasIdentidade, double SegundosInvisivel,
+    long[] HistogramaErroAbsoluto)
+{
+    public static readonly double[] BordasHistograma =
+        [30, 60, 120, 180, 300, 450, 600, 900, 1200, 1800, 3600];
+
+    public static int BinDe(double erroAbsolutoSegundos)
+    {
+        for (var i = 0; i < BordasHistograma.Length; i++)
+            if (erroAbsolutoSegundos <= BordasHistograma[i]) return i;
+        return BordasHistograma.Length;
+    }
+
+    // p90 aproximado pelo histograma: interpola dentro do bin onde cai o
+    // percentil. No bin aberto devolve a borda inferior, leitura honesta de
+    // "pelo menos isso".
+    public static double? P90(long[] histograma)
+    {
+        var total = histograma.Sum();
+        if (total == 0) return null;
+        var alvo = 0.9 * total;
+        long acumulado = 0;
+        for (var i = 0; i < histograma.Length; i++)
+        {
+            if (acumulado + histograma[i] < alvo) { acumulado += histograma[i]; continue; }
+            var inferior = i == 0 ? 0 : BordasHistograma[i - 1];
+            if (i >= BordasHistograma.Length) return inferior;
+            var fracao = histograma[i] > 0 ? (alvo - acumulado) / histograma[i] : 0;
+            return Math.Round(inferior + fracao * (BordasHistograma[i] - inferior), 1);
+        }
+        return null;
+    }
 }
 
 public sealed record EtaShadowCelula(
@@ -83,10 +129,12 @@ public sealed class EtaShadowService(EtaShadowOptions options)
         public long Saltos3, Saltos5, ComparacoesSalto;
         public long SemSentido, PerdasIdentidade;
         public double SegundosInvisivel;
+        public readonly long[] Histograma = new long[EtaShadowSeriePonto.BordasHistograma.Length + 1];
     }
 
     private readonly object _gate = new();
     private readonly Dictionary<(string, string, string, string, string), Acumulador> _celulas = new();
+    private readonly Dictionary<(DateTimeOffset, string, string), Acumulador> _serie = new();
     private readonly List<Pendente> _pendentes = [];
     private readonly Dictionary<(string, Guid), DateTimeOffset> _ultimaCaptura = new();
     private readonly Dictionary<(string, Guid), DateTimeOffset> _ultimaEstimativa = new();
@@ -220,6 +268,27 @@ public sealed class EtaShadowService(EtaShadowOptions options)
         return celula;
     }
 
+    // Inicio da hora no horario do Rio, devolvido em UTC para gravar.
+    internal static DateTimeOffset HoraRioDe(DateTimeOffset instante)
+    {
+        var rio = TimeZoneInfo.ConvertTime(instante,
+            TimeZoneInfo.FindSystemTimeZoneById("America/Sao_Paulo"));
+        var inicio = new DateTimeOffset(rio.Year, rio.Month, rio.Day, rio.Hour, 0, 0, rio.Offset);
+        return inicio.ToUniversalTime();
+    }
+
+    private Acumulador Serie(DateTimeOffset instante, string linha, string horizonte)
+    {
+        // Serie so das linhas sempre amostradas; o resto soma na sentinela
+        // de rede, para o numero de baldes ficar limitado no servidor.
+        if (!options.LinhasAmostradas.Contains(linha, StringComparer.OrdinalIgnoreCase))
+            linha = "*";
+        var chave = (HoraRioDe(instante), linha, horizonte);
+        if (!_serie.TryGetValue(chave, out var ponto))
+            _serie[chave] = ponto = new Acumulador();
+        return ponto;
+    }
+
     // Captura o numero final exibido. Fora do caminho da resposta: qualquer
     // falha aqui e engolida pelo chamador e nunca muda o evento.
     public void Capturar(IReadOnlyList<EventoParadaDto> eventos, DateTimeOffset agora)
@@ -241,6 +310,7 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 if (evento.EstimatedAt is not { } estimada)
                 {
                     Celula(evento.CodigoLinha, "sem_previsao", tipoDia, faixa).SemPrevisao++;
+                    Serie(agora, evento.CodigoLinha, "sem_previsao").SemPrevisao++;
                     _semPrevisaoProcesso++;
                     _ultimaCapturaEm = agora;
                     continue;
@@ -250,14 +320,17 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 var horizonte = HorizonteDe(horizonteMin);
                 var celula = Celula(evento.CodigoLinha, horizonte, tipoDia, faixa);
                 celula.Capturadas++;
+                var serieCaptura = Serie(agora, evento.CodigoLinha, horizonte);
+                serieCaptura.Capturadas++;
                 _capturadasProcesso++;
                 _ultimaCapturaEm = agora;
                 if (_ultimaEstimativa.TryGetValue(chaveCaptura, out var anterior))
                 {
                     var salto = Math.Abs((estimada - anterior).TotalMinutes);
                     celula.ComparacoesSalto++;
+                    serieCaptura.ComparacoesSalto++;
                     if (salto > 3) celula.Saltos3++;
-                    if (salto > 5) celula.Saltos5++;
+                    if (salto > 5) { celula.Saltos5++; serieCaptura.Saltos5++; }
                 }
                 if (_ultimaEstimativa.Count >= options.MaxPendentes * 2) _ultimaEstimativa.Clear();
                 _ultimaEstimativa[chaveCaptura] = estimada;
@@ -298,14 +371,19 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                     var celula = Celula(pendente.CodigoLinha, pendente.Horizonte,
                         pendente.TipoDia, pendente.Faixa);
                     celula.Fechadas++;
+                    var serieFecho = Serie(cruzamento, pendente.CodigoLinha, pendente.Horizonte);
+                    serieFecho.Fechadas++;
                     _fechadasProcesso++;
                     _ultimoFechamentoEm = cruzamento;
                     celula.SomaErro += erro;
                     celula.SomaAbs += Math.Abs(erro);
                     celula.SomaQuadrados += erro * erro;
+                    serieFecho.SomaErro += erro;
+                    serieFecho.SomaAbs += Math.Abs(erro);
+                    serieFecho.Histograma[EtaShadowSeriePonto.BinDe(Math.Abs(erro))]++;
                     if (Math.Abs(erro) <= 60) celula.Acerto1++;
-                    if (Math.Abs(erro) <= 120) celula.Acerto2++;
-                    if (Math.Abs(erro) <= 300) celula.Acerto5++;
+                    if (Math.Abs(erro) <= 120) { celula.Acerto2++; serieFecho.Acerto2++; }
+                    if (Math.Abs(erro) <= 300) { celula.Acerto5++; serieFecho.Acerto5++; }
                     if (passagem.TimestampGps is { } gps)
                     {
                         var inicio = cruzamento < gps ? cruzamento : gps;
@@ -332,6 +410,7 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 _pendentes.RemoveAt(i);
                 Celula(pendente.CodigoLinha, pendente.Horizonte, pendente.TipoDia, pendente.Faixa)
                     .SemDesfecho++;
+                Serie(agora, pendente.CodigoLinha, pendente.Horizonte).SemDesfecho++;
                 _semDesfechoProcesso++;
                 _ultimaExpiracaoEm = agora;
                 expiradas++;
@@ -364,17 +443,23 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                     var celula = Celula(posicao.CodigoLinha ?? "", "identidade", tipoDia, faixa);
                     celula.SemSentido++;
                     celula.PerdasIdentidade++;
+                    var serieIdentidade = Serie(agora, posicao.CodigoLinha ?? "", "identidade");
+                    serieIdentidade.SemSentido++;
+                    serieIdentidade.PerdasIdentidade++;
                     _identidade[posicao.Ordem] = (false, agora);
                 }
                 else if (!anterior.ComSentido && comSentido)
                 {
                     var celula = Celula(posicao.CodigoLinha ?? "", "identidade", tipoDia, faixa);
                     celula.SegundosInvisivel += Math.Max(0, (agora - anterior.Desde).TotalSeconds);
+                    Serie(agora, posicao.CodigoLinha ?? "", "identidade").SegundosInvisivel +=
+                        Math.Max(0, (agora - anterior.Desde).TotalSeconds);
                     _identidade[posicao.Ordem] = (true, agora);
                 }
                 else if (!comSentido)
                 {
                     Celula(posicao.CodigoLinha ?? "", "identidade", tipoDia, faixa).SemSentido++;
+                    Serie(agora, posicao.CodigoLinha ?? "", "identidade").SemSentido++;
                 }
             }
         }
@@ -394,6 +479,24 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 par.Value.Saltos5, par.Value.ComparacoesSalto, par.Value.SemSentido,
                 par.Value.PerdasIdentidade, par.Value.SegundosInvisivel)).ToArray();
             _celulas.Clear();
+            return resultado;
+        }
+    }
+
+    // Drena os deltas da serie temporal para gravacao em lote.
+    public IReadOnlyList<EtaShadowSeriePonto> DrenarSerie()
+    {
+        lock (_gate)
+        {
+            var resultado = _serie.Select(par => new EtaShadowSeriePonto(
+                par.Key.Item1, par.Key.Item2, par.Key.Item3,
+                par.Value.Capturadas, par.Value.SemPrevisao, par.Value.Fechadas,
+                par.Value.SemDesfecho, par.Value.SomaErro, par.Value.SomaAbs,
+                par.Value.Acerto2, par.Value.Acerto5, par.Value.Saltos5,
+                par.Value.ComparacoesSalto, par.Value.SemSentido,
+                par.Value.PerdasIdentidade, par.Value.SegundosInvisivel,
+                (long[])par.Value.Histograma.Clone())).ToArray();
+            _serie.Clear();
             return resultado;
         }
     }
