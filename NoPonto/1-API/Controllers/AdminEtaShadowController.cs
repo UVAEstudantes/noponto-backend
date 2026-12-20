@@ -43,6 +43,46 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
             PorLinha(celulas), PorHorizonte(celulas)));
     }
 
+    /// <summary>Resumao em uma tela: coleta viva, erro, cobertura e identidade.</summary>
+    /// <param name="linha">Filtra por linha, ex.: 838. Sem filtro, rede amostrada.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
+    [HttpGet("resumo")]
+    [ProducesResponseType<EtaShadowResumoDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<EtaShadowResumoDto>> Resumo(
+        [FromQuery] string? linha, CancellationToken ct)
+    {
+        var celulas = await repository.ListarAsync(ct, Limpar(linha));
+        var armazenamento = await repository.ArmazenamentoAsync(ct);
+        var estado = shadow.Estado();
+        var totais = EtaShadowTotais.De(celulas);
+        return Ok(new EtaShadowResumoDto(
+            DateTimeOffset.UtcNow, Limpar(linha), estado.Ativo, estado.MotivoInativo,
+            estado.Pendentes, estado.UltimoFlushEm, estado.UltimaCapturaEm,
+            estado.UltimoFechamentoEm,
+            Math.Round(armazenamento.TamanhoBytes / 1024.0 / 1024.0, 3),
+            shadow.Options.OrcamentoMb,
+            totais.Capturadas, totais.SemPrevisao, totais.Fechadas, totais.SemDesfecho,
+            totais.CoberturaPercentual,
+            Minutos(totais.ErroMedioSegundos), Minutos(totais.ErroAbsolutoMedioSegundos),
+            totais.Acerto2MinPercentual, totais.Acerto5MinPercentual,
+            totais.SaltosAcima5MinPercentual,
+            totais.PerdasIdentidade, totais.SegundosInvisivel,
+            PorHorizonte(celulas)
+                .Where(r => OrdemHorizontes.Take(5).Contains(r.Chave))
+                .Select(r => new ResumoHorizonteDto(r.Chave, r.Totais.Capturadas,
+                    r.Totais.Fechadas, Minutos(r.Totais.ErroMedioSegundos),
+                    Minutos(r.Totais.ErroAbsolutoMedioSegundos),
+                    r.Totais.Acerto5MinPercentual))
+                .ToArray(),
+            PorLinha(celulas).Take(10)
+                .Select(r => new ResumoLinhaDto(r.Chave, r.Totais.Capturadas,
+                    r.Totais.Fechadas, r.Totais.CoberturaPercentual,
+                    Minutos(r.Totais.ErroAbsolutoMedioSegundos)))
+                .ToArray()));
+    }
+
     /// <summary>Celulas gravadas, com filtro por linha, horizonte, tipo de dia e faixa.</summary>
     /// <param name="linha">Codigo da linha, ex.: 838.</param>
     /// <param name="horizonte">0-2, 2-5, 5-10, 10-20, 20+, sem_previsao ou identidade.</param>
@@ -213,6 +253,28 @@ public sealed record AmostragemDto(
     int IntervaloCapturaSegundos, int HorizonteMaximoMinutos);
 
 public sealed record ResumoChaveDto(string Chave, int Celulas, EtaShadowTotais Totais);
+
+// Foto curta para acompanhar sem abrir a visao geral inteira: coleta viva,
+// erro e acertos no geral e por horizonte, linhas com mais amostra.
+public sealed record EtaShadowResumoDto(
+    DateTimeOffset GeradoEm, string? LinhaFiltrada, bool Ativo, string? MotivoInativo,
+    int Pendentes, DateTimeOffset? UltimoFlushEm, DateTimeOffset? UltimaCapturaEm,
+    DateTimeOffset? UltimoFechamentoEm, double TamanhoMb, int OrcamentoMb,
+    long Capturadas, long SemPrevisao, long Fechadas, long SemDesfecho,
+    double? CoberturaPercentual, double? ErroMedioMinutos,
+    double? ErroAbsolutoMedioMinutos, double? Acerto2MinPercentual,
+    double? Acerto5MinPercentual, double? SaltosAcima5MinPercentual,
+    long PerdasIdentidade, double SegundosInvisivel,
+    IReadOnlyList<ResumoHorizonteDto> PorHorizonte,
+    IReadOnlyList<ResumoLinhaDto> LinhasComMaisAmostra);
+
+public sealed record ResumoHorizonteDto(
+    string Horizonte, long Capturadas, long Fechadas, double? ErroMedioMinutos,
+    double? ErroAbsolutoMedioMinutos, double? Acerto5MinPercentual);
+
+public sealed record ResumoLinhaDto(
+    string CodigoLinha, long Capturadas, long Fechadas, double? CoberturaPercentual,
+    double? ErroAbsolutoMedioMinutos);
 
 public sealed record FiltrosDto(string? Linha, string? Horizonte, string? TipoDia, string? Faixa);
 
