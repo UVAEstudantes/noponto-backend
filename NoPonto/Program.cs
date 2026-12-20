@@ -599,6 +599,7 @@ builder.Services.AddSingleton(etaShadowOptions);
 builder.Services.AddSingleton<EtaShadowService>();
 builder.Services.AddSingleton<EtaShadowRepository>();
 builder.Services.AddHostedService<EtaShadowWorker>();
+builder.Services.AddHostedService<EtaShadowColetaWorker>();
 builder.Services.AddHostedService<ViagemOutboxWorker>();
 
 builder.Services.AddTelemetriaMlCollection(builder.Configuration);
