@@ -25,6 +25,7 @@ public sealed class EtaShadowWorker(EtaShadowService shadow, EtaShadowRepository
                 if (celulas.Count > 0)
                     await repository.GravarAsync(celulas, stoppingToken);
                 var tamanho = await repository.TamanhoBytesAsync(stoppingToken);
+                shadow.RegistrarFlush(DateTimeOffset.UtcNow, celulas.Count, tamanho);
                 if (tamanho > (long)shadow.Options.OrcamentoMb * 1024 * 1024
                     && !shadow.ParadoPorTeto)
                 {
@@ -46,6 +47,7 @@ public sealed class EtaShadowWorker(EtaShadowService shadow, EtaShadowRepository
             catch (Exception ex)
             {
                 // Falha do shadow degrada a coleta, nunca o app.
+                shadow.RegistrarErroFlush(DateTimeOffset.UtcNow, ex.GetType().Name);
                 logger.LogWarning(ex, "EtaShadow flush falhou; coleta segue no proximo ciclo.");
             }
         }

@@ -22,6 +22,9 @@ public sealed class EtaShadowOptions
     public int IntervaloCapturaSegundos { get; set; } = 60;
     public int OrcamentoMb { get; set; } = 250;
     public int FlushSegundos { get; set; } = 60;
+    // Marcado na subida quando Enabled veio ligado com limite invalido, para
+    // a leitura admin distinguir desligado de configuracao recusada.
+    public bool ConfiguracaoInvalida { get; set; }
 
     public bool Valid() =>
         AmostraOutrasLinhasPercentual is >= 0 and <= 100
@@ -67,6 +70,14 @@ public sealed class EtaShadowService(EtaShadowOptions options)
     private readonly Dictionary<string, (bool ComSentido, DateTimeOffset Desde)> _identidade = new(StringComparer.OrdinalIgnoreCase);
     private long _descartesOverflow;
     private volatile bool _paradoPorTeto;
+    private readonly DateTimeOffset _iniciadoEm = DateTimeOffset.UtcNow;
+    private long _capturadasProcesso, _semPrevisaoProcesso, _fechadasProcesso, _semDesfechoProcesso;
+    private DateTimeOffset? _ultimaCapturaEm, _ultimoFechamentoEm, _ultimaExpiracaoEm;
+    private DateTimeOffset? _ultimaObservacaoIdentidadeEm;
+    private DateTimeOffset? _ultimoFlushEm, _ultimoErroFlushEm;
+    private int _ultimoFlushCelulas;
+    private long _totalFlushes, _ultimoTamanhoBytes;
+    private string? _ultimoErroFlushTipo;
 
     public bool Ativo => options.Enabled && options.Valid() && !_paradoPorTeto;
     public bool ParadoPorTeto => _paradoPorTeto;
@@ -75,6 +86,53 @@ public sealed class EtaShadowService(EtaShadowOptions options)
     public EtaShadowOptions Options => options;
 
     public void PararPorTeto() => _paradoPorTeto = true;
+
+    public void RegistrarFlush(DateTimeOffset agora, int celulas, long tamanhoBytes)
+    {
+        lock (_gate)
+        {
+            _ultimoFlushEm = agora;
+            _ultimoFlushCelulas = celulas;
+            _ultimoTamanhoBytes = tamanhoBytes;
+            _totalFlushes++;
+        }
+    }
+
+    public void RegistrarErroFlush(DateTimeOffset agora, string tipoErro)
+    {
+        lock (_gate)
+        {
+            _ultimoErroFlushEm = agora;
+            _ultimoErroFlushTipo = tipoErro;
+        }
+    }
+
+    // Foto do estado em memoria para a leitura admin mostrar se a coleta
+    // esta viva antes mesmo do proximo flush gravar no banco.
+    public EtaShadowEstadoProcesso Estado()
+    {
+        lock (_gate)
+        {
+            var motivo = _paradoPorTeto ? "teto_de_disco"
+                : options.ConfiguracaoInvalida ? "configuracao_invalida"
+                : !options.Enabled ? "desligado"
+                : !options.Valid() ? "configuracao_invalida"
+                : null;
+            return new EtaShadowEstadoProcesso(
+                _iniciadoEm, Ativo, options.Enabled, options.Valid() && !options.ConfiguracaoInvalida,
+                _paradoPorTeto, motivo, _pendentes.Count, options.MaxPendentes,
+                _pendentes.Count > 0 ? _pendentes.Min(p => p.CapturadaEm) : null,
+                _pendentes.Count > 0
+                    ? _pendentes.Min(p => p.EstimadaPara).AddMinutes(options.ExpiracaoAposEstimativaMinutos)
+                    : null,
+                _celulas.Count, _identidade.Count, options.MaxVeiculosIdentidade,
+                _descartesOverflow, _capturadasProcesso, _semPrevisaoProcesso,
+                _fechadasProcesso, _semDesfechoProcesso, _ultimaCapturaEm,
+                _ultimoFechamentoEm, _ultimaExpiracaoEm, _ultimaObservacaoIdentidadeEm,
+                _ultimoFlushEm, _ultimoFlushCelulas, _totalFlushes, _ultimoTamanhoBytes,
+                _ultimoErroFlushEm, _ultimoErroFlushTipo);
+        }
+    }
 
     // Amostragem deterministica por veiculo: o mesmo veiculo sempre entra
     // ou sempre fica fora, sem sorteio a cada captura.
@@ -141,6 +199,8 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 if (evento.EstimatedAt is not { } estimada)
                 {
                     Celula(evento.CodigoLinha, "sem_previsao", tipoDia, faixa).SemPrevisao++;
+                    _semPrevisaoProcesso++;
+                    _ultimaCapturaEm = agora;
                     continue;
                 }
                 var horizonteMin = (estimada - agora).TotalMinutes;
@@ -148,6 +208,8 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 var horizonte = HorizonteDe(horizonteMin);
                 var celula = Celula(evento.CodigoLinha, horizonte, tipoDia, faixa);
                 celula.Capturadas++;
+                _capturadasProcesso++;
+                _ultimaCapturaEm = agora;
                 if (_ultimaEstimativa.TryGetValue(chaveCaptura, out var anterior))
                 {
                     var salto = Math.Abs((estimada - anterior).TotalMinutes);
@@ -194,6 +256,8 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                     var celula = Celula(pendente.CodigoLinha, pendente.Horizonte,
                         pendente.TipoDia, pendente.Faixa);
                     celula.Fechadas++;
+                    _fechadasProcesso++;
+                    _ultimoFechamentoEm = cruzamento;
                     celula.SomaErro += erro;
                     celula.SomaAbs += Math.Abs(erro);
                     celula.SomaQuadrados += erro * erro;
@@ -226,6 +290,8 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 _pendentes.RemoveAt(i);
                 Celula(pendente.CodigoLinha, pendente.Horizonte, pendente.TipoDia, pendente.Faixa)
                     .SemDesfecho++;
+                _semDesfechoProcesso++;
+                _ultimaExpiracaoEm = agora;
                 expiradas++;
             }
             return expiradas;
@@ -240,6 +306,7 @@ public sealed class EtaShadowService(EtaShadowOptions options)
         lock (_gate)
         {
             var (tipoDia, faixa) = PeriodoDe(agora);
+            if (posicoes.Count > 0) _ultimaObservacaoIdentidadeEm = agora;
             foreach (var posicao in posicoes)
             {
                 if (string.IsNullOrWhiteSpace(posicao.Ordem)) continue;
@@ -287,5 +354,69 @@ public sealed class EtaShadowService(EtaShadowOptions options)
             _celulas.Clear();
             return resultado;
         }
+    }
+}
+
+public sealed record EtaShadowEstadoProcesso(
+    DateTimeOffset IniciadoEm, bool Ativo, bool Habilitado, bool ConfiguracaoValida,
+    bool ParadoPorTeto, string? MotivoInativo, int Pendentes, int MaxPendentes,
+    DateTimeOffset? PendenteMaisAntigaEm, DateTimeOffset? ProximaExpiracaoEm,
+    int CelulasEmMemoria, int VeiculosIdentidade, int MaxVeiculosIdentidade,
+    long DescartesOverflow, long CapturadasProcesso, long SemPrevisaoProcesso,
+    long FechadasProcesso, long SemDesfechoProcesso, DateTimeOffset? UltimaCapturaEm,
+    DateTimeOffset? UltimoFechamentoEm, DateTimeOffset? UltimaExpiracaoEm,
+    DateTimeOffset? UltimaObservacaoIdentidadeEm, DateTimeOffset? UltimoFlushEm,
+    int UltimoFlushCelulas, long TotalFlushes, long UltimoTamanhoBytes,
+    DateTimeOffset? UltimoErroFlushEm, string? UltimoErroFlushTipo);
+
+// Totais derivados das celulas gravadas. Percentuais em 0-100; nulo quando o
+// denominador ainda nao existe, para nao fingir zero onde nao ha amostra.
+public sealed record EtaShadowTotais(
+    long Capturadas, long SemPrevisao, long Fechadas, long SemDesfecho,
+    double? CoberturaPercentual, double? TaxaFechamentoPercentual,
+    double? TaxaSemDesfechoPercentual, double? ErroMedioSegundos,
+    double? ErroAbsolutoMedioSegundos, double? RmseSegundos,
+    long Acerto1Min, long Acerto2Min, long Acerto5Min,
+    double? Acerto1MinPercentual, double? Acerto2MinPercentual,
+    double? Acerto5MinPercentual, long DentroIntervaloIncerteza,
+    double? DentroIntervaloIncertezaPercentual, long SaltosAcima3Min,
+    long SaltosAcima5Min, long ComparacoesSalto,
+    double? SaltosAcima3MinPercentual, double? SaltosAcima5MinPercentual,
+    long AtualizacoesSemSentido, long PerdasIdentidade, double SegundosInvisivel,
+    double? SegundosInvisivelMedioPorPerda)
+{
+    public static EtaShadowTotais De(IEnumerable<EtaShadowCelula> celulas)
+    {
+        var lista = celulas as IReadOnlyCollection<EtaShadowCelula> ?? celulas.ToArray();
+        long Soma(Func<EtaShadowCelula, long> campo) => lista.Sum(campo);
+        double SomaD(Func<EtaShadowCelula, double> campo) => lista.Sum(campo);
+        static double? Percentual(long parte, long total) =>
+            total > 0 ? Math.Round(100.0 * parte / total, 2) : null;
+        var capturadas = Soma(c => c.Capturadas);
+        var semPrevisao = Soma(c => c.SemPrevisao);
+        var fechadas = Soma(c => c.Fechadas);
+        var semDesfecho = Soma(c => c.SemDesfecho);
+        var comparacoes = Soma(c => c.ComparacoesSalto);
+        var perdas = Soma(c => c.PerdasIdentidade);
+        var invisivel = SomaD(c => c.SegundosInvisivel);
+        return new EtaShadowTotais(
+            capturadas, semPrevisao, fechadas, semDesfecho,
+            Percentual(capturadas, capturadas + semPrevisao),
+            Percentual(fechadas, capturadas),
+            Percentual(semDesfecho, fechadas + semDesfecho),
+            fechadas > 0 ? Math.Round(SomaD(c => c.SomaErroSegundos) / fechadas, 1) : null,
+            fechadas > 0 ? Math.Round(SomaD(c => c.SomaErroAbsolutoSegundos) / fechadas, 1) : null,
+            fechadas > 0 ? Math.Round(Math.Sqrt(SomaD(c => c.SomaQuadradosErro) / fechadas), 1) : null,
+            Soma(c => c.Acerto1Min), Soma(c => c.Acerto2Min), Soma(c => c.Acerto5Min),
+            Percentual(Soma(c => c.Acerto1Min), fechadas),
+            Percentual(Soma(c => c.Acerto2Min), fechadas),
+            Percentual(Soma(c => c.Acerto5Min), fechadas),
+            Soma(c => c.DentroIntervaloIncerteza),
+            Percentual(Soma(c => c.DentroIntervaloIncerteza), fechadas),
+            Soma(c => c.SaltosAcima3Min), Soma(c => c.SaltosAcima5Min), comparacoes,
+            Percentual(Soma(c => c.SaltosAcima3Min), comparacoes),
+            Percentual(Soma(c => c.SaltosAcima5Min), comparacoes),
+            Soma(c => c.AtualizacoesSemSentido), perdas, Math.Round(invisivel, 1),
+            perdas > 0 ? Math.Round(invisivel / perdas, 1) : null);
     }
 }

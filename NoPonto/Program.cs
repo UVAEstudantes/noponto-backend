@@ -592,6 +592,7 @@ var etaShadowOptions = builder.Configuration.GetSection("EtaShadow").Get<EtaShad
 if (etaShadowOptions.Enabled && !etaShadowOptions.Valid())
 {
     Console.Error.WriteLine("EtaShadow disabled: invalid limits/configuration.");
+    etaShadowOptions.ConfiguracaoInvalida = true;
     etaShadowOptions.Enabled = false;
 }
 builder.Services.AddSingleton(etaShadowOptions);

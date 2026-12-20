@@ -5,6 +5,9 @@ namespace NoPonto.Data.Repositories;
 
 // Agregados do shadow do ETA: uma linha por celula, escrita aditiva em lote.
 // Tabela pequena por desenho; o tamanho fisico e conferido a cada flush.
+public sealed record EtaShadowArmazenamento(
+    long TamanhoBytes, long TotalCelulas, DateTimeOffset? UltimaAtualizacaoEm);
+
 public sealed class EtaShadowRepository(NpgsqlDataSource source)
 {
     public async Task GravarAsync(IReadOnlyList<EtaShadowCelula> celulas, CancellationToken ct)
@@ -81,7 +84,25 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
         return valor is long tamanho ? tamanho : 0;
     }
 
-    public async Task<IReadOnlyList<EtaShadowCelula>> ListarAsync(CancellationToken ct)
+    public async Task<EtaShadowArmazenamento> ArmazenamentoAsync(CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT pg_total_relation_size('"EtaShadowAgregados"'), count(*),
+                extract(epoch FROM max("AtualizadoEmUtc"))
+            FROM "EtaShadowAgregados"
+            """);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return new EtaShadowArmazenamento(
+            reader.GetInt64(0), reader.GetInt64(1),
+            reader.IsDBNull(2) ? null
+                : DateTimeOffset.FromUnixTimeSeconds((long)reader.GetDouble(2)));
+    }
+
+    // Filtros opcionais da leitura admin; nulo nao filtra.
+    public async Task<IReadOnlyList<EtaShadowCelula>> ListarAsync(CancellationToken ct,
+        string? linha = null, string? horizonte = null, string? tipoDia = null,
+        string? faixa = null)
     {
         await using var command = source.CreateCommand("""
             SELECT "Metodo","CodigoLinha","Horizonte","TipoDia","Faixa","Capturadas",
@@ -90,9 +111,17 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 "Acerto5Min","DentroIntervaloIncerteza","SaltosAcima3Min","SaltosAcima5Min",
                 "ComparacoesSalto","AtualizacoesSemSentido","PerdasIdentidade","SegundosInvisivel"
             FROM "EtaShadowAgregados"
+            WHERE (@linha IS NULL OR "CodigoLinha" = @linha)
+              AND (@horizonte IS NULL OR "Horizonte" = @horizonte)
+              AND (@tipoDia IS NULL OR "TipoDia" = @tipoDia)
+              AND (@faixa IS NULL OR "Faixa" = @faixa)
             ORDER BY "CodigoLinha","Horizonte","TipoDia","Faixa"
             LIMIT 5000
             """);
+        command.Parameters.AddWithValue("linha", (object?)linha ?? DBNull.Value);
+        command.Parameters.AddWithValue("horizonte", (object?)horizonte ?? DBNull.Value);
+        command.Parameters.AddWithValue("tipoDia", (object?)tipoDia ?? DBNull.Value);
+        command.Parameters.AddWithValue("faixa", (object?)faixa ?? DBNull.Value);
         var resultado = new List<EtaShadowCelula>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))

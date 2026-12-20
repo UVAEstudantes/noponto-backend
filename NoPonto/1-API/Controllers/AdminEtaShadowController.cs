@@ -5,35 +5,261 @@ using NoPonto.Data.Repositories;
 namespace NoPonto.API.Controllers;
 
 // Leitura dos agregados do shadow do ETA. Protegido pela chave de admin,
-// como as demais rotas em /admin.
+// como as demais rotas em /admin. Fica fora da pasta Controllers/Admin,
+// que esta excluida da compilacao no csproj.
 [ApiController]
 [ApiExplorerSettings(GroupName = "admin")]
 [Route("admin/eta-shadow")]
+[Produces("application/json")]
 public sealed class AdminEtaShadowController(EtaShadowService shadow,
     EtaShadowRepository repository) : ControllerBase
 {
+    /// <summary>Visao geral do shadow: estado, memoria, flush, disco e totais.</summary>
+    /// <param name="linha">Filtra totais e resumos por linha, ex.: 838.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
     [HttpGet]
-    public async Task<IActionResult> Listar(CancellationToken ct)
+    [ProducesResponseType<EtaShadowVisaoGeralDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<EtaShadowVisaoGeralDto>> VisaoGeral(
+        [FromQuery] string? linha, CancellationToken ct)
     {
-        var celulas = await repository.ListarAsync(ct);
-        return Ok(new
+        var celulas = await repository.ListarAsync(ct, Limpar(linha));
+        var armazenamento = await repository.ArmazenamentoAsync(ct);
+        var estado = shadow.Estado();
+        return Ok(new EtaShadowVisaoGeralDto(
+            DateTimeOffset.UtcNow, Limpar(linha),
+            estado.Ativo, estado.ParadoPorTeto, estado.Pendentes,
+            estado.DescartesOverflow, shadow.Options.OrcamentoMb,
+            EstadoDto.De(estado, shadow.Options),
+            MemoriaDto.De(estado),
+            FlushDto.De(estado, shadow.Options),
+            ArmazenamentoDto.De(armazenamento, shadow.Options.OrcamentoMb),
+            new AmostragemDto(shadow.Options.LinhasAmostradas,
+                shadow.Options.AmostraOutrasLinhasPercentual,
+                shadow.Options.IntervaloCapturaSegundos,
+                shadow.Options.HorizonteMaximoMinutos),
+            EtaShadowTotais.De(celulas),
+            PorLinha(celulas), PorHorizonte(celulas)));
+    }
+
+    /// <summary>Celulas gravadas, com filtro por linha, horizonte, tipo de dia e faixa.</summary>
+    /// <param name="linha">Codigo da linha, ex.: 838.</param>
+    /// <param name="horizonte">0-2, 2-5, 5-10, 10-20, 20+, sem_previsao ou identidade.</param>
+    /// <param name="tipoDia">util, sabado ou domingo.</param>
+    /// <param name="faixa">madrugada, pico_manha, manha, tarde, pico_tarde ou noite.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
+    [HttpGet("celulas")]
+    [ProducesResponseType<EtaShadowCelulasDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<EtaShadowCelulasDto>> Celulas(
+        [FromQuery] string? linha, [FromQuery] string? horizonte,
+        [FromQuery] string? tipoDia, [FromQuery] string? faixa, CancellationToken ct)
+    {
+        var celulas = await repository.ListarAsync(ct, Limpar(linha), Limpar(horizonte),
+            Limpar(tipoDia), Limpar(faixa));
+        return Ok(new EtaShadowCelulasDto(DateTimeOffset.UtcNow,
+            new FiltrosDto(Limpar(linha), Limpar(horizonte), Limpar(tipoDia), Limpar(faixa)),
+            celulas.Count, EtaShadowTotais.De(celulas),
+            celulas.Select(CelulaDto.De).ToArray()));
+    }
+
+    /// <summary>Resumo de uma linha: totais, quebra por horizonte e celulas.</summary>
+    /// <param name="codigoLinha">Codigo da linha, ex.: 838, 855 ou 884.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
+    [HttpGet("linhas/{codigoLinha}")]
+    [ProducesResponseType<EtaShadowLinhaDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<EtaShadowLinhaDto>> Linha(
+        string codigoLinha, CancellationToken ct)
+    {
+        var celulas = await repository.ListarAsync(ct, codigoLinha.Trim());
+        var estado = shadow.Estado();
+        return Ok(new EtaShadowLinhaDto(DateTimeOffset.UtcNow, codigoLinha.Trim(),
+            celulas.Count > 0, estado.Ativo, estado.Pendentes,
+            shadow.Options.LinhasAmostradas.Contains(codigoLinha.Trim(),
+                StringComparer.OrdinalIgnoreCase),
+            EtaShadowTotais.De(celulas), PorHorizonte(celulas),
+            celulas.Select(CelulaDto.De).ToArray()));
+    }
+
+    /// <summary>Agregados atuais em series prontas para grafico (foto, nao historico).</summary>
+    /// <param name="linha">Filtra por linha, ex.: 838. Sem filtro, rede amostrada.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
+    [HttpGet("grafico")]
+    [ProducesResponseType<EtaShadowGraficoDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<EtaShadowGraficoDto>> Grafico(
+        [FromQuery] string? linha, CancellationToken ct)
+    {
+        var celulas = await repository.ListarAsync(ct, Limpar(linha));
+        var porHorizonte = PorHorizonte(celulas)
+            .Where(r => OrdemHorizontes.Take(5).Contains(r.Chave)).ToArray();
+        var porLinha = PorLinha(celulas)
+            .Where(r => r.Totais.Fechadas > 0).Take(25).ToArray();
+        return Ok(new EtaShadowGraficoDto(DateTimeOffset.UtcNow, Limpar(linha),
+            "foto_atual_dos_agregados",
+            new SerieGraficoDto("erro_absoluto_medio_minutos_por_horizonte",
+                porHorizonte.Select(r => r.Chave).ToArray(),
+                porHorizonte.Select(r => Minutos(r.Totais.ErroAbsolutoMedioSegundos)).ToArray()),
+            new SerieGraficoDto("erro_medio_minutos_por_horizonte",
+                porHorizonte.Select(r => r.Chave).ToArray(),
+                porHorizonte.Select(r => Minutos(r.Totais.ErroMedioSegundos)).ToArray()),
+            new SerieGraficoDto("acerto_2min_percentual_por_horizonte",
+                porHorizonte.Select(r => r.Chave).ToArray(),
+                porHorizonte.Select(r => r.Totais.Acerto2MinPercentual).ToArray()),
+            new SerieGraficoDto("acerto_5min_percentual_por_horizonte",
+                porHorizonte.Select(r => r.Chave).ToArray(),
+                porHorizonte.Select(r => r.Totais.Acerto5MinPercentual).ToArray()),
+            new SerieGraficoDto("erro_absoluto_medio_minutos_por_linha",
+                porLinha.Select(r => r.Chave).ToArray(),
+                porLinha.Select(r => Minutos(r.Totais.ErroAbsolutoMedioSegundos)).ToArray()),
+            new SerieGraficoDto("cobertura_percentual_por_linha",
+                porLinha.Select(r => r.Chave).ToArray(),
+                porLinha.Select(r => r.Totais.CoberturaPercentual).ToArray())));
+    }
+
+    private static double? Minutos(double? segundos) =>
+        segundos.HasValue ? Math.Round(segundos.Value / 60.0, 2) : null;
+
+    private static string? Limpar(string? valor) =>
+        string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();
+
+    private static IReadOnlyList<ResumoChaveDto> PorLinha(
+        IReadOnlyList<EtaShadowCelula> celulas) => celulas
+        .GroupBy(c => c.CodigoLinha)
+        .OrderByDescending(g => g.Sum(c => c.Capturadas + c.SemPrevisao))
+        .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+        .Select(g => new ResumoChaveDto(
+            string.IsNullOrEmpty(g.Key) ? "(sem linha)" : g.Key,
+            g.Count(), EtaShadowTotais.De(g)))
+        .ToArray();
+
+    private static readonly string[] OrdemHorizontes =
+        ["0-2", "2-5", "5-10", "10-20", "20+", "sem_previsao", "identidade"];
+
+    private static IReadOnlyList<ResumoChaveDto> PorHorizonte(
+        IReadOnlyList<EtaShadowCelula> celulas) => celulas
+        .GroupBy(c => c.Horizonte)
+        .OrderBy(g =>
         {
-            ativo = shadow.Ativo,
-            paradoPorTeto = shadow.ParadoPorTeto,
-            pendentes = shadow.Pendentes,
-            descartesOverflow = shadow.DescartesOverflow,
-            orcamentoMb = shadow.Options.OrcamentoMb,
-            celulas = celulas.Select(c => new
-            {
-                c.Metodo, c.CodigoLinha, c.Horizonte, c.TipoDia, c.Faixa,
-                c.Capturadas, c.SemPrevisao, c.Fechadas, c.SemDesfecho,
-                erroMedioSegundos = c.Fechadas > 0 ? c.SomaErroSegundos / c.Fechadas : (double?)null,
-                erroAbsolutoMedioSegundos = c.Fechadas > 0
-                    ? c.SomaErroAbsolutoSegundos / c.Fechadas : (double?)null,
-                c.Acerto1Min, c.Acerto2Min, c.Acerto5Min, c.DentroIntervaloIncerteza,
-                c.SaltosAcima3Min, c.SaltosAcima5Min, c.ComparacoesSalto,
-                c.AtualizacoesSemSentido, c.PerdasIdentidade, c.SegundosInvisivel
-            })
-        });
+            var indice = Array.IndexOf(OrdemHorizontes, g.Key);
+            return indice < 0 ? OrdemHorizontes.Length : indice;
+        })
+        .ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+        .Select(g => new ResumoChaveDto(g.Key, g.Count(), EtaShadowTotais.De(g)))
+        .ToArray();
+}
+
+public sealed record EtaShadowVisaoGeralDto(
+    DateTimeOffset GeradoEm, string? LinhaFiltrada, bool Ativo, bool ParadoPorTeto,
+    int Pendentes, long DescartesOverflow, int OrcamentoMb, EstadoDto Estado,
+    MemoriaDto Memoria, FlushDto Flush, ArmazenamentoDto Armazenamento,
+    AmostragemDto Amostragem, EtaShadowTotais Totais,
+    IReadOnlyList<ResumoChaveDto> PorLinha, IReadOnlyList<ResumoChaveDto> PorHorizonte);
+
+public sealed record EstadoDto(
+    DateTimeOffset IniciadoEm, bool Ativo, bool Habilitado, bool ConfiguracaoValida,
+    bool ParadoPorTeto, string? MotivoInativo, long CapturadasDesdeInicio,
+    long SemPrevisaoDesdeInicio, long FechadasDesdeInicio, long SemDesfechoDesdeInicio,
+    DateTimeOffset? UltimaCapturaEm, DateTimeOffset? UltimoFechamentoEm,
+    DateTimeOffset? UltimaExpiracaoEm, DateTimeOffset? UltimaObservacaoIdentidadeEm)
+{
+    public static EstadoDto De(EtaShadowEstadoProcesso e, EtaShadowOptions _) => new(
+        e.IniciadoEm, e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.ParadoPorTeto,
+        e.MotivoInativo, e.CapturadasProcesso, e.SemPrevisaoProcesso, e.FechadasProcesso,
+        e.SemDesfechoProcesso, e.UltimaCapturaEm, e.UltimoFechamentoEm,
+        e.UltimaExpiracaoEm, e.UltimaObservacaoIdentidadeEm);
+}
+
+public sealed record MemoriaDto(
+    int Pendentes, int MaxPendentes, DateTimeOffset? PendenteMaisAntigaEm,
+    DateTimeOffset? ProximaExpiracaoEm, int CelulasAguardandoFlush,
+    int VeiculosIdentidade, int MaxVeiculosIdentidade, long DescartesOverflow)
+{
+    public static MemoriaDto De(EtaShadowEstadoProcesso e) => new(
+        e.Pendentes, e.MaxPendentes, e.PendenteMaisAntigaEm, e.ProximaExpiracaoEm,
+        e.CelulasEmMemoria, e.VeiculosIdentidade, e.MaxVeiculosIdentidade,
+        e.DescartesOverflow);
+}
+
+public sealed record FlushDto(
+    int IntervaloSegundos, DateTimeOffset? UltimoFlushEm, int UltimoFlushCelulas,
+    long TotalFlushes, DateTimeOffset? ProximoFlushEstimadoEm,
+    DateTimeOffset? UltimoErroEm, string? UltimoErroTipo)
+{
+    public static FlushDto De(EtaShadowEstadoProcesso e, EtaShadowOptions opcoes) => new(
+        opcoes.FlushSegundos, e.UltimoFlushEm, e.UltimoFlushCelulas, e.TotalFlushes,
+        (e.UltimoFlushEm ?? e.IniciadoEm).AddSeconds(opcoes.FlushSegundos),
+        e.UltimoErroFlushEm, e.UltimoErroFlushTipo);
+}
+
+public sealed record ArmazenamentoDto(
+    long TamanhoBytes, double TamanhoMb, int OrcamentoMb, double PercentualOrcamento,
+    long TotalCelulas, DateTimeOffset? UltimaAtualizacaoEm)
+{
+    public static ArmazenamentoDto De(EtaShadowArmazenamento a, int orcamentoMb) => new(
+        a.TamanhoBytes, Math.Round(a.TamanhoBytes / 1024.0 / 1024.0, 3), orcamentoMb,
+        orcamentoMb > 0
+            ? Math.Round(100.0 * a.TamanhoBytes / (orcamentoMb * 1024.0 * 1024.0), 4) : 0,
+        a.TotalCelulas, a.UltimaAtualizacaoEm);
+}
+
+public sealed record AmostragemDto(
+    string[] LinhasSempreAmostradas, int AmostraOutrasLinhasPercentual,
+    int IntervaloCapturaSegundos, int HorizonteMaximoMinutos);
+
+public sealed record ResumoChaveDto(string Chave, int Celulas, EtaShadowTotais Totais);
+
+public sealed record FiltrosDto(string? Linha, string? Horizonte, string? TipoDia, string? Faixa);
+
+public sealed record EtaShadowCelulasDto(
+    DateTimeOffset GeradoEm, FiltrosDto Filtros, int TotalCelulas,
+    EtaShadowTotais Totais, IReadOnlyList<CelulaDto> Celulas);
+
+public sealed record EtaShadowLinhaDto(
+    DateTimeOffset GeradoEm, string CodigoLinha, bool TemDados, bool Ativo,
+    int Pendentes, bool SempreAmostrada, EtaShadowTotais Totais,
+    IReadOnlyList<ResumoChaveDto> PorHorizonte, IReadOnlyList<CelulaDto> Celulas);
+
+public sealed record CelulaDto(
+    string Metodo, string CodigoLinha, string Horizonte, string TipoDia, string Faixa,
+    long Capturadas, long SemPrevisao, long Fechadas, long SemDesfecho,
+    double? CoberturaPercentual, double? ErroMedioSegundos, double? ErroMedioMinutos,
+    double? ErroAbsolutoMedioSegundos, double? ErroAbsolutoMedioMinutos,
+    double? RmseSegundos, long Acerto1Min, long Acerto2Min, long Acerto5Min,
+    double? Acerto1MinPercentual, double? Acerto2MinPercentual,
+    double? Acerto5MinPercentual, long DentroIntervaloIncerteza,
+    long SaltosAcima3Min, long SaltosAcima5Min, long ComparacoesSalto,
+    double? SaltosAcima5MinPercentual, long AtualizacoesSemSentido,
+    long PerdasIdentidade, double SegundosInvisivel)
+{
+    public static CelulaDto De(EtaShadowCelula c)
+    {
+        var totais = EtaShadowTotais.De([c]);
+        static double? Minutos(double? segundos) =>
+            segundos.HasValue ? Math.Round(segundos.Value / 60.0, 2) : null;
+        return new CelulaDto(c.Metodo, c.CodigoLinha, c.Horizonte, c.TipoDia, c.Faixa,
+            c.Capturadas, c.SemPrevisao, c.Fechadas, c.SemDesfecho,
+            totais.CoberturaPercentual, totais.ErroMedioSegundos,
+            Minutos(totais.ErroMedioSegundos), totais.ErroAbsolutoMedioSegundos,
+            Minutos(totais.ErroAbsolutoMedioSegundos), totais.RmseSegundos,
+            c.Acerto1Min, c.Acerto2Min, c.Acerto5Min, totais.Acerto1MinPercentual,
+            totais.Acerto2MinPercentual, totais.Acerto5MinPercentual,
+            c.DentroIntervaloIncerteza, c.SaltosAcima3Min, c.SaltosAcima5Min,
+            c.ComparacoesSalto, totais.SaltosAcima5MinPercentual,
+            c.AtualizacoesSemSentido, c.PerdasIdentidade, c.SegundosInvisivel);
     }
 }
+
+public sealed record SerieGraficoDto(
+    string Nome, IReadOnlyList<string> Rotulos, IReadOnlyList<double?> Valores);
+
+public sealed record EtaShadowGraficoDto(
+    DateTimeOffset GeradoEm, string? LinhaFiltrada, string Tipo,
+    SerieGraficoDto ErroAbsolutoPorHorizonte, SerieGraficoDto ErroMedioPorHorizonte,
+    SerieGraficoDto Acerto2MinPorHorizonte, SerieGraficoDto Acerto5MinPorHorizonte,
+    SerieGraficoDto ErroAbsolutoPorLinha, SerieGraficoDto CoberturaPorLinha);
