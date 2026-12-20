@@ -1,5 +1,7 @@
+using System.Data;
 using NoPonto.Application.GPS;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace NoPonto.Data.Repositories;
 
@@ -118,10 +120,12 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
             ORDER BY "CodigoLinha","Horizonte","TipoDia","Faixa"
             LIMIT 5000
             """);
-        command.Parameters.AddWithValue("linha", (object?)linha ?? DBNull.Value);
-        command.Parameters.AddWithValue("horizonte", (object?)horizonte ?? DBNull.Value);
-        command.Parameters.AddWithValue("tipoDia", (object?)tipoDia ?? DBNull.Value);
-        command.Parameters.AddWithValue("faixa", (object?)faixa ?? DBNull.Value);
+        // Parametro nulo precisa de tipo declarado: sem isso o Postgres nao
+        // infere o tipo no filtro opcional e recusa com 42P08.
+        command.Parameters.Add(ParametroTexto("linha", linha));
+        command.Parameters.Add(ParametroTexto("horizonte", horizonte));
+        command.Parameters.Add(ParametroTexto("tipoDia", tipoDia));
+        command.Parameters.Add(ParametroTexto("faixa", faixa));
         var resultado = new List<EtaShadowCelula>();
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
@@ -136,4 +140,12 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 reader.GetDouble(21)));
         return resultado;
     }
+
+    private static NpgsqlParameter ParametroTexto(string nome, string? valor) => new()
+    {
+        ParameterName = nome,
+        NpgsqlDbType = NpgsqlDbType.Varchar,
+        DbType = DbType.String,
+        Value = (object?)valor ?? DBNull.Value,
+    };
 }
