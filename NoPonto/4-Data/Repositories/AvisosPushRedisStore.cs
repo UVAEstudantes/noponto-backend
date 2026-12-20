@@ -47,11 +47,17 @@ public sealed class AvisosPushRedisStore(
             {
                 ct.ThrowIfCancellationRequested();
                 var fingerprint = chave.ToString()[PrefixoAvisos.Length..];
-                var criptografado = await db.HashGetAsync(chave, "encrypted");
-                if (criptografado.IsNullOrEmpty)
+                var campos = await db.HashGetAsync(chave,
+                    ["encrypted", "plataforma", "versaoApp", "atualizadoEm"]);
+                if (campos[0].IsNullOrEmpty)
                     continue;
                 resultado.Add(new AvisosPushToken(
-                    Guid.Empty, criptografado!, fingerprint, Confirmado: true, Proprio: true));
+                    Guid.Empty, campos[0]!, fingerprint, Confirmado: true, Proprio: true,
+                    Plataforma: campos[1].IsNullOrEmpty ? null : campos[1].ToString(),
+                    VersaoApp: campos[2].IsNullOrEmpty ? null : campos[2].ToString(),
+                    AtualizadoEm: DateTimeOffset.TryParse(
+                        campos[3].ToString(), out var atualizadoEm)
+                        ? atualizadoEm : null));
             }
         }
         return resultado;
