@@ -258,7 +258,9 @@ public sealed class EtaShadowTests
         Assert.Equal(1, ponto.Capturadas);
         Assert.Equal(1, ponto.Fechadas);
         Assert.Equal(1, ponto.HistogramaErroAbsoluto.Sum());
-        Assert.Equal(120, EtaShadowSeriePonto.P90(ponto.HistogramaErroAbsoluto));
+        // Erro de 120 s cai no bin de 60 a 120 s; o histograma nao guarda o
+        // valor exato, entao o p90 interpolado e 60 + 0,9 * 60 = 114.
+        Assert.Equal(114, EtaShadowSeriePonto.P90(ponto.HistogramaErroAbsoluto));
     }
 
     [Fact]

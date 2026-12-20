@@ -345,3 +345,8 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - O middleware administrativo aceita cookie de sessao ou `X-Admin-Key`: painel entra com cookie, Swagger e scripts seguem com a chave, que nunca vai para o navegador. Login isento da chave so no middleware, mantendo o rate limit administrativo apertado. Sem chave e sem login configurado, continua 503 fechado.
 - CORS passa a rodar antes da chave para o preflight do navegador nao tomar 401. Origem do painel precisa estar em `CORS__ORIGINS__*` no servidor quando o painel morar em outra origem.
 - Gerador de hash no proprio binario: `dotnet NoPonto.dll --hash-senha-admin` le a senha do terminal e imprime a linha pronta do `.env`, sem a senha passar por chat.
+
+## 2026-12-20 - Testes da serie do ETA e das tags do admin
+
+- O teste do p90 esperava o erro exato de 120 s, mas o histograma so guarda o bin de 60 a 120 s; o p90 interpolado dentro do bin e 114 s, que e a leitura aproximada que a serie promete. Teste corrigido, calculo sem mudanca.
+- A secao `Admin · Login` do Swagger, das rotas de login do painel, entrou na lista de tags esperadas do teste OpenAPI, com cobertura da rota `POST /admin/login` e do mapeamento do controller.
