@@ -12,6 +12,8 @@ internal sealed class SwaggerChaveAdminFilter : IOperationFilter
     {
         var metodo = context.ApiDescription.HttpMethod ?? string.Empty;
         var rota = "/" + (context.ApiDescription.RelativePath ?? string.Empty);
+        if (string.Equals(rota.TrimEnd('/'), "/admin/login", StringComparison.OrdinalIgnoreCase))
+            return;
         if (!RotasAdministrativas.ExigeChaveAdmin(metodo, rota))
             return;
 

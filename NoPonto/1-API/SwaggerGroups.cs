@@ -13,6 +13,7 @@ internal static class SwaggerGroups
             return controller switch
             {
                 "AdminEtaShadow" => ["Admin · ETA Shadow"],
+                "AdminLogin" => ["Admin · Login"],
                 "AdminAvisos" => ["Admin · Avisos"],
                 "AdminReportes" => ["Admin · Reportes"],
                 _ => ["Administração"]

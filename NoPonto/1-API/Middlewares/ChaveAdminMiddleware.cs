@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using NoPonto.API.Seguranca;
 
 namespace NoPonto.API.Middlewares;
 
@@ -39,21 +40,24 @@ public sealed class ChaveAdminMiddleware
 
     private readonly RequestDelegate _next;
     private readonly byte[]? _chaveEsperada;
+    private readonly SessaoAdmin? _sessao;
     private readonly ILogger<ChaveAdminMiddleware> _logger;
 
     public ChaveAdminMiddleware(
         RequestDelegate next,
         IConfiguration configuration,
-        ILogger<ChaveAdminMiddleware> logger)
+        ILogger<ChaveAdminMiddleware> logger,
+        SessaoAdmin? sessao = null)
     {
         _next = next;
         _logger = logger;
+        _sessao = sessao;
         // A variavel SEGURANCA__CHAVE_ADMIN vira a chave Seguranca:CHAVE_ADMIN.
         var chave = configuration["Seguranca:CHAVE_ADMIN"] ?? configuration["Seguranca:ChaveAdmin"];
         _chaveEsperada = !string.IsNullOrWhiteSpace(chave) && chave.Length >= TamanhoMinimoChave
             ? Encoding.UTF8.GetBytes(chave)
             : null;
-        if (_chaveEsperada is null)
+        if (_chaveEsperada is null && _sessao?.Configurado != true)
             _logger.LogError(
                 "Seguranca:ChaveAdmin ausente ou com menos de {minimo} caracteres; rotas administrativas respondem 503.",
                 TamanhoMinimoChave);
@@ -61,13 +65,19 @@ public sealed class ChaveAdminMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
-        if (!RotasAdministrativas.ExigeChaveAdmin(context.Request.Method, context.Request.Path.Value ?? string.Empty))
+        var rota = (context.Request.Path.Value ?? string.Empty).TrimEnd('/');
+        // Login e a porta de entrada do painel: isento da chave aqui, mas
+        // continua classificado como administrativo para o rate limiting.
+        var ehLogin = HttpMethods.IsPost(context.Request.Method)
+            && string.Equals(rota, "/admin/login", StringComparison.OrdinalIgnoreCase);
+        if (ehLogin
+            || !RotasAdministrativas.ExigeChaveAdmin(context.Request.Method, context.Request.Path.Value ?? string.Empty))
         {
             await _next(context);
             return;
         }
 
-        if (_chaveEsperada is null)
+        if (_chaveEsperada is null && _sessao?.Configurado != true)
         {
             await Responder(context, StatusCodes.Status503ServiceUnavailable,
                 "Rotas administrativas indisponiveis: chave de admin nao configurada.");
@@ -75,10 +85,14 @@ public sealed class ChaveAdminMiddleware
         }
 
         var chaveRecebida = context.Request.Headers[HeaderChave].ToString();
-        var valida = chaveRecebida.Length > 0
+        var valida = _chaveEsperada is not null && chaveRecebida.Length > 0
             && CryptographicOperations.FixedTimeEquals(
                 Encoding.UTF8.GetBytes(chaveRecebida), _chaveEsperada);
-        if (!valida)
+        // Painel entra com cookie de sessao; Swagger e scripts, com a chave.
+        var viaSessao = !valida && _sessao is not null
+            && _sessao.TokenValido(
+                context.Request.Cookies[SessaoAdmin.NomeCookie], DateTimeOffset.UtcNow);
+        if (!valida && !viaSessao)
         {
             RegistrarFalha();
             _logger.LogWarning(
@@ -91,7 +105,8 @@ public sealed class ChaveAdminMiddleware
         }
 
         _logger.LogInformation(
-            "Acesso administrativo: {metodo} {rota} de {ip}",
+            "Acesso administrativo via {via}: {metodo} {rota} de {ip}",
+            viaSessao ? "sessao" : "chave",
             context.Request.Method, context.Request.Path,
             context.Connection.RemoteIpAddress);
         await _next(context);
