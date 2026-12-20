@@ -110,6 +110,7 @@ if (!gpsHubRoute.StartsWith('/'))
 
 builder.Services.AddControllers();
 builder.Services.AddSingleton<NoPonto.API.Seguranca.SessaoAdmin>();
+builder.Services.AddSingleton<NoPonto.API.Seguranca.LimiteLoginAdmin>();
 builder.Services.AdicionarLimiteRequisicoes(builder.Configuration);
 NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Configuration);
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
