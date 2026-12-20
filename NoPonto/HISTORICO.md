@@ -312,3 +312,8 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - `GET /admin/eta-shadow/celulas` lista as celulas gravadas com filtros `linha`, `horizonte`, `tipoDia` e `faixa`; `GET /admin/eta-shadow/linhas/{codigoLinha}` resume uma linha com totais, quebra por horizonte e celulas, respondendo mesmo sem dado ainda. Metricas derivadas na leitura: cobertura, taxa de fechamento e de sem desfecho, erro medio com sinal, erro absoluto medio, RMSE, acertos em 1/2/5 min em percentual, saltos em percentual e segundos invisivel medio por perda de identidade; percentual sem denominador vem nulo.
 - `GET /admin/eta-shadow/grafico` devolve a foto atual dos agregados em series rotulos/valores por horizonte e por linha, formato pronto para grafico. Serie temporal de verdade (erro, p90 por histograma e acertos ao longo de horas e dias, com retencao e teto) fica como fatia seguinte no desenho, porque pede tabela nova com dimensao de tempo.
 - O worker registra cada flush e erro de flush no servico, sem mudar a coleta. Sem migration nova e sem mudanca no app.
+
+## 2026-12-20 - Correcao da leitura admin do shadow do ETA
+
+- Os endpoints `GET /admin/eta-shadow*` retornavam 500 em producao: os filtros opcionais de `EtaShadowRepository.ListarAsync` iam como parametro nulo sem tipo declarado, e o Postgres recusa inferir o tipo no padrao `(@filtro IS NULL OR coluna = @filtro)` com erro 42P08. Os quatro filtros passam a ir como parametro `varchar` tipado, nulo ou nao. A gravacao do flush nao tinha o problema, todos os valores sao nao nulos e tipados pelo valor.
+- Sem migration nova e sem mudanca no app. Build Release aprovado com seis avisos preexistentes.
