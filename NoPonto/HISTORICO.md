@@ -355,3 +355,10 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 
 - Novo `GET /admin/servidor`, leitura estreita para a tela de servidor do painel: tempo ativo, memoria e threads do processo da API, processadores, discos visiveis de dentro do container e tamanho total do banco. Sem socket do Docker, sem comando externo e sem migration; falha ao ler o tamanho do banco vira campo nulo, nao erro da foto inteira.
 - Secao `Admin · Servidor` no documento admin do Swagger, com cobertura no teste de tags.
+
+## 2026-12-20 - Limite de tentativas do login do painel
+
+- `POST /admin/login` ganha limite proprio por IP, alem do rate limiting administrativo geral: 5 senhas erradas em 15 minutos bloqueiam novas tentativas por 15 minutos, dobrando a cada bloqueio seguido (30, depois 60 no teto) e zerando a escala apos um dia sem bloqueio ou com um login certo, que tambem limpa o contador de falhas.
+- Bloqueado responde 429 com `Retry-After`, codigo `login_bloqueado` e mensagem com o tempo de espera, igual para senha certa ou errada; a conferencia PBKDF2 nem roda durante o bloqueio. A quinta falha ja responde 429.
+- Estado em memoria no processo, limitado a 4096 IPs com despejo de quem esta parado; sem migration e sem Redis. Reiniciar a API zera os bloqueios. O IP e o `RemoteIpAddress`, ja reescrito pelo `X-Forwarded-For` quando `SEGURANCA__CONFIAR_PROXY` esta ligado; o header cru nunca e lido no login.
+- Ajustes opcionais no ambiente: `SEGURANCA__LOGIN_ADMIN_MAX_FALHAS`, `SEGURANCA__LOGIN_ADMIN_JANELA_MINUTOS` e `SEGURANCA__LOGIN_ADMIN_BLOQUEIO_MINUTOS`, com os padroes acima.
