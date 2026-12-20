@@ -228,7 +228,7 @@ public sealed partial class ItsCurrentGpsSourceTests
         }
         public GpsSourceResolver Resolver(GtfsRealtimeGpsOptions? options = null, bool hybrid = false)
         {
-            options ??= new() { BusEnabled = true, CrosswalkValidated = true, BusSpeedUnit = GtfsSpeedUnit.KilometresPerHour };
+            options ??= new() { BusEnabled = true, CrosswalkValidated = true, BusSpeedUnit = GtfsSpeedUnit.KilometresPerHour, MaxAcquisitionAttempts = 1 };
             var gtfs = new GtfsRealtimeGpsSource("BUS", new(_http, new("https://fixture.invalid/"), options, Clock), Lookup, options,
                 NullLogger<GtfsRealtimeGpsSource>.Instance);
             return hybrid ? HybridResolver(Primary, gtfs, Clock) : SupportResolver(Primary, gtfs, Clock);

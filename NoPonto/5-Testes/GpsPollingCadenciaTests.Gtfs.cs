@@ -400,7 +400,7 @@ public sealed partial class GpsPollingCadenciaTests
             {
                 BusEnabled = true, BrtEnabled = true, CrosswalkValidated = true,
                 BusSpeedUnit = GtfsSpeedUnit.KilometresPerHour,
-                BrtSpeedUnit = GtfsSpeedUnit.KilometresPerHour, IntervalSeconds = 30,
+                BrtSpeedUnit = GtfsSpeedUnit.KilometresPerHour, IntervalSeconds = 30, MaxAcquisitionAttempts = 1,
             };
             _http = new HttpClient(new CadenceHandler(Send));
             Client = new GtfsRealtimeGpsClient(_http, new Uri("https://fixture.invalid/positions"), options, Clock);
