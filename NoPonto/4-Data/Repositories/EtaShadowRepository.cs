@@ -1,0 +1,110 @@
+using NoPonto.Application.GPS;
+using Npgsql;
+
+namespace NoPonto.Data.Repositories;
+
+// Agregados do shadow do ETA: uma linha por celula, escrita aditiva em lote.
+// Tabela pequena por desenho; o tamanho fisico e conferido a cada flush.
+public sealed class EtaShadowRepository(NpgsqlDataSource source)
+{
+    public async Task GravarAsync(IReadOnlyList<EtaShadowCelula> celulas, CancellationToken ct)
+    {
+        if (celulas.Count == 0) return;
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        foreach (var celula in celulas)
+        {
+            await using var command = new NpgsqlCommand("""
+                INSERT INTO "EtaShadowAgregados" (
+                    "Metodo","CodigoLinha","Horizonte","TipoDia","Faixa","Capturadas",
+                    "SemPrevisao","Fechadas","SemDesfecho","SomaErroSegundos",
+                    "SomaErroAbsolutoSegundos","SomaQuadradosErro","Acerto1Min","Acerto2Min",
+                    "Acerto5Min","DentroIntervaloIncerteza","SaltosAcima3Min","SaltosAcima5Min",
+                    "ComparacoesSalto","AtualizacoesSemSentido","PerdasIdentidade",
+                    "SegundosInvisivel","AtualizadoEmUtc")
+                VALUES (@metodo,@linha,@horizonte,@tipoDia,@faixa,@capturadas,@semPrevisao,
+                    @fechadas,@semDesfecho,@somaErro,@somaAbs,@somaQuadrados,@acerto1,@acerto2,
+                    @acerto5,@dentroIntervalo,@saltos3,@saltos5,@comparacoes,@semSentido,
+                    @perdas,@invisivel,now())
+                ON CONFLICT ("Metodo","CodigoLinha","Horizonte","TipoDia","Faixa") DO UPDATE SET
+                    "Capturadas"="EtaShadowAgregados"."Capturadas"+EXCLUDED."Capturadas",
+                    "SemPrevisao"="EtaShadowAgregados"."SemPrevisao"+EXCLUDED."SemPrevisao",
+                    "Fechadas"="EtaShadowAgregados"."Fechadas"+EXCLUDED."Fechadas",
+                    "SemDesfecho"="EtaShadowAgregados"."SemDesfecho"+EXCLUDED."SemDesfecho",
+                    "SomaErroSegundos"="EtaShadowAgregados"."SomaErroSegundos"+EXCLUDED."SomaErroSegundos",
+                    "SomaErroAbsolutoSegundos"="EtaShadowAgregados"."SomaErroAbsolutoSegundos"+EXCLUDED."SomaErroAbsolutoSegundos",
+                    "SomaQuadradosErro"="EtaShadowAgregados"."SomaQuadradosErro"+EXCLUDED."SomaQuadradosErro",
+                    "Acerto1Min"="EtaShadowAgregados"."Acerto1Min"+EXCLUDED."Acerto1Min",
+                    "Acerto2Min"="EtaShadowAgregados"."Acerto2Min"+EXCLUDED."Acerto2Min",
+                    "Acerto5Min"="EtaShadowAgregados"."Acerto5Min"+EXCLUDED."Acerto5Min",
+                    "DentroIntervaloIncerteza"="EtaShadowAgregados"."DentroIntervaloIncerteza"+EXCLUDED."DentroIntervaloIncerteza",
+                    "SaltosAcima3Min"="EtaShadowAgregados"."SaltosAcima3Min"+EXCLUDED."SaltosAcima3Min",
+                    "SaltosAcima5Min"="EtaShadowAgregados"."SaltosAcima5Min"+EXCLUDED."SaltosAcima5Min",
+                    "ComparacoesSalto"="EtaShadowAgregados"."ComparacoesSalto"+EXCLUDED."ComparacoesSalto",
+                    "AtualizacoesSemSentido"="EtaShadowAgregados"."AtualizacoesSemSentido"+EXCLUDED."AtualizacoesSemSentido",
+                    "PerdasIdentidade"="EtaShadowAgregados"."PerdasIdentidade"+EXCLUDED."PerdasIdentidade",
+                    "SegundosInvisivel"="EtaShadowAgregados"."SegundosInvisivel"+EXCLUDED."SegundosInvisivel",
+                    "AtualizadoEmUtc"=now()
+                """, connection, transaction);
+            command.Parameters.AddWithValue("metodo", celula.Metodo);
+            command.Parameters.AddWithValue("linha", celula.CodigoLinha);
+            command.Parameters.AddWithValue("horizonte", celula.Horizonte);
+            command.Parameters.AddWithValue("tipoDia", celula.TipoDia);
+            command.Parameters.AddWithValue("faixa", celula.Faixa);
+            command.Parameters.AddWithValue("capturadas", celula.Capturadas);
+            command.Parameters.AddWithValue("semPrevisao", celula.SemPrevisao);
+            command.Parameters.AddWithValue("fechadas", celula.Fechadas);
+            command.Parameters.AddWithValue("semDesfecho", celula.SemDesfecho);
+            command.Parameters.AddWithValue("somaErro", celula.SomaErroSegundos);
+            command.Parameters.AddWithValue("somaAbs", celula.SomaErroAbsolutoSegundos);
+            command.Parameters.AddWithValue("somaQuadrados", celula.SomaQuadradosErro);
+            command.Parameters.AddWithValue("acerto1", celula.Acerto1Min);
+            command.Parameters.AddWithValue("acerto2", celula.Acerto2Min);
+            command.Parameters.AddWithValue("acerto5", celula.Acerto5Min);
+            command.Parameters.AddWithValue("dentroIntervalo", celula.DentroIntervaloIncerteza);
+            command.Parameters.AddWithValue("saltos3", celula.SaltosAcima3Min);
+            command.Parameters.AddWithValue("saltos5", celula.SaltosAcima5Min);
+            command.Parameters.AddWithValue("comparacoes", celula.ComparacoesSalto);
+            command.Parameters.AddWithValue("semSentido", celula.AtualizacoesSemSentido);
+            command.Parameters.AddWithValue("perdas", celula.PerdasIdentidade);
+            command.Parameters.AddWithValue("invisivel", celula.SegundosInvisivel);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+    }
+
+    public async Task<long> TamanhoBytesAsync(CancellationToken ct)
+    {
+        await using var command = source.CreateCommand(
+            "SELECT pg_total_relation_size('\"EtaShadowAgregados\"')");
+        var valor = await command.ExecuteScalarAsync(ct);
+        return valor is long tamanho ? tamanho : 0;
+    }
+
+    public async Task<IReadOnlyList<EtaShadowCelula>> ListarAsync(CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT "Metodo","CodigoLinha","Horizonte","TipoDia","Faixa","Capturadas",
+                "SemPrevisao","Fechadas","SemDesfecho","SomaErroSegundos",
+                "SomaErroAbsolutoSegundos","SomaQuadradosErro","Acerto1Min","Acerto2Min",
+                "Acerto5Min","DentroIntervaloIncerteza","SaltosAcima3Min","SaltosAcima5Min",
+                "ComparacoesSalto","AtualizacoesSemSentido","PerdasIdentidade","SegundosInvisivel"
+            FROM "EtaShadowAgregados"
+            ORDER BY "CodigoLinha","Horizonte","TipoDia","Faixa"
+            LIMIT 5000
+            """);
+        var resultado = new List<EtaShadowCelula>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            resultado.Add(new EtaShadowCelula(
+                reader.GetString(0), reader.GetString(1), reader.GetString(2),
+                reader.GetString(3), reader.GetString(4), reader.GetInt64(5),
+                reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8),
+                reader.GetDouble(9), reader.GetDouble(10), reader.GetDouble(11),
+                reader.GetInt64(12), reader.GetInt64(13), reader.GetInt64(14),
+                reader.GetInt64(15), reader.GetInt64(16), reader.GetInt64(17),
+                reader.GetInt64(18), reader.GetInt64(19), reader.GetInt64(20),
+                reader.GetDouble(21)));
+        return resultado;
+    }
+}
