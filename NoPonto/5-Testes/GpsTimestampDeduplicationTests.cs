@@ -30,7 +30,7 @@ public class GpsTimestampDeduplicationTests
 
     private sealed class FixedSource : IStatusGpsSource
     {
-        public string Name => GpsSourceNames.BrtCurrent;
+        public string Name => GpsSourceNames.GtfsRealtimeBrt;
         public int Calls;
         public Task<IReadOnlyList<GpsObservation>> GetPositionsAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<GpsObservation>>([new() {

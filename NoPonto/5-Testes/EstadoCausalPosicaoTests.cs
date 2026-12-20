@@ -407,7 +407,7 @@ public sealed class EstadoCausalPosicaoTests
             options);
 
     private static IGpsSourceResolver Sources() => new GpsSourceResolver(
-        [new UnusedSource(GpsSourceNames.BrtCurrent), new UnusedSource(GpsSourceNames.ZirixDirect)],
+        [new UnusedSource(GpsSourceNames.GtfsRealtimeBrt), new UnusedSource(GpsSourceNames.GtfsRealtimeBus)],
         Microsoft.Extensions.Options.Options.Create(new GpsSourcesOptions()));
 
     private sealed class UnusedSource(string name) : IStatusGpsSource
