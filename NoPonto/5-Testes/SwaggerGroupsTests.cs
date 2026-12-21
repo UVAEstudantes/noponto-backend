@@ -31,6 +31,7 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
     [InlineData("AdminReportes", "admin", "Admin · Reportes")]
     [InlineData("AdminServidor", "admin", "Admin · Servidor")]
     [InlineData("AdminPainel", "admin", "Admin · Painel")]
+    [InlineData("AdminTarifas", "admin", "Admin · Tarifas")]
     public void TagsCentralizadasIncluemFallbackSemMudarDocumento(string controller, string? document, string expected)
     {
         var api = new ApiDescription { GroupName = document,
@@ -77,11 +78,14 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
         Assert.Equal("Admin · Painel", Tag(admin, "/admin/painel/versoes", OperationType.Get));
         Assert.Equal("Admin · Painel", Tag(admin, "/admin/reportes/estatisticas", OperationType.Get));
         Assert.Equal("Admin · Painel", Tag(admin, "/admin/eta-shadow/linhas-disponiveis", OperationType.Get));
+        Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas", OperationType.Get));
+        Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/modais/{modalId}", OperationType.Put));
+        Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/formas-pagamento", OperationType.Post));
         Assert.All(admin.Paths.Values.SelectMany(x => x.Operations.Values), op =>
             Assert.Contains(Assert.Single(op.Tags).Name,
                 new[] { "Administração", "Admin · ETA Shadow", "Admin · Login",
                     "Admin · Avisos", "Admin · Reportes", "Admin · Servidor",
-                    "Admin · Painel" }));
+                    "Admin · Painel", "Admin · Tarifas" }));
     }
 
     private static string Tag(OpenApiDocument doc, string path, OperationType method) =>

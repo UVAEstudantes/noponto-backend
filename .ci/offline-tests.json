@@ -39,7 +39,8 @@
     "NoPonto.Tests.ParadasConsultaTests",
     "NoPonto.Tests.EstruturaLeituraV2ControllerTests",
     "NoPonto.Tests.SwaggerGroupsTests",
-    "NoPonto.Tests.SessaoAdminTests"
+    "NoPonto.Tests.SessaoAdminTests",
+    "NoPonto.Tests.AdminTarifasTests"
   ],
   "excluded_methods": [
     "NoPonto.Tests.GpsMatchingDiagnosticsTests.DeterministicAggregationReplay_MeasuresIncrementalCostOnly"
