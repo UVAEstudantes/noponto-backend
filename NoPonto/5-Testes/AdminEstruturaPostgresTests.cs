@@ -194,6 +194,46 @@ public sealed class AdminEstruturaPostgresTests(AdminEstruturaPostgresFixture fi
         Assert.Equal([cenario.ParadaB], rollback.Diff.Excluir);
     }
 
+    // Regressao do 500 em producao: criar o rascunho e depois mandar
+    // o mesmo conteudo com publicar=true reutiliza a versao PENDENTE.
+    // A troca da atual nao pode vir antes de marcar a versao VALIDA,
+    // senao o trigger de imutabilidade da versao atual bloqueia.
+    [Fact]
+    public async Task CriarPublicandoReutilizaRascunhoPendenteEPublica()
+    {
+        var cenario = await SemearAsync();
+        await using var db = fixture.Db();
+        var service = new AdminEstruturaService(db);
+        var rascunho = await service.CriarVersaoAsync(cenario.PadraoId,
+            new NovaVersaoPadraoAdminRequest
+            {
+                VersaoBaseId = cenario.VersaoBaseId,
+                OcorrenciasParadaIds = [cenario.ParadaA, cenario.ParadaB, cenario.ParadaC],
+                Justificativa = "rascunho para revisar", Publicar = false
+            }, "sessao");
+        Assert.Equal(ResultadosValidacaoPadrao.Pendente, rascunho.ResultadoValidacao);
+
+        var publicada = await service.CriarVersaoAsync(cenario.PadraoId,
+            new NovaVersaoPadraoAdminRequest
+            {
+                VersaoBaseId = cenario.VersaoBaseId,
+                OcorrenciasParadaIds = [cenario.ParadaA, cenario.ParadaB, cenario.ParadaC],
+                Justificativa = "publicar o mesmo conteudo", Publicar = true
+            }, "sessao");
+        Assert.True(publicada.Reutilizada);
+        Assert.True(publicada.Publicada);
+        Assert.Equal(rascunho.VersaoId, publicada.VersaoId);
+        Assert.Equal(ResultadosValidacaoPadrao.Valida, publicada.ResultadoValidacao);
+
+        await using var leitura = fixture.Db();
+        Assert.Equal(rascunho.VersaoId, (await leitura.PadroesOperacionais.AsNoTracking()
+            .SingleAsync(x => x.Id == cenario.PadraoId)).VersaoAtualId);
+        var versao = await leitura.PadroesVersoes.AsNoTracking()
+            .SingleAsync(x => x.Id == rascunho.VersaoId);
+        Assert.Equal(ResultadosValidacaoPadrao.Valida, versao.ResultadoValidacao);
+        Assert.NotNull(versao.PublicadoEmUtc);
+    }
+
     [Fact]
     public async Task MoverPinoBloqueiaDistanciaGrandeEAudita()
     {

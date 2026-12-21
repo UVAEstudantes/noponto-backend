@@ -77,17 +77,22 @@ public sealed partial class AdminEstruturaService
 
         var anteriorId = padrao.VersaoAtualId;
         var antes = EstadoTesteJson(padrao);
+        // Rascunho em teste vira versao valida publicada, como na
+        // publicacao direta; recusar nao desfaz esse registro. Grava
+        // antes de a versao virar a atual, na mesma transacao: o
+        // trigger TR_PadroesVersoes_Imutavel bloqueia UPDATE em versao
+        // que ja e a atual, e num SaveChanges unico a ordem dos
+        // UPDATEs do lote nao e garantida.
+        if (versao.ResultadoValidacao == ResultadosValidacaoPadrao.Pendente)
+            versao.ResultadoValidacao = ResultadosValidacaoPadrao.Valida;
+        versao.PublicadoEmUtc ??= agora;
+        await db.SaveChangesAsync(ct);
         padrao.VersaoAtualId = versao.Id;
         padrao.TesteVersaoId = versao.Id;
         padrao.TesteVersaoAnteriorId = anteriorId;
         padrao.TesteIniciadoEmUtc = agora;
         padrao.TesteExpiraEmUtc = agora.AddMinutes(duracao);
         padrao.UpdatedAt = DateTime.UtcNow;
-        // Rascunho em teste vira versao valida publicada, como na
-        // publicacao direta; recusar nao desfaz esse registro.
-        if (versao.ResultadoValidacao == ResultadosValidacaoPadrao.Pendente)
-            versao.ResultadoValidacao = ResultadosValidacaoPadrao.Valida;
-        versao.PublicadoEmUtc ??= agora;
         RegistrarAuditoriaTeste(padrao, linhaId, versao.Id,
             AcoesAuditoriaAdminEstrutura.VersaoTesteAtivada, ValidarAtor(ator),
             anteriorId, versao.Id, antes, EstadoTesteJson(padrao), justificativa, agora);
