@@ -12,7 +12,8 @@ namespace NoPonto.API.Controllers;
 [Route("admin/eta-shadow")]
 [Produces("application/json")]
 public sealed class AdminEtaShadowController(EtaShadowService shadow,
-    EtaShadowRepository repository) : ControllerBase
+    EtaShadowRepository repository,
+    MemoriaVeiculoShadowService? memoriaVeiculo = null) : ControllerBase
 {
     /// <summary>Visao geral do shadow: estado, memoria, flush, disco e totais.</summary>
     /// <param name="linha">Filtra totais e resumos por linha, ex.: 838.</param>
@@ -42,7 +43,9 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
                 shadow.Options.ReguaHonesta),
             ColetaAutomaticaDto.De(estado, shadow.Options),
             EtaShadowTotais.De(celulas),
-            PorLinha(celulas), PorHorizonte(celulas)));
+            PorLinha(celulas), PorHorizonte(celulas),
+            memoriaVeiculo is null ? null
+                : MemoriaVeiculoDto.De(memoriaVeiculo.Estado(DateTimeOffset.UtcNow))));
     }
 
     /// <summary>Resumao em uma tela: coleta viva, erro, cobertura e identidade.</summary>
@@ -274,7 +277,28 @@ public sealed record EtaShadowVisaoGeralDto(
     MemoriaDto Memoria, FlushDto Flush, ArmazenamentoDto Armazenamento,
     AmostragemDto Amostragem, ColetaAutomaticaDto ColetaAutomatica,
     EtaShadowTotais Totais,
-    IReadOnlyList<ResumoChaveDto> PorLinha, IReadOnlyList<ResumoChaveDto> PorHorizonte);
+    IReadOnlyList<ResumoChaveDto> PorLinha, IReadOnlyList<ResumoChaveDto> PorHorizonte,
+    // Memoria do veiculo em sombra: contadores do processo, aditivo.
+    MemoriaVeiculoDto? MemoriaVeiculo = null);
+
+// Classificacao das perdas de identidade pela memoria em sombra. So
+// observa: nenhum contador aqui muda Radar, ETA ou a coleta.
+public sealed record MemoriaVeiculoDto(
+    bool Ativo, bool Habilitado, bool ConfiguracaoValida, bool ItsComplementarEnabled,
+    int Veiculos, int MaxVeiculos, long DescartesOverflow, long CiclosObservados,
+    long Observacoes, long ForaDeOrdemIgnoradas, long SumiuDaFonte,
+    long VoltouSemSentido, long VoltouOutroSentido, long ConflitosEntreFontes,
+    long Recuperados, long EpisodiosExpirados, int Confirmados, int Herdados,
+    DateTimeOffset? UltimoCicloEm)
+{
+    public static MemoriaVeiculoDto De(MemoriaVeiculoEstado e) => new(
+        e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.ItsComplementarEnabled,
+        e.Veiculos, e.MaxVeiculos, e.DescartesOverflow, e.CiclosObservados,
+        e.Observacoes, e.ForaDeOrdemIgnoradas, e.SumiuDaFonte,
+        e.VoltouSemSentido, e.VoltouOutroSentido, e.ConflitosEntreFontes,
+        e.Recuperados, e.EpisodiosExpirados, e.Confirmados, e.Herdados,
+        e.UltimoCicloEm);
+}
 
 // Coleta automatica: worker consultando paradas em rotacao sozinho, sem
 // depender de usuario abrindo parada no app.

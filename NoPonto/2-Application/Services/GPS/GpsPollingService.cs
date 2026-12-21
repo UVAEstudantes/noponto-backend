@@ -46,6 +46,7 @@ public sealed class GpsPollingService : BackgroundService
     private readonly IOptions<PhysicalEtaOptions>? _physicalEtaOptions;
     private readonly HistoricalEtaShadow? _historicalEtaShadow;
     private readonly EtaShadowService? _etaShadow;
+    private readonly MemoriaVeiculoShadowService? _memoriaVeiculo;
     private long _ultimoErroSamplingLogUnixMinute = long.MinValue;
 
     public GpsPollingService(
@@ -73,7 +74,8 @@ public sealed class GpsPollingService : BackgroundService
         GpsCorrelatedDiagnostics? correlatedDiagnostics = null,
         IOptions<PhysicalEtaOptions>? physicalEtaOptions = null,
         HistoricalEtaShadow? historicalEtaShadow = null, AdaptiveEtaShadowWorker? adaptiveShadow = null,
-        TransportSourceHealth? health = null, EtaShadowService? etaShadow = null)
+        TransportSourceHealth? health = null, EtaShadowService? etaShadow = null,
+        MemoriaVeiculoShadowService? memoriaVeiculo = null)
     {
         _snapshotSppo = snapshotSppo;
         _cache = cache;
@@ -107,6 +109,7 @@ public sealed class GpsPollingService : BackgroundService
         _physicalEtaOptions = physicalEtaOptions;
         _historicalEtaShadow = historicalEtaShadow;
         _etaShadow = etaShadow;
+        _memoriaVeiculo = memoriaVeiculo;
         _adaptiveShadow = adaptiveShadow;
         _health = health;
     }
@@ -486,6 +489,7 @@ public sealed class GpsPollingService : BackgroundService
             .GetElapsedTime(inicioEtapa).TotalMilliseconds;
         performance.Enriquecidas = resultadosEnriquecidos.Count(p => p.PosicaoNaRota.HasValue);
         try { _etaShadow?.ObservarIdentidade(resultadosEnriquecidos, agora); } catch { }
+        try { _memoriaVeiculo?.ObservarCiclo(resultadosEnriquecidos, agora); } catch { }
         performance.MatchingDiagnostics.EnrichmentComplete = true;
 
         await RegistrarDiagnosticosEstruturaisAsync(resultadosEnriquecidos, ct);
