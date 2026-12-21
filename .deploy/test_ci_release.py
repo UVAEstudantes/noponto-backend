@@ -241,13 +241,23 @@ class DeployMigrationsTests(unittest.TestCase):
                     return verificar
                 if aplicar_error: raise aplicar_error
                 return 'APLICADA 20261221052839_AuditoriaAdminEstrutura\n'
-            def dump(cmd, stdout=None, **kw):
-                chamadas.append('backup')
-                if backup_error: raise sp.CalledProcessError(1, cmd)
-                stdout.write(b'PGDMP-fixture')
+            class DumpFake:
+                # O backup roda via Popen com grupo proprio para o timeout
+                # matar o pg_dump sem deixar orfao; o fake escreve no
+                # destino e sai com o codigo combinado.
+                pid = 424242
+                def __init__(self, cmd, stdout=None, **kw):
+                    chamadas.append('backup')
+                    self.codigo = 1 if backup_error else 0
+                    if not backup_error:
+                        stdout.write(b'PGDMP-fixture')
+                def wait(self, timeout=None):
+                    return self.codigo
             with (patch.object(release, 'STATE', root),
                  patch.object(release, 'run', side_effect=command),
-                 patch.object(release.subprocess, 'run', side_effect=dump)):
+                 patch.dict(release.os.environ,
+                            {'NOPONTO_DEPLOY_BACKUP_DIR': str(root / 'backups')}),
+                 patch.object(release.subprocess, 'Popen', DumpFake)):
                 error = None
                 try:
                     pendentes = release.aplicar_migrations_deploy(
@@ -280,7 +290,8 @@ class DeployMigrationsTests(unittest.TestCase):
         _, error, chamadas, arquivos = self.aplicar(
             'PENDENTES 1\nPENDENTE 20261221052839_AuditoriaAdminEstrutura\n',
             backup_error=True)
-        self.assertIsInstance(error, RuntimeError)
+        self.assertIsInstance(error, AssertionError)
+        self.assertIn('Backup pre-migration falhou', str(error))
         self.assertEqual(['verificar', 'backup'], chamadas)
         self.assertEqual([], [a for a in arquivos if a.endswith('.dump')])
 
