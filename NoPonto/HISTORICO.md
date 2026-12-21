@@ -371,3 +371,9 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - `GET /admin/painel/versoes`: versao recente, minima suportada e URL de atualizacao configuradas, com distribuicao de versoes entre aparelhos com push e reportes.
 - `GET /admin/reportes/estatisticas?dias=30` (7 a 90): totais por estado e tipo (problema, sugestao, outro, normalizando variantes), respondidos e tempo medio de resposta, quebras por plataforma e versao e serie por dia no horario do Rio preenchendo dias vazios. Janela dos ultimos dias corridos incluindo hoje.
 - `GET /admin/eta-shadow/linhas-disponiveis?q=838`: linhas com agregado gravado agrupadas, busca por trecho do codigo, ordenadas por capturadas, teto de 50, com cobertura, erro absoluto medio e marca de serie disponivel para as linhas sempre amostradas.
+
+## 2026-12-21 - Fallback em standby nao e queda no health
+
+- `TransportSourceHealth` passa a conhecer o papel dos provedores de onibus pela configuracao `GpsSources`: no fallback completo, o provedor que espera a primária falhar nao coleta, entao sucesso antigo com zero falhas vira `standby`/`fallback_standby` em vez de `unavailable`/`polling_stalled`.
+- Fallback nunca acionado continua `unknown`/`no_telemetry`; fallback acionado e falhando continua degradado e indisponivel apos falhas repetidas.
+- Na hibrida simultanea os dois provedores continuam continuos e sujeitos a `polling_stalled`. Arquitetura dupla preservada nos dois sentidos do par ITS/GTFS-RT, sem mudanca de fiação, migration ou variavel nova.

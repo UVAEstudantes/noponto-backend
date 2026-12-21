@@ -15,10 +15,11 @@ public sealed class TransportHealthTests
         public void Advance(int seconds) => Now = Now.AddSeconds(seconds);
     }
 
-    private static (Clock Clock, TransportSourceHealth Health) Fixture()
+    private static (Clock Clock, TransportSourceHealth Health) Fixture(GpsSourcesOptions? sources = null)
     {
         var clock = new Clock();
-        return (clock, new(clock, Options.Create(new HealthStatusOptions())));
+        return (clock, new(clock, Options.Create(new HealthStatusOptions()),
+            sources is null ? null : Options.Create(sources)));
     }
 
     [Theory]
@@ -48,6 +49,84 @@ public sealed class TransportHealthTests
         Assert.Equal(clock.Now, result.Sources.Brt.LastSuccessAt);
     }
 
+
+    [Theory]
+    [InlineData(GpsSourceNames.GtfsRealtimeBus, GpsSourceNames.ItsCurrent, true)]
+    [InlineData(GpsSourceNames.ItsCurrent, GpsSourceNames.GtfsRealtimeBus, false)]
+    public void FullFallbackStandbyIsNotAnOutage(string primary, string fallback, bool itsIsStandby)
+    {
+        var (clock, health) = Fixture(new GpsSourcesOptions
+        {
+            BusPrimarySource = primary,
+            BusFallbackSource = fallback,
+            BusSupportMode = GpsBusSupportMode.FullFallback,
+        });
+        var standbyFeed = itsIsStandby ? TransportFeed.Its : TransportFeed.GtfsRt;
+        health.Record(standbyFeed, StatusFonteGps.Sucesso, clock.Now);
+        clock.Advance(3600);
+
+        var provider = itsIsStandby ? health.Capture().Providers.Its : health.Capture().Providers.GtfsRt;
+        Assert.Equal("standby", provider.Status);
+        Assert.Equal("fallback_standby", provider.Reason);
+        Assert.Equal(0, provider.ConsecutiveFailures);
+        Assert.Null(provider.LastError);
+    }
+
+    [Fact]
+    public void StandbyFallbackFailureStillAlerts()
+    {
+        var (clock, health) = Fixture(new GpsSourcesOptions
+        {
+            BusPrimarySource = GpsSourceNames.GtfsRealtimeBus,
+            BusFallbackSource = GpsSourceNames.ItsCurrent,
+            BusSupportMode = GpsBusSupportMode.FullFallback,
+        });
+        health.Record(TransportFeed.Its, StatusFonteGps.Sucesso, clock.Now);
+        clock.Advance(3600);
+        Assert.Equal("standby", health.Capture().Providers.Its.Status);
+
+        health.Record(TransportFeed.Its, StatusFonteGps.Falha, failureReason: "timeout");
+        Assert.Equal("degraded", health.Capture().Providers.Its.Status);
+        health.Record(TransportFeed.Its, StatusFonteGps.Falha, failureReason: "timeout");
+        health.Record(TransportFeed.Its, StatusFonteGps.Falha, failureReason: "timeout");
+        var failed = health.Capture().Providers.Its;
+        Assert.Equal("unavailable", failed.Status);
+        Assert.Equal("collection_failed", failed.Reason);
+    }
+
+    [Fact]
+    public void HybridProvidersRemainContinuous()
+    {
+        var (clock, health) = Fixture(new GpsSourcesOptions
+        {
+            BusPrimarySource = GpsSourceNames.ItsCurrent,
+            BusFallbackSource = GpsSourceNames.GtfsRealtimeBus,
+            BusSupportMode = GpsBusSupportMode.Hybrid,
+        });
+        health.Record(TransportFeed.Its, StatusFonteGps.Sucesso, clock.Now);
+        health.Record(TransportFeed.GtfsRt, StatusFonteGps.Sucesso, clock.Now);
+        clock.Advance(300);
+
+        Assert.Equal("unavailable", health.Capture().Providers.Its.Status);
+        Assert.Equal("polling_stalled", health.Capture().Providers.Its.Reason);
+        Assert.Equal("unavailable", health.Capture().Providers.GtfsRt.Status);
+        Assert.Equal("polling_stalled", health.Capture().Providers.GtfsRt.Reason);
+    }
+
+    [Fact]
+    public void NeverUsedStandbyFallbackStaysUnknown()
+    {
+        var (clock, health) = Fixture(new GpsSourcesOptions
+        {
+            BusPrimarySource = GpsSourceNames.GtfsRealtimeBus,
+            BusFallbackSource = GpsSourceNames.ItsCurrent,
+            BusSupportMode = GpsBusSupportMode.FullFallback,
+        });
+        clock.Advance(3600);
+        var its = health.Capture().Providers.Its;
+        Assert.Equal("unknown", its.Status);
+        Assert.Equal("no_telemetry", its.Reason);
+    }
 
     [Fact]
     public void TrainHealthIsOnDemandAndNeedsRepeatedProviderFailures()
