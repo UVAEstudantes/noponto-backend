@@ -354,7 +354,34 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
                     && o.PadraoVersao.PadraoOperacional.VersaoAtualId == o.PadraoVersaoId
                     && o.PadraoVersao.PadraoOperacional.Sentido.Linha.ModalId == modal));
         }
-        var projetada = query.Select(x => new ParadaEstruturaAdminResposta(
+        var total = await query.CountAsync(ct);
+        var itens = await ProjetarParadas(OrdenarParadas(query, campos)
+            .Skip((pagina - 1) * tamanho).Take(tamanho)).ToListAsync(ct);
+        itens = itens.Select(x => x with
+        {
+            Latitude = Arredondar(x.Latitude), Longitude = Arredondar(x.Longitude)
+        }).ToList();
+        return ConsultaAdmin.Paginar(itens, pagina, tamanho, total);
+    }
+
+    // Ordenacao sobre a entidade, antes da projecao: mesmo ordenando
+    // por coluna direta (nome/codigo), ordenar sobre o DTO projetado
+    // nao traduz para SQL quando a projecao carrega subconsulta
+    // (contagem distinta de padroes). Mesmo cuidado de OrdenarLinhas.
+    internal IQueryable<Parada> OrdenarParadas(
+        IQueryable<Parada> query, IReadOnlyList<CampoOrdenacaoAdmin> campos)
+    {
+        var seletores = new Dictionary<string, Expression<Func<Parada, object>>>
+        {
+            ["nome"] = x => x.Nome,
+            ["codigo"] = x => x.Codigo
+        };
+        return ConsultaAdmin.AplicarOrdenacao(query, campos, seletores, x => x.Id);
+    }
+
+    internal IQueryable<ParadaEstruturaAdminResposta> ProjetarParadas(
+        IQueryable<Parada> query) =>
+        query.Select(x => new ParadaEstruturaAdminResposta(
             x.Id, x.Codigo, x.Nome,
             x.Localizacao.Y, x.Localizacao.X,
             x.ModalId, x.Modal != null ? x.Modal.Nome : null, x.TipoLocal,
@@ -363,20 +390,6 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
                 .Where(o => o.ParadaId == x.Id
                     && o.PadraoVersao.PadraoOperacional.VersaoAtualId == o.PadraoVersaoId)
                 .Select(o => o.PadraoVersao.PadraoOperacionalId).Distinct().Count()));
-        var seletores = new Dictionary<string, Expression<Func<ParadaEstruturaAdminResposta, object>>>
-        {
-            ["nome"] = x => x.Nome,
-            ["codigo"] = x => x.Codigo
-        };
-        var total = await projetada.CountAsync(ct);
-        var itens = await ConsultaAdmin.AplicarOrdenacao(projetada, campos, seletores, x => x.ParadaId)
-            .Skip((pagina - 1) * tamanho).Take(tamanho).ToListAsync(ct);
-        itens = itens.Select(x => x with
-        {
-            Latitude = Arredondar(x.Latitude), Longitude = Arredondar(x.Longitude)
-        }).ToList();
-        return ConsultaAdmin.Paginar(itens, pagina, tamanho, total);
-    }
 
     private sealed class ParadaProximaLinha
     {

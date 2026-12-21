@@ -302,4 +302,23 @@ public sealed class AdminEstruturaTests
         Assert.Contains("ORDER BY", sql);
         Assert.Contains("LIMIT", sql);
     }
+
+    // Paradas ordena por coluna direta, mas a projecao carrega a
+    // contagem distinta de padroes em subconsulta: ordenar sobre o
+    // DTO projetado nao traduzia e a tela respondia 500 em producao.
+    [Theory]
+    [InlineData("nome")]
+    [InlineData("-codigo,nome")]
+    public void ConsultaDeParadasTraduzParaSql(string ordenar)
+    {
+        using var db = Db();
+        var service = new AdminEstruturaService(db);
+        var campos = ConsultaAdmin.ParseOrdenacao(ordenar,
+            ["nome", "codigo"], "nome");
+        var sql = service.ProjetarParadas(
+            service.OrdenarParadas(db.Paradas.AsNoTracking(), campos)
+                .Skip(0).Take(50)).ToQueryString();
+        Assert.Contains("ORDER BY", sql);
+        Assert.Contains("LIMIT", sql);
+    }
 }
