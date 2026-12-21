@@ -5,12 +5,42 @@ Run on the server from a private release directory containing NoPonto.dll/pdb.
 No rendered Compose/env/credentials are printed. Rollback toggles the flag on the
 same image; failed activation restores the frozen pre-release configuration.
 """
-import argparse, copy, hashlib, json, os, pathlib, re, shutil, stat, subprocess, time, uuid
+import argparse, contextlib, copy, hashlib, json, os, pathlib, re, shutil, stat, subprocess, time, uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent
 STATE = pathlib.Path('/home/guilherme/.noponto-deploy')
 BASE = STATE / 'network-27/promoted.json'
 ENV_FILE = pathlib.Path('/opt/stacks/noponto/.env')
+
+def log(message):
+    # Saida imediata: sem flush, o log do CI fica mudo ate o fim do processo
+    # e um passo lento parece travamento sem pista nenhuma.
+    print(message, flush=True)
+
+@contextlib.contextmanager
+def deploy_lock(path, check=False):
+    """Lock exclusivo nao bloqueante do deploy, com dono nomeado.
+
+    Um deploy interrompido pelo timeout do CI pode deixar o processo remoto
+    vivo segurando o lock; o proximo deploy batia em BlockingIOError seco,
+    sem dizer que era lock nem quem segurava. O pid gravado no arquivo
+    permite conferir o processo no servidor antes de reexecutar.
+    """
+    import fcntl
+    with path.open('r+' if check else 'a+') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            lock.seek(0)
+            holder = lock.read().strip()
+            detail = ' pid ' + holder if holder.isdigit() else ''
+            raise AssertionError(
+                'Deploy ja em andamento: lock ocupado em %s%s. '
+                'Confira o processo no servidor antes de reexecutar.' % (path, detail)) from None
+        if not check:
+            lock.seek(0); lock.truncate(); lock.write(str(os.getpid()) + '\n'); lock.flush()
+        yield
+
 
 def run(args, timeout=120):
     return subprocess.check_output(args, stderr=subprocess.STDOUT, timeout=timeout, text=True)
@@ -147,12 +177,10 @@ def radar_save(name, value):
     return path
 
 def radar_release(args):
-    import fcntl
     os.umask(0o077); radar_private(ROOT, directory=True)
     assert args.config
     config = pathlib.Path(args.config); radar_private(config)
-    with (STATE / 'deploy.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with deploy_lock(STATE / 'deploy.lock'):
         base = json.loads(config.read_text()); before = inspect(); radar_assert_running(base, before)
         original = copy.deepcopy(base); original['services']['api']['image'] = before['Image']
         if args.mode == 'radar-restore':
@@ -180,6 +208,7 @@ def radar_release(args):
         if args.mode != 'radar-restore': radar_save('radar-previous.json', original)
         path = radar_save('radar-active.json', candidate)
         try:
+            log('Trocando a API e aguardando health check.')
             up(path); healthy(image_id); radar_assert_running(candidate, inspect())
             metadata = {'mode': args.mode, 'commit': args.commit, 'image': image_id,
                         'configuration': str(path), 'at': time.time()}
@@ -269,11 +298,11 @@ def read_server_env_updates(current):
 # que por desenho nao quebra a API anterior.
 MIGRATION_BACKUPS_KEPT = 3
 
-def _migration_command(image, env_file, mode):
+def _migration_command(image, env_file, mode, timeout=300):
     try:
         output = run(['docker', 'run', '--rm', '--network', 'container:noponto_api',
                       '--env-file', str(env_file), image,
-                      '--deploy-migrations', mode], 900)
+                      '--deploy-migrations', mode], timeout)
     except subprocess.CalledProcessError as error:
         # A saida do comando so traz ids de migration e status, sem segredo.
         detail = (error.output or '').strip().splitlines()
@@ -291,7 +320,7 @@ def _backup_banco(commit):
         with temporary.open('wb') as sink:
             subprocess.run(['docker', 'exec', 'transporte_postgres', 'sh', '-c',
                             'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc'],
-                           stdout=sink, stderr=subprocess.DEVNULL, timeout=1800, check=True)
+                           stdout=sink, stderr=subprocess.DEVNULL, timeout=600, check=True)
         assert temporary.stat().st_size > 0
         temporary.chmod(0o600)
         temporary.replace(target)
@@ -312,16 +341,19 @@ def aplicar_migrations_deploy(image, environment, commit):
         lines.append(key + '=' + value)
     env_file.write_text('\n'.join(lines) + '\n'); env_file.chmod(0o600)
     try:
-        output = _migration_command(image, env_file, 'verificar')
+        log('Migrations: verificando pendentes na imagem candidata.')
+        output = _migration_command(image, env_file, 'verificar', 300)
         pending = [line.split(' ', 1)[1] for line in output.splitlines()
                    if line.startswith('PENDENTE ')]
         if not pending:
             print('Migrations: nenhuma pendente.')
             return []
-        print('Migrations pendentes: ' + ', '.join(pending))
+        log('Migrations pendentes: ' + ', '.join(pending))
+        log('Backup pre-migration: gravando dump do banco.')
         backup = _backup_banco(commit)
         print('Backup pre-migration gravado: ' + backup.name)
-        _migration_command(image, env_file, 'aplicar')
+        log('Migrations: aplicando antes da troca da API.')
+        _migration_command(image, env_file, 'aplicar', 600)
         print('Migrations aplicadas antes da troca da API.')
         return pending
     finally:
@@ -334,7 +366,6 @@ def ci_release(args):
     ambiente; o .env do servidor so adiciona e altera variaveis da API, e o
     rollback restaura imagem e ambiente anteriores a mesclagem.
     """
-    import fcntl
     global ROOT, STATE
     assert re.fullmatch(r'ghcr\.io/guilhermedesales/noponto-api@sha256:[a-f0-9]{64}', args.image or '')
     assert re.fullmatch('[a-f0-9]{40}', args.commit or '')
@@ -343,8 +374,7 @@ def ci_release(args):
     radar_private(STATE, directory=True)
     os.umask(0o077)
     # --check does not create a lock file or any other remote artifact.
-    with (STATE / 'deploy.lock').open('r+' if args.check else 'a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with deploy_lock(STATE / 'deploy.lock', check=args.check):
         metadata_path = STATE / 'active.manual.json'; radar_private(metadata_path)
         metadata = json.loads(metadata_path.read_text())
         config = pathlib.Path(metadata['configuration']); radar_private(config)
@@ -389,6 +419,7 @@ def ci_release(args):
         # Keep rollback bytes locally even if the previous registry reference has changed.
         run(['docker', 'image', 'inspect', '--format', '{{.Id}}', before['Image']])
         run(['docker', 'image', 'tag', before['Image'], 'noponto-api:rollback-' + before['Image'][7:]])
+        log('Baixando imagem candidata.')
         run(['docker', 'pull', args.image], 300)
         image_id = run(['docker', 'image', 'inspect', '--format', '{{.Id}}', args.image]).strip()
         assert re.fullmatch('sha256:[a-f0-9]{64}', image_id)
@@ -408,6 +439,7 @@ def ci_release(args):
         def interrupted(signum, frame): raise RuntimeError('CI release interrupted')
         for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM): signal.signal(signum, interrupted)
         try:
+            log('Trocando a API e aguardando health check.')
             up(path); healthy(image_id); radar_assert_running(candidate, inspect())
             radar_save('active.manual.json', {'mode': 'ci', 'commit': args.commit, 'image': image_id,
                 'configuration': str(path), 'digest': args.image, 'at': time.time()})
@@ -426,7 +458,6 @@ def ci_release(args):
 
 
 def main():
-    import fcntl
     parser = argparse.ArgumentParser(); parser.add_argument('mode', choices=['activate', 'rollback-flag', 'restore-base',
         'radar-activate', 'radar-disable', 'radar-restore', 'ci'])
     parser.add_argument('--commit'); parser.add_argument('--config'); parser.add_argument('--image')
@@ -435,8 +466,7 @@ def main():
     if args.mode.startswith('radar-'): return radar_release(args)
     assert not (args.config or args.image or args.radar_overlay or args.check), 'Radar arguments require a Radar mode'
     os.umask(0o077)
-    with (STATE / 'deploy.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with deploy_lock(STATE / 'deploy.lock'):
         before = inspect(); before_image = before['Image']
         if args.mode == 'activate':
             assert args.commit and len(args.commit) == 40

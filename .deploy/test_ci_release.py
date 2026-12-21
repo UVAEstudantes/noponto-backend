@@ -330,3 +330,29 @@ class RadarPrivateTests(unittest.TestCase):
             self.assertIn('644', str(raised.exception))
             path.chmod(0o600)
             release.radar_private(path)
+
+
+class DeployLockTests(unittest.TestCase):
+    def test_lock_ocupado_nomeia_caminho_e_pid(self):
+        # Deploy interrompido pelo timeout do CI pode deixar processo remoto
+        # segurando o lock; o proximo precisa dizer que e lock e de quem e,
+        # em vez de BlockingIOError seco.
+        import fcntl
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'deploy.lock'
+            with path.open('a+') as holder:
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                holder.write('4242\n'); holder.flush()
+                with self.assertRaises(AssertionError) as raised:
+                    with release.deploy_lock(path):
+                        pass
+            message = str(raised.exception)
+            self.assertIn('lock ocupado', message)
+            self.assertIn(str(path), message)
+            self.assertIn('4242', message)
+
+    def test_lock_livre_grava_pid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'deploy.lock'
+            with release.deploy_lock(path):
+                self.assertTrue(path.read_text().strip().isdigit())
