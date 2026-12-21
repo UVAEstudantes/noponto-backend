@@ -45,6 +45,12 @@ public sealed class EtaShadowOptions
     // Retencao da serie temporal por hora; depois disso o balde e podado no
     // flush. Noventa dias de hora cabem folgados no teto de 250 MB.
     public int SerieRetencaoDias { get; set; } = 90;
+    // Regua honesta: contadores por causa observada das previsoes expiradas
+    // e histograma da duracao das perdas de identidade recuperadas.
+    // Desligada por padrao. Ligada, so acrescenta contadores sobre a mesma
+    // amostragem: captura, fechamento e expiracao nao mudam. Ligar so depois
+    // de fechar a leitura da coleta em andamento, para nao misturar reguas.
+    public bool ReguaHonesta { get; set; }
     // Marcado na subida quando Enabled veio ligado com limite invalido, para
     // a leitura admin distinguir desligado de configuracao recusada.
     public bool ConfiguracaoInvalida { get; set; }
@@ -65,6 +71,37 @@ public sealed class EtaShadowOptions
         && LinhasAmostradas is { Length: <= 100 };
 }
 
+// Baldes da duracao de uma perda de identidade recuperada, em segundos; o
+// ultimo bin e aberto. A soma dos bins e o numero de perdas recuperadas, o
+// denominador que faltava: PerdasIdentidade conta a perda na queda e
+// SegundosInvisivel so soma na recuperacao, entao a media antiga misturava
+// coortes. Perda ainda aberta nao entra no histograma (censurada).
+public static class EtaShadowRegua
+{
+    public static readonly double[] BordasPerdaIdentidadeSegundos =
+        [30, 60, 120, 180, 300, 600, 900, 1800, 3600];
+
+    public static int BinPerdaIdentidade(double duracaoSegundos)
+    {
+        for (var i = 0; i < BordasPerdaIdentidadeSegundos.Length; i++)
+            if (duracaoSegundos <= BordasPerdaIdentidadeSegundos[i]) return i;
+        return BordasPerdaIdentidadeSegundos.Length;
+    }
+
+    public static long[] HistogramaVazio() =>
+        new long[BordasPerdaIdentidadeSegundos.Length + 1];
+
+    // Normaliza histograma vindo de celula antiga ou de fora para o tamanho
+    // atual, sem inventar contagem.
+    public static long[] Normalizar(long[]? histograma)
+    {
+        var resultado = HistogramaVazio();
+        if (histograma is null) return resultado;
+        Array.Copy(histograma, resultado, Math.Min(histograma.Length, resultado.Length));
+        return resultado;
+    }
+}
+
 // Ponto da serie temporal: balde de uma hora no horario do Rio, por linha e
 // horizonte, com histograma do erro absoluto para p90 aproximado sem guardar
 // previsao individual. Bordas em segundos; o ultimo bin e aberto.
@@ -74,7 +111,10 @@ public sealed record EtaShadowSeriePonto(
     double SomaErroSegundos, double SomaErroAbsolutoSegundos,
     long Acerto2Min, long Acerto5Min, long SaltosAcima5Min, long ComparacoesSalto,
     long AtualizacoesSemSentido, long PerdasIdentidade, double SegundosInvisivel,
-    long[] HistogramaErroAbsoluto)
+    long[] HistogramaErroAbsoluto,
+    long ExpiradasIdentidade = 0, long ExpiradasSentido = 0,
+    long ExpiradasTerminal = 0, long ExpiradasFimServico = 0,
+    long ExpiradasDesconhecida = 0, long[]? HistogramaPerdaIdentidade = null)
 {
     public static readonly double[] BordasHistograma =
         [30, 60, 120, 180, 300, 450, 600, 900, 1200, 1800, 3600];
@@ -113,13 +153,32 @@ public sealed record EtaShadowCelula(
     double SomaErroSegundos, double SomaErroAbsolutoSegundos, double SomaQuadradosErro,
     long Acerto1Min, long Acerto2Min, long Acerto5Min, long DentroIntervaloIncerteza,
     long SaltosAcima3Min, long SaltosAcima5Min, long ComparacoesSalto,
-    long AtualizacoesSemSentido, long PerdasIdentidade, double SegundosInvisivel);
+    long AtualizacoesSemSentido, long PerdasIdentidade, double SegundosInvisivel,
+    long ExpiradasIdentidade = 0, long ExpiradasSentido = 0,
+    long ExpiradasTerminal = 0, long ExpiradasFimServico = 0,
+    long ExpiradasDesconhecida = 0, long[]? HistogramaPerdaIdentidade = null);
 
 public sealed class EtaShadowService(EtaShadowOptions options)
 {
+    // SentidoId e ParadaDestino so sao preenchidos com a regua ligada; com
+    // ela desligada o pendente guarda exatamente o que guardava antes.
     private sealed record Pendente(string Veiculo, Guid OcorrenciaId, string CodigoLinha,
         string Horizonte, string TipoDia, string Faixa, DateTimeOffset CapturadaEm,
-        DateTimeOffset EstimadaPara);
+        DateTimeOffset EstimadaPara, Guid SentidoId, bool ParadaDestino);
+
+    // Ultima observacao do veiculo no fluxo de identidade, so para classificar
+    // a expiracao. Mapa separado do de identidade para a regua desligada nao
+    // guardar nada alem do que ja guardava.
+    private sealed class EstadoRegua
+    {
+        public DateTimeOffset UltimaObservacaoEm;
+        public Guid? SentidoId;
+        public DateTimeOffset? SemSentidoDesde;
+        public DateTimeOffset? UltimaPerdaInicioEm;
+        public DateTimeOffset? UltimaPerdaFimEm;
+    }
+
+    private enum CausaExpiracao { Identidade, Sentido, Terminal, FimServico, Desconhecida }
 
     private sealed class Acumulador
     {
@@ -129,6 +188,9 @@ public sealed class EtaShadowService(EtaShadowOptions options)
         public long Saltos3, Saltos5, ComparacoesSalto;
         public long SemSentido, PerdasIdentidade;
         public double SegundosInvisivel;
+        public long ExpiradasIdentidade, ExpiradasSentido, ExpiradasTerminal;
+        public long ExpiradasFimServico, ExpiradasDesconhecida;
+        public readonly long[] HistogramaPerda = EtaShadowRegua.HistogramaVazio();
         public readonly long[] Histograma = new long[EtaShadowSeriePonto.BordasHistograma.Length + 1];
     }
 
@@ -139,6 +201,7 @@ public sealed class EtaShadowService(EtaShadowOptions options)
     private readonly Dictionary<(string, Guid), DateTimeOffset> _ultimaCaptura = new();
     private readonly Dictionary<(string, Guid), DateTimeOffset> _ultimaEstimativa = new();
     private readonly Dictionary<string, (bool ComSentido, DateTimeOffset Desde)> _identidade = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, EstadoRegua> _regua = new(StringComparer.OrdinalIgnoreCase);
     private long _descartesOverflow;
     private volatile bool _paradoPorTeto;
     private readonly DateTimeOffset _iniciadoEm = DateTimeOffset.UtcNow;
@@ -340,7 +403,10 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                     continue;
                 }
                 _pendentes.Add(new Pendente(veiculo, evento.OcorrenciaParadaPadraoId,
-                    evento.CodigoLinha, horizonte, tipoDia, faixa, agora, estimada));
+                    evento.CodigoLinha, horizonte, tipoDia, faixa, agora, estimada,
+                    options.ReguaHonesta ? evento.SentidoId : Guid.Empty,
+                    options.ReguaHonesta
+                        && evento.StationRole == PapeisEstacaoEvento.Destination));
             }
         }
     }
@@ -408,15 +474,96 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 if (agora <= pendente.EstimadaPara.AddMinutes(options.ExpiracaoAposEstimativaMinutos))
                     continue;
                 _pendentes.RemoveAt(i);
-                Celula(pendente.CodigoLinha, pendente.Horizonte, pendente.TipoDia, pendente.Faixa)
-                    .SemDesfecho++;
-                Serie(agora, pendente.CodigoLinha, pendente.Horizonte).SemDesfecho++;
+                var celula = Celula(pendente.CodigoLinha, pendente.Horizonte,
+                    pendente.TipoDia, pendente.Faixa);
+                celula.SemDesfecho++;
+                var serie = Serie(agora, pendente.CodigoLinha, pendente.Horizonte);
+                serie.SemDesfecho++;
+                if (options.ReguaHonesta)
+                {
+                    // Causa observada na janela da previsao, nao prova: e o
+                    // sinal que o fluxo de identidade ja tinha do veiculo.
+                    switch (ClassificarExpiracao(pendente, agora))
+                    {
+                        case CausaExpiracao.Identidade:
+                            celula.ExpiradasIdentidade++; serie.ExpiradasIdentidade++; break;
+                        case CausaExpiracao.Sentido:
+                            celula.ExpiradasSentido++; serie.ExpiradasSentido++; break;
+                        case CausaExpiracao.Terminal:
+                            celula.ExpiradasTerminal++; serie.ExpiradasTerminal++; break;
+                        case CausaExpiracao.FimServico:
+                            celula.ExpiradasFimServico++; serie.ExpiradasFimServico++; break;
+                        default:
+                            celula.ExpiradasDesconhecida++; serie.ExpiradasDesconhecida++; break;
+                    }
+                }
                 _semDesfechoProcesso++;
                 _ultimaExpiracaoEm = agora;
                 expiradas++;
             }
             return expiradas;
         }
+    }
+
+    // Prioridade da classificacao: invisivel na janela ganha de troca de
+    // sentido, que ganha de sumir antes do horario previsto (fim de servico
+    // ou perda de sinal, indistinguiveis aqui), que ganha de parada destino
+    // com o veiculo ainda ativo no mesmo sentido. Sem registro do veiculo no
+    // fluxo de identidade, ou ativo no mesmo sentido em parada intermediaria
+    // sem cruzamento, e desconhecida: atraso alem da janela, passagem nao
+    // gerada ou casamento falho caem ai, sem fingir causa.
+    private CausaExpiracao ClassificarExpiracao(Pendente pendente, DateTimeOffset agora)
+    {
+        if (!_regua.TryGetValue(pendente.Veiculo, out var estado))
+            return CausaExpiracao.Desconhecida;
+        if (estado.SemSentidoDesde is { } desde && desde <= agora)
+            return CausaExpiracao.Identidade;
+        if (estado.UltimaPerdaInicioEm is { } inicio
+            && estado.UltimaPerdaFimEm is { } fim
+            && inicio <= pendente.EstimadaPara && fim >= pendente.EstimadaPara)
+            return CausaExpiracao.Identidade;
+        if (estado.UltimaObservacaoEm > pendente.CapturadaEm
+            && estado.SentidoId is { } sentido
+            && pendente.SentidoId != Guid.Empty && sentido != pendente.SentidoId)
+            return CausaExpiracao.Sentido;
+        if (estado.UltimaObservacaoEm < pendente.EstimadaPara)
+            return CausaExpiracao.FimServico;
+        if (pendente.ParadaDestino)
+            return CausaExpiracao.Terminal;
+        return CausaExpiracao.Desconhecida;
+    }
+
+    // Alimenta o mapa da regua com a mesma posicao enriquecida que o contador
+    // de identidade ja recebe; nenhuma fonte nova, nenhuma amostragem nova.
+    // Mesmo teto de veiculos do mapa de identidade: fora do teto, a expiracao
+    // classifica como desconhecida em vez de crescer sem limite.
+    private void ObservarRegua(PosicaoVeiculoDto posicao, bool comSentido, DateTimeOffset agora)
+    {
+        if (!_regua.TryGetValue(posicao.Ordem, out var estado))
+        {
+            if (_regua.Count >= options.MaxVeiculosIdentidade) return;
+            // Primeira vez visto ja sem sentido: o inicio real da perda e
+            // desconhecido, marca agora e a duracao fica subestimada.
+            _regua[posicao.Ordem] = new EstadoRegua
+            {
+                UltimaObservacaoEm = agora,
+                SentidoId = comSentido ? posicao.SentidoId : null,
+                SemSentidoDesde = comSentido ? null : agora,
+            };
+            return;
+        }
+        if (estado.SemSentidoDesde is { } desde && comSentido)
+        {
+            estado.UltimaPerdaInicioEm = desde;
+            estado.UltimaPerdaFimEm = agora;
+            estado.SemSentidoDesde = null;
+        }
+        else if (estado.SemSentidoDesde is null && !comSentido)
+        {
+            estado.SemSentidoDesde = agora;
+        }
+        estado.UltimaObservacaoEm = agora;
+        estado.SentidoId = comSentido ? posicao.SentidoId : null;
     }
 
     // Contadores de identidade entre as APIs: veiculo que tinha sentido e
@@ -432,6 +579,7 @@ public sealed class EtaShadowService(EtaShadowOptions options)
             {
                 if (string.IsNullOrWhiteSpace(posicao.Ordem)) continue;
                 var comSentido = posicao.SentidoId is { } sentido && sentido != Guid.Empty;
+                if (options.ReguaHonesta) ObservarRegua(posicao, comSentido, agora);
                 if (!_identidade.TryGetValue(posicao.Ordem, out var anterior))
                 {
                     if (_identidade.Count >= options.MaxVeiculosIdentidade) continue;
@@ -450,10 +598,19 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 }
                 else if (!anterior.ComSentido && comSentido)
                 {
+                    var duracao = Math.Max(0, (agora - anterior.Desde).TotalSeconds);
                     var celula = Celula(posicao.CodigoLinha ?? "", "identidade", tipoDia, faixa);
-                    celula.SegundosInvisivel += Math.Max(0, (agora - anterior.Desde).TotalSeconds);
-                    Serie(agora, posicao.CodigoLinha ?? "", "identidade").SegundosInvisivel +=
-                        Math.Max(0, (agora - anterior.Desde).TotalSeconds);
+                    celula.SegundosInvisivel += duracao;
+                    var serie = Serie(agora, posicao.CodigoLinha ?? "", "identidade");
+                    serie.SegundosInvisivel += duracao;
+                    if (options.ReguaHonesta)
+                    {
+                        // Mesma atribuicao de SegundosInvisivel: linha, faixa
+                        // e hora da recuperacao.
+                        var bin = EtaShadowRegua.BinPerdaIdentidade(duracao);
+                        celula.HistogramaPerda[bin]++;
+                        serie.HistogramaPerda[bin]++;
+                    }
                     _identidade[posicao.Ordem] = (true, agora);
                 }
                 else if (!comSentido)
@@ -477,7 +634,11 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 par.Value.SomaQuadrados, par.Value.Acerto1, par.Value.Acerto2,
                 par.Value.Acerto5, par.Value.DentroIntervalo, par.Value.Saltos3,
                 par.Value.Saltos5, par.Value.ComparacoesSalto, par.Value.SemSentido,
-                par.Value.PerdasIdentidade, par.Value.SegundosInvisivel)).ToArray();
+                par.Value.PerdasIdentidade, par.Value.SegundosInvisivel,
+                par.Value.ExpiradasIdentidade, par.Value.ExpiradasSentido,
+                par.Value.ExpiradasTerminal, par.Value.ExpiradasFimServico,
+                par.Value.ExpiradasDesconhecida,
+                (long[])par.Value.HistogramaPerda.Clone())).ToArray();
             _celulas.Clear();
             return resultado;
         }
@@ -495,7 +656,11 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 par.Value.Acerto2, par.Value.Acerto5, par.Value.Saltos5,
                 par.Value.ComparacoesSalto, par.Value.SemSentido,
                 par.Value.PerdasIdentidade, par.Value.SegundosInvisivel,
-                (long[])par.Value.Histograma.Clone())).ToArray();
+                (long[])par.Value.Histograma.Clone(),
+                par.Value.ExpiradasIdentidade, par.Value.ExpiradasSentido,
+                par.Value.ExpiradasTerminal, par.Value.ExpiradasFimServico,
+                par.Value.ExpiradasDesconhecida,
+                (long[])par.Value.HistogramaPerda.Clone())).ToArray();
             _serie.Clear();
             return resultado;
         }
@@ -530,7 +695,21 @@ public sealed record EtaShadowTotais(
     long SaltosAcima5Min, long ComparacoesSalto,
     double? SaltosAcima3MinPercentual, double? SaltosAcima5MinPercentual,
     long AtualizacoesSemSentido, long PerdasIdentidade, double SegundosInvisivel,
-    double? SegundosInvisivelMedioPorPerda)
+    double? SegundosInvisivelMedioPorPerda,
+    // Regua honesta: causas somam ExpiradasClassificadas, que pode ser menor
+    // que SemDesfecho (expiradas anteriores a regua nao tem causa). Os
+    // percentuais sao sobre as classificadas, nunca sobre o total historico.
+    long ExpiradasClassificadas = 0, long ExpiradasIdentidade = 0,
+    long ExpiradasSentido = 0, long ExpiradasTerminal = 0,
+    long ExpiradasFimServico = 0, long ExpiradasDesconhecida = 0,
+    double? ExpiradasIdentidadePercentual = null,
+    double? ExpiradasSentidoPercentual = null,
+    double? ExpiradasTerminalPercentual = null,
+    double? ExpiradasFimServicoPercentual = null,
+    double? ExpiradasDesconhecidaPercentual = null,
+    long PerdasIdentidadeRecuperadas = 0,
+    long[]? HistogramaPerdaIdentidade = null,
+    double[]? BordasHistogramaPerdaIdentidadeSegundos = null)
 {
     public static EtaShadowTotais De(IEnumerable<EtaShadowCelula> celulas)
     {
@@ -546,6 +725,20 @@ public sealed record EtaShadowTotais(
         var comparacoes = Soma(c => c.ComparacoesSalto);
         var perdas = Soma(c => c.PerdasIdentidade);
         var invisivel = SomaD(c => c.SegundosInvisivel);
+        var expIdentidade = Soma(c => c.ExpiradasIdentidade);
+        var expSentido = Soma(c => c.ExpiradasSentido);
+        var expTerminal = Soma(c => c.ExpiradasTerminal);
+        var expFimServico = Soma(c => c.ExpiradasFimServico);
+        var expDesconhecida = Soma(c => c.ExpiradasDesconhecida);
+        var classificadas = expIdentidade + expSentido + expTerminal
+            + expFimServico + expDesconhecida;
+        var histogramaPerda = EtaShadowRegua.HistogramaVazio();
+        foreach (var celula in lista)
+        {
+            var parcial = EtaShadowRegua.Normalizar(celula.HistogramaPerdaIdentidade);
+            for (var i = 0; i < histogramaPerda.Length; i++)
+                histogramaPerda[i] += parcial[i];
+        }
         return new EtaShadowTotais(
             capturadas, semPrevisao, fechadas, semDesfecho,
             Percentual(capturadas, capturadas + semPrevisao),
@@ -564,6 +757,15 @@ public sealed record EtaShadowTotais(
             Percentual(Soma(c => c.SaltosAcima3Min), comparacoes),
             Percentual(Soma(c => c.SaltosAcima5Min), comparacoes),
             Soma(c => c.AtualizacoesSemSentido), perdas, Math.Round(invisivel, 1),
-            perdas > 0 ? Math.Round(invisivel / perdas, 1) : null);
+            perdas > 0 ? Math.Round(invisivel / perdas, 1) : null,
+            classificadas, expIdentidade, expSentido, expTerminal,
+            expFimServico, expDesconhecida,
+            Percentual(expIdentidade, classificadas),
+            Percentual(expSentido, classificadas),
+            Percentual(expTerminal, classificadas),
+            Percentual(expFimServico, classificadas),
+            Percentual(expDesconhecida, classificadas),
+            histogramaPerda.Sum(), histogramaPerda,
+            EtaShadowRegua.BordasPerdaIdentidadeSegundos);
     }
 }
