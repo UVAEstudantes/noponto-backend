@@ -163,9 +163,18 @@ public sealed partial class AdminEstruturaService
             ValidarOcorrencias(body.OcorrenciasParadaIds);
         var coordenadasPedidas = body.Geometria is null
             ? null : ValidarGeometria(body.Geometria);
+        await ExpirarTestesVencidosAsync(_clock.GetUtcNow(),
+            padraoOperacionalId: padraoOperacionalId, ct: ct);
 
         await using var transacao = await db.Database.BeginTransactionAsync(ct);
         var (padrao, linhaId) = await TravarPadraoAsync(padraoOperacionalId, ct);
+        // Publicar por cima de um teste vigente atropelaria a volta
+        // automatica; rascunho continua permitido.
+        if (body.Publicar && padrao.TesteVersaoId.HasValue)
+            throw Erro(409,
+                "Ha uma ativacao em teste vigente neste padrao; confirme, " +
+                "recuse ou espere expirar antes de publicar.",
+                "teste_em_andamento");
         if (padrao.VersaoAtualId != body.VersaoBaseId)
             throw Erro(409,
                 "A versão atual do padrão mudou desde a leitura; recarregue e tente de novo.",
@@ -347,8 +356,17 @@ public sealed partial class AdminEstruturaService
         string? ator, CancellationToken ct = default)
     {
         var justificativa = ValidarJustificativa(body.Justificativa);
+        await ExpirarTestesVencidosAsync(_clock.GetUtcNow(),
+            padraoOperacionalId: padraoOperacionalId, ct: ct);
         await using var transacao = await db.Database.BeginTransactionAsync(ct);
         var (padrao, linhaId) = await TravarPadraoAsync(padraoOperacionalId, ct);
+        // Publicar por cima de um teste vigente atropelaria a volta
+        // automatica para a versao anterior guardada.
+        if (padrao.TesteVersaoId.HasValue)
+            throw Erro(409,
+                "Ha uma ativacao em teste vigente neste padrao; confirme, " +
+                "recuse ou espere expirar antes de publicar.",
+                "teste_em_andamento");
         if (padrao.VersaoAtualId != body.VersaoEsperadaId)
             throw Erro(409,
                 "A versão atual do padrão mudou desde a leitura; recarregue e tente de novo.",
@@ -385,6 +403,10 @@ public sealed partial class AdminEstruturaService
                 $"SELECT * FROM \"PadroesOperacionais\" WHERE \"Id\" = {padraoOperacionalId} FOR UPDATE")
             .SingleOrDefaultAsync(ct)
             ?? throw Erro(404, "Padrão operacional não encontrado.", "padrao_nao_encontrado");
+        // Entidade ja rastreada neste contexto voltaria com os valores
+        // antigos; recarregar depois da trava garante que o CAS le o
+        // estado gravado, nao o da leitura anterior.
+        await db.Entry(padrao).ReloadAsync(ct);
         var linhaId = await db.Sentidos.AsNoTracking()
             .Where(x => x.Id == padrao.SentidoId).Select(x => x.LinhaId)
             .SingleAsync(ct);

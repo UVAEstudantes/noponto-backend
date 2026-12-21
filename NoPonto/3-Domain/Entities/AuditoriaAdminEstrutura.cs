@@ -27,6 +27,9 @@ public static class AtoresAdminEstrutura
 {
     public const string Sessao = "sessao";
     public const string Chave = "chave";
+    // Acao automatica da propria API, sem pessoa na tela: expiracao
+    // de ativacao em teste vencida sem confirmacao.
+    public const string Sistema = "sistema";
 }
 
 public static class AcoesAuditoriaAdminEstrutura
@@ -36,4 +39,8 @@ public static class AcoesAuditoriaAdminEstrutura
     public const string VersaoCriadaPublicada = "VERSAO_CRIADA_PUBLICADA";
     public const string VersaoReutilizadaPublicada = "VERSAO_REUTILIZADA_PUBLICADA";
     public const string VersaoPublicada = "VERSAO_PUBLICADA";
+    public const string VersaoTesteAtivada = "VERSAO_TESTE_ATIVADA";
+    public const string VersaoTesteConfirmada = "VERSAO_TESTE_CONFIRMADA";
+    public const string VersaoTesteRecusada = "VERSAO_TESTE_RECUSADA";
+    public const string VersaoTesteExpirada = "VERSAO_TESTE_EXPIRADA";
 }

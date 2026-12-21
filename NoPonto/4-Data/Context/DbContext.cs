@@ -334,11 +334,21 @@ public class TransporteDbContext : DbContext
 
         modelBuilder.Entity<PadraoOperacional>(e =>
         {
-            e.ToTable("PadroesOperacionais");
+            e.ToTable("PadroesOperacionais", t => t.HasCheckConstraint(
+                "CK_PadroesOperacionais_Teste",
+                "(\"TesteVersaoId\" IS NULL AND \"TesteVersaoAnteriorId\" IS NULL " +
+                "AND \"TesteIniciadoEmUtc\" IS NULL AND \"TesteExpiraEmUtc\" IS NULL) OR " +
+                "(\"TesteVersaoId\" IS NOT NULL AND \"TesteIniciadoEmUtc\" IS NOT NULL " +
+                "AND \"TesteExpiraEmUtc\" IS NOT NULL " +
+                "AND \"TesteExpiraEmUtc\" > \"TesteIniciadoEmUtc\")"));
             e.Property(x => x.Chave).HasMaxLength(160).IsRequired();
             e.Property(x => x.TipoServico).HasMaxLength(40).IsRequired();
             e.Property(x => x.NomePublico).HasMaxLength(200);
             e.HasIndex(x => new { x.SentidoId, x.Chave }).IsUnique();
+            // Indice parcial para a varredura de testes vencidos: so
+            // linhas em teste entram, o restante da tabela fica fora.
+            e.HasIndex(x => x.TesteExpiraEmUtc)
+                .HasFilter("\"TesteExpiraEmUtc\" IS NOT NULL");
             e.HasOne(x => x.Sentido).WithMany().HasForeignKey(x => x.SentidoId).OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -373,6 +383,19 @@ public class TransporteDbContext : DbContext
         modelBuilder.Entity<PadraoOperacional>().HasOne(x => x.VersaoAtual).WithMany()
             .HasForeignKey(x => new { x.Id, x.VersaoAtualId })
             .HasPrincipalKey(x => new { x.PadraoOperacionalId, x.Id })
+            .OnDelete(DeleteBehavior.Restrict);
+
+        // Versoes do teste com a mesma garantia da atual: FK composta
+        // impede apontar para versao de outro padrao.
+        modelBuilder.Entity<PadraoOperacional>().HasOne<PadraoVersao>().WithMany()
+            .HasForeignKey(x => new { x.Id, x.TesteVersaoId })
+            .HasPrincipalKey(x => new { x.PadraoOperacionalId, x.Id })
+            .HasConstraintName("FK_PadroesOperacionais_PadroesVersoes_TesteVersaoId")
+            .OnDelete(DeleteBehavior.Restrict);
+        modelBuilder.Entity<PadraoOperacional>().HasOne<PadraoVersao>().WithMany()
+            .HasForeignKey(x => new { x.Id, x.TesteVersaoAnteriorId })
+            .HasPrincipalKey(x => new { x.PadraoOperacionalId, x.Id })
+            .HasConstraintName("FK_PadroesOperacionais_PadroesVersoes_TesteVersaoAnteriorId")
             .OnDelete(DeleteBehavior.Restrict);
 
         modelBuilder.Entity<PadraoVersaoImportacao>(e =>
@@ -430,7 +453,7 @@ public class TransporteDbContext : DbContext
             e.ToTable("AuditoriaAdminEstrutura", t =>
             {
                 t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Ator",
-                    "\"Ator\" IN ('sessao','chave')");
+                    "\"Ator\" IN ('sessao','chave','sistema')");
                 t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Justificativa",
                     "\"Justificativa\" IS NULL OR char_length(\"Justificativa\") <= 1000");
             });

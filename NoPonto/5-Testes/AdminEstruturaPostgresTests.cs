@@ -242,4 +242,209 @@ public sealed class AdminEstruturaPostgresTests(AdminEstruturaPostgresFixture fi
         Assert.Equal(2, detalhe.Ocorrencias.Count);
         Assert.Equal("LineString", detalhe.Geometria.Type);
     }
+
+    private async Task<Guid> CriarRascunhoAsync(
+        AdminEstruturaService service, Cenario cenario, Guid versaoBaseId,
+        IReadOnlyList<Guid> paradas)
+    {
+        var rascunho = await service.CriarVersaoAsync(cenario.PadraoId,
+            new NovaVersaoPadraoAdminRequest
+            {
+                VersaoBaseId = versaoBaseId, OcorrenciasParadaIds = paradas,
+                Justificativa = "rascunho para teste", Publicar = false
+            }, "sessao");
+        return rascunho.VersaoId;
+    }
+
+    [Fact]
+    public async Task AtivarTesteConfirmaERecusaComCasEAuditoria()
+    {
+        var cenario = await SemearAsync();
+        await using var db = fixture.Db();
+        var service = new AdminEstruturaService(db);
+        var rascunhoId = await CriarRascunhoAsync(service, cenario,
+            cenario.VersaoBaseId, [cenario.ParadaA, cenario.ParadaB, cenario.ParadaC]);
+
+        var casErrado = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.AtivarTesteVersaoAsync(cenario.PadraoId, rascunhoId,
+                new AtivarTesteVersaoPadraoAdminRequest
+                { VersaoEsperadaId = Guid.NewGuid(), Justificativa = "testar" }, "sessao"));
+        Assert.Equal("versao_desatualizada", casErrado.Codigo);
+        var jaAtual = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.AtivarTesteVersaoAsync(cenario.PadraoId, cenario.VersaoBaseId,
+                new AtivarTesteVersaoPadraoAdminRequest
+                { VersaoEsperadaId = cenario.VersaoBaseId, Justificativa = "testar" },
+                "sessao"));
+        Assert.Equal("versao_ja_atual", jaAtual.Codigo);
+
+        // Sem duracaoMinutos vale o padrao de 10 minutos.
+        var emTeste = await service.AtivarTesteVersaoAsync(cenario.PadraoId, rascunhoId,
+            new AtivarTesteVersaoPadraoAdminRequest
+            { VersaoEsperadaId = cenario.VersaoBaseId, Justificativa = "testar no mapa" },
+            "sessao");
+        Assert.Equal(rascunhoId, emTeste.VersaoAtualId);
+        Assert.NotNull(emTeste.Teste);
+        Assert.Equal(rascunhoId, emTeste.Teste!.VersaoId);
+        Assert.Equal(cenario.VersaoBaseId, emTeste.Teste.VersaoAnteriorId);
+        Assert.Equal(TimeSpan.FromMinutes(10),
+            emTeste.Teste.ExpiraEmUtc - emTeste.Teste.IniciadoEmUtc);
+
+        var duplicado = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.AtivarTesteVersaoAsync(cenario.PadraoId, cenario.VersaoBaseId,
+                new AtivarTesteVersaoPadraoAdminRequest
+                { VersaoEsperadaId = rascunhoId, Justificativa = "outro teste" }, "sessao"));
+        Assert.Equal(409, duplicado.Status);
+        Assert.Equal("teste_em_andamento", duplicado.Codigo);
+        var publicar = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.PublicarVersaoAsync(cenario.PadraoId, cenario.VersaoBaseId,
+                new PublicarVersaoPadraoAdminRequest
+                { VersaoEsperadaId = rascunhoId, Justificativa = "publicar por cima" },
+                "sessao"));
+        Assert.Equal("teste_em_andamento", publicar.Codigo);
+
+        var confirmado = await service.ConfirmarTesteAsync(cenario.PadraoId,
+            new DecisaoTestePadraoAdminRequest { Justificativa = "ficou bom" }, "sessao");
+        Assert.Equal(rascunhoId, confirmado.VersaoAtualId);
+        Assert.Null(confirmado.Teste);
+
+        var semTeste = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.ConfirmarTesteAsync(cenario.PadraoId,
+                new DecisaoTestePadraoAdminRequest { Justificativa = "de novo" }, "sessao"));
+        Assert.Equal("sem_teste_em_andamento", semTeste.Codigo);
+
+        // Novo teste com a base, recusado: volta para a confirmada.
+        await service.AtivarTesteVersaoAsync(cenario.PadraoId, cenario.VersaoBaseId,
+            new AtivarTesteVersaoPadraoAdminRequest
+            {
+                VersaoEsperadaId = rascunhoId, Justificativa = "comparar de novo",
+                DuracaoMinutos = 5
+            }, "chave");
+        var recusado = await service.RecusarTesteAsync(cenario.PadraoId,
+            new DecisaoTestePadraoAdminRequest { Justificativa = "piorou" }, "chave");
+        Assert.Equal(rascunhoId, recusado.VersaoAtualId);
+        Assert.Null(recusado.Teste);
+
+        await using var leitura = fixture.Db();
+        var acoes = await leitura.AuditoriaAdminEstrutura.AsNoTracking()
+            .Where(x => x.PadraoOperacionalId == cenario.PadraoId)
+            .Select(x => x.Acao).ToListAsync();
+        Assert.Contains(AcoesAuditoriaAdminEstrutura.VersaoTesteAtivada, acoes);
+        Assert.Contains(AcoesAuditoriaAdminEstrutura.VersaoTesteConfirmada, acoes);
+        Assert.Contains(AcoesAuditoriaAdminEstrutura.VersaoTesteRecusada, acoes);
+    }
+
+    [Fact]
+    public async Task TesteExpiraSozinhoEVersaoRejeitadaNaoAtiva()
+    {
+        var cenario = await SemearAsync();
+        await using var db = fixture.Db();
+        var service = new AdminEstruturaService(db);
+        var rascunhoId = await CriarRascunhoAsync(service, cenario,
+            cenario.VersaoBaseId, [cenario.ParadaA, cenario.ParadaB, cenario.ParadaC]);
+
+        await using (var escrita = fixture.Db())
+        {
+            escrita.PadroesVersoes.Add(new PadraoVersao
+            {
+                Id = Guid.NewGuid(), PadraoOperacionalId = cenario.PadraoId, Numero = 99,
+                Geometria = new LineString(
+                    [new Coordinate(-43.30, -22.90), new Coordinate(-43.20, -22.90)])
+                    { SRID = 4326 },
+                Topologia = TopologiasPadrao.Linear, ComprimentoMetros = 10250,
+                HashEstrutural = Guid.NewGuid().ToString("N"),
+                MetodoConstrucao = "TESTE", Confianca = 0, AlgoritmoVersao = "teste",
+                ResultadoValidacao = ResultadosValidacaoPadrao.Rejeitada,
+                CriadoEmUtc = DateTimeOffset.UtcNow
+            });
+            await escrita.SaveChangesAsync();
+        }
+        var rejeitadaId = await db.PadroesVersoes.AsNoTracking()
+            .Where(x => x.PadraoOperacionalId == cenario.PadraoId
+                && x.ResultadoValidacao == ResultadosValidacaoPadrao.Rejeitada)
+            .Select(x => x.Id).SingleAsync();
+        var rejeitada = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.AtivarTesteVersaoAsync(cenario.PadraoId, rejeitadaId,
+                new AtivarTesteVersaoPadraoAdminRequest
+                { VersaoEsperadaId = cenario.VersaoBaseId, Justificativa = "testar" },
+                "sessao"));
+        Assert.Equal("versao_rejeitada", rejeitada.Codigo);
+
+        await service.AtivarTesteVersaoAsync(cenario.PadraoId, rascunhoId,
+            new AtivarTesteVersaoPadraoAdminRequest
+            {
+                VersaoEsperadaId = cenario.VersaoBaseId, Justificativa = "testar",
+                DuracaoMinutos = 1
+            }, "sessao");
+        // Varredura do worker com o relogio depois do prazo.
+        var expirados = await service.ExpirarTestesVencidosAsync(
+            DateTimeOffset.UtcNow.AddMinutes(2));
+        Assert.Equal(1, expirados);
+        var detalhe = await service.BuscarPadraoAsync(cenario.PadraoId);
+        Assert.Equal(cenario.VersaoBaseId, detalhe.VersaoAtualId);
+        Assert.Null(detalhe.Teste);
+
+        await using var leitura = fixture.Db();
+        var expiracao = await leitura.AuditoriaAdminEstrutura.AsNoTracking()
+            .SingleAsync(x => x.PadraoOperacionalId == cenario.PadraoId
+                && x.Acao == AcoesAuditoriaAdminEstrutura.VersaoTesteExpirada);
+        Assert.Equal(AtoresAdminEstrutura.Sistema, expiracao.Ator);
+        Assert.Null(expiracao.Justificativa);
+        Assert.Equal(rascunhoId, expiracao.PadraoVersaoAnteriorId);
+        Assert.Equal(cenario.VersaoBaseId, expiracao.PadraoVersaoNovaId);
+
+        // Expiracao preguicosa: prazo vencido no banco, a leitura do
+        // detalhe ja devolve a versao anterior.
+        await service.AtivarTesteVersaoAsync(cenario.PadraoId, rascunhoId,
+            new AtivarTesteVersaoPadraoAdminRequest
+            { VersaoEsperadaId = cenario.VersaoBaseId, Justificativa = "testar de novo" },
+            "sessao");
+        await using (var escrita = fixture.Db())
+        {
+            var padrao = await escrita.PadroesOperacionais
+                .SingleAsync(x => x.Id == cenario.PadraoId);
+            padrao.TesteIniciadoEmUtc = DateTimeOffset.UtcNow.AddMinutes(-20);
+            padrao.TesteExpiraEmUtc = DateTimeOffset.UtcNow.AddMinutes(-10);
+            await escrita.SaveChangesAsync();
+        }
+        var preguicoso = await service.BuscarPadraoAsync(cenario.PadraoId);
+        Assert.Equal(cenario.VersaoBaseId, preguicoso.VersaoAtualId);
+        Assert.Null(preguicoso.Teste);
+    }
+
+    [Fact]
+    public async Task AtualMudadaDuranteTesteNaoESobrescrita()
+    {
+        var cenario = await SemearAsync();
+        await using var db = fixture.Db();
+        var service = new AdminEstruturaService(db);
+        var rascunhoId = await CriarRascunhoAsync(service, cenario,
+            cenario.VersaoBaseId, [cenario.ParadaA, cenario.ParadaB, cenario.ParadaC]);
+        var outraId = await CriarRascunhoAsync(service, cenario,
+            cenario.VersaoBaseId, [cenario.ParadaB, cenario.ParadaC]);
+
+        await service.AtivarTesteVersaoAsync(cenario.PadraoId, rascunhoId,
+            new AtivarTesteVersaoPadraoAdminRequest
+            { VersaoEsperadaId = cenario.VersaoBaseId, Justificativa = "testar" },
+            "sessao");
+        // Importacao troca a atual por fora durante o teste.
+        await using (var escrita = fixture.Db())
+        {
+            var padrao = await escrita.PadroesOperacionais
+                .SingleAsync(x => x.Id == cenario.PadraoId);
+            padrao.VersaoAtualId = outraId;
+            await escrita.SaveChangesAsync();
+        }
+        var confirmar = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.ConfirmarTesteAsync(cenario.PadraoId,
+                new DecisaoTestePadraoAdminRequest { Justificativa = "confirmar" },
+                "sessao"));
+        Assert.Equal("versao_desatualizada", confirmar.Codigo);
+
+        var expirados = await service.ExpirarTestesVencidosAsync(
+            DateTimeOffset.UtcNow.AddMinutes(11));
+        Assert.Equal(1, expirados);
+        var detalhe = await service.BuscarPadraoAsync(cenario.PadraoId);
+        Assert.Equal(outraId, detalhe.VersaoAtualId);
+        Assert.Null(detalhe.Teste);
+    }
 }

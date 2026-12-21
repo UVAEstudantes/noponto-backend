@@ -155,6 +155,45 @@ public sealed class AdminEstruturaController(AdminEstruturaService service) : Co
         Ok(await service.PublicarVersaoAsync(padraoOperacionalId, versaoId, body, Ator, ct));
 
     /// <summary>
+    /// Ativa uma versao do padrao em teste por tempo limitado
+    /// (duracaoMinutos de 1 a 60, padrao 10), com CAS em
+    /// versaoEsperadaId. Sem confirmacao no prazo, a versao atual
+    /// volta sozinha para a anterior. Devolve o detalhe do padrao,
+    /// incluindo o campo teste. 409 teste_em_andamento se ja houver
+    /// teste vigente; versao REJEITADA nao ativa.
+    /// </summary>
+    [HttpPost("padroes/{padraoOperacionalId:guid}/versoes/{versaoId:guid}/ativar-teste")]
+    [ProducesResponseType(typeof(PadraoDetalheEstruturaAdminResposta), 200)]
+    public async Task<ActionResult<PadraoDetalheEstruturaAdminResposta>> AtivarTesteVersao(
+        Guid padraoOperacionalId, Guid versaoId,
+        AtivarTesteVersaoPadraoAdminRequest body, CancellationToken ct) =>
+        Ok(await service.AtivarTesteVersaoAsync(padraoOperacionalId, versaoId, body, Ator, ct));
+
+    /// <summary>
+    /// Confirma o teste vigente do padrao: a versao em teste fica
+    /// definitiva. Devolve o detalhe do padrao, com teste nulo.
+    /// Sem teste vigente, 409 sem_teste_em_andamento.
+    /// </summary>
+    [HttpPost("padroes/{padraoOperacionalId:guid}/teste/confirmar")]
+    [ProducesResponseType(typeof(PadraoDetalheEstruturaAdminResposta), 200)]
+    public async Task<ActionResult<PadraoDetalheEstruturaAdminResposta>> ConfirmarTeste(
+        Guid padraoOperacionalId, DecisaoTestePadraoAdminRequest body,
+        CancellationToken ct) =>
+        Ok(await service.ConfirmarTesteAsync(padraoOperacionalId, body, Ator, ct));
+
+    /// <summary>
+    /// Recusa o teste vigente do padrao: a versao atual volta para a
+    /// anterior guardada. Devolve o detalhe do padrao, com teste
+    /// nulo. Sem teste vigente, 409 sem_teste_em_andamento.
+    /// </summary>
+    [HttpPost("padroes/{padraoOperacionalId:guid}/teste/recusar")]
+    [ProducesResponseType(typeof(PadraoDetalheEstruturaAdminResposta), 200)]
+    public async Task<ActionResult<PadraoDetalheEstruturaAdminResposta>> RecusarTeste(
+        Guid padraoOperacionalId, DecisaoTestePadraoAdminRequest body,
+        CancellationToken ct) =>
+        Ok(await service.RecusarTesteAsync(padraoOperacionalId, body, Ator, ct));
+
+    /// <summary>
     /// Auditoria das escritas de estrutura, paginada. Filtros: linhaId,
     /// padraoOperacionalId e paradaId. Ordenacao declarativa:
     /// criadoEmUtc, acao. Padrao "-criadoEmUtc", pageSize de 1 a 100

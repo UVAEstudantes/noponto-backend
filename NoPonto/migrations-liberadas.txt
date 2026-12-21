@@ -13,3 +13,4 @@
 # A liberacao vale so para aquela migration e fica registrada no historico
 # do repositorio. Migration destrutiva continua pedindo desenho em etapas:
 # primeiro a versao que adiciona e para de usar, depois a que remove.
+20261221170408_AtivacaoTestePadrao # unico DROP e o check de ator da auditoria, recriado mais largo para aceitar 'sistema' (expiracao automatica); colunas, indices e FKs novos sao aditivos e a API anterior ignora todos eles, rollback de imagem seguro

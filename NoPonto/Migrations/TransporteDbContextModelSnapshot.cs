@@ -87,7 +87,7 @@ namespace NoPonto.Migrations
 
                     b.ToTable("AuditoriaAdminEstrutura", null, t =>
                         {
-                            t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Ator", "\"Ator\" IN ('sessao','chave')");
+                            t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Ator", "\"Ator\" IN ('sessao','chave','sistema')");
 
                             t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Justificativa", "\"Justificativa\" IS NULL OR char_length(\"Justificativa\") <= 1000");
                         });
@@ -741,6 +741,18 @@ namespace NoPonto.Migrations
                     b.Property<Guid>("SentidoId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("TesteExpiraEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("TesteIniciadoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("TesteVersaoAnteriorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("TesteVersaoId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("TipoServico")
                         .IsRequired()
                         .HasMaxLength(40)
@@ -754,12 +766,22 @@ namespace NoPonto.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("TesteExpiraEmUtc")
+                        .HasFilter("\"TesteExpiraEmUtc\" IS NOT NULL");
+
+                    b.HasIndex("Id", "TesteVersaoAnteriorId");
+
+                    b.HasIndex("Id", "TesteVersaoId");
+
                     b.HasIndex("Id", "VersaoAtualId");
 
                     b.HasIndex("SentidoId", "Chave")
                         .IsUnique();
 
-                    b.ToTable("PadroesOperacionais", (string)null);
+                    b.ToTable("PadroesOperacionais", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_PadroesOperacionais_Teste", "(\"TesteVersaoId\" IS NULL AND \"TesteVersaoAnteriorId\" IS NULL AND \"TesteIniciadoEmUtc\" IS NULL AND \"TesteExpiraEmUtc\" IS NULL) OR (\"TesteVersaoId\" IS NOT NULL AND \"TesteIniciadoEmUtc\" IS NOT NULL AND \"TesteExpiraEmUtc\" IS NOT NULL AND \"TesteExpiraEmUtc\" > \"TesteIniciadoEmUtc\")");
+                        });
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.PadraoVersao", b =>
@@ -2299,6 +2321,20 @@ namespace NoPonto.Migrations
                         .HasForeignKey("SentidoId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("NoPonto.Domain.Entities.PadraoVersao", null)
+                        .WithMany()
+                        .HasForeignKey("Id", "TesteVersaoAnteriorId")
+                        .HasPrincipalKey("PadraoOperacionalId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_PadroesOperacionais_PadroesVersoes_TesteVersaoAnteriorId");
+
+                    b.HasOne("NoPonto.Domain.Entities.PadraoVersao", null)
+                        .WithMany()
+                        .HasForeignKey("Id", "TesteVersaoId")
+                        .HasPrincipalKey("PadraoOperacionalId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("FK_PadroesOperacionais_PadroesVersoes_TesteVersaoId");
 
                     b.HasOne("NoPonto.Domain.Entities.PadraoVersao", "VersaoAtual")
                         .WithMany()
