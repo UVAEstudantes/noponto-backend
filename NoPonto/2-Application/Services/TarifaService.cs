@@ -47,6 +47,93 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
                 .Select(x => new FormaPagamentoResposta(x.Id, x.Nome, x.Icone, x.Cor)).ToArray());
     }
 
+    // Foto completa para a tela de tarifas do painel: modais, catalogo de
+    // formas e linhas com excecao ou vinculo proprio, numa leitura so.
+    public async Task<TarifasAdminResposta> ListarAdminAsync(CancellationToken ct = default)
+    {
+        var modais = await db.Modais.AsNoTracking().ToArrayAsync(ct);
+        var tarifas = await db.Tarifas.AsNoTracking().ToArrayAsync(ct);
+        var formas = await db.FormasPagamento.AsNoTracking().ToArrayAsync(ct);
+        var vinculos = await db.FormasPagamentoVinculos.AsNoTracking()
+            .Include(x => x.FormaPagamento).ToArrayAsync(ct);
+        var linhasComExcecao = tarifas.Where(x => x.LinhaId is not null).Select(x => x.LinhaId!.Value)
+            .Concat(vinculos.Where(x => x.LinhaId is not null).Select(x => x.LinhaId!.Value))
+            .Distinct().ToArray();
+        var linhas = linhasComExcecao.Length == 0
+            ? []
+            : await db.Linhas.AsNoTracking().Where(x => linhasComExcecao.Contains(x.Id)).ToArrayAsync(ct);
+        return MontarAdmin(modais, tarifas, formas, vinculos, linhas);
+    }
+
+    internal static TarifasAdminResposta MontarAdmin(
+        IReadOnlyList<Modal> modais, IReadOnlyList<Tarifa> tarifas,
+        IReadOnlyList<FormaPagamento> formas, IReadOnlyList<FormaPagamentoVinculo> vinculos,
+        IReadOnlyList<Linha> linhas)
+    {
+        static TarifaAdminResposta? TarifaDe(Tarifa? tarifa) => tarifa is null
+            ? null
+            : new(tarifa.Valor, tarifa.Fonte, tarifa.AtualizadoEmUtc);
+        static FormaPagamentoResposta FormaDe(FormaPagamento forma) =>
+            new(forma.Id, forma.Nome, forma.Icone, forma.Cor);
+        IReadOnlyList<FormaPagamentoResposta> FormasDoEscopo(Guid? modalId, Guid? linhaId) => vinculos
+            .Where(x => linhaId is not null ? x.LinhaId == linhaId : x.ModalId == modalId)
+            .Select(x => x.FormaPagamento)
+            .OrderBy(x => x.NomeNormalizado, StringComparer.Ordinal).ThenBy(x => x.Id)
+            .Select(FormaDe).ToArray();
+
+        var nomeModal = modais.ToDictionary(x => x.Id, x => x.Nome);
+        return new(
+            modais.OrderBy(x => x.Nome, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.Id)
+                .Select(modal => new ModalTarifaAdminResposta(modal.Id, modal.Nome,
+                    TarifaDe(tarifas.FirstOrDefault(x => x.ModalId == modal.Id)),
+                    FormasDoEscopo(modal.Id, null))).ToArray(),
+            formas.OrderBy(x => x.NomeNormalizado, StringComparer.Ordinal).ThenBy(x => x.Id)
+                .Select(FormaDe).ToArray(),
+            linhas.OrderBy(x => x.Codigo, StringComparer.Ordinal).ThenBy(x => x.Id)
+                .Select(linha => new LinhaTarifaAdminResposta(linha.Id, linha.Codigo, linha.Nome,
+                    linha.ModalId, nomeModal.GetValueOrDefault(linha.ModalId, ""),
+                    TarifaDe(tarifas.FirstOrDefault(x => x.LinhaId == linha.Id)),
+                    FormasDoEscopo(null, linha.Id))).ToArray());
+    }
+
+    // Busca por trecho do codigo ou do nome, para a tela achar a linha
+    // antes de criar a excecao. Busca vazia nao lista a rede inteira.
+    public async Task<IReadOnlyList<LinhaBuscaAdminResposta>> BuscarLinhasAdminAsync(
+        string? busca, CancellationToken ct = default)
+    {
+        var termo = busca?.Trim();
+        if (string.IsNullOrEmpty(termo)) return [];
+        var padrao = $"%{termo}%";
+        var linhas = await db.Linhas.AsNoTracking()
+            .Where(x => EF.Functions.ILike(x.Codigo, padrao) || EF.Functions.ILike(x.Nome, padrao))
+            .OrderBy(x => x.Codigo).ThenBy(x => x.Id)
+            .Take(20)
+            .Select(x => new { x.Id, x.Codigo, x.Nome, x.ModalId })
+            .ToArrayAsync(ct);
+        if (linhas.Length == 0) return [];
+        var modalIds = linhas.Select(x => x.ModalId).Distinct().ToArray();
+        var modais = await db.Modais.AsNoTracking().Where(x => modalIds.Contains(x.Id))
+            .ToDictionaryAsync(x => x.Id, x => x.Nome, ct);
+        return linhas.Select(x => new LinhaBuscaAdminResposta(x.Id, x.Codigo, x.Nome,
+            x.ModalId, modais.GetValueOrDefault(x.ModalId, ""))).ToArray();
+    }
+
+    // Exclui a forma do catalogo desvinculando de todos os modais e linhas
+    // na mesma transacao; a FK do vinculo e Restrict, entao vinculo sai
+    // antes. Retorna quantos vinculos foram removidos.
+    public async Task<int> ExcluirFormaAsync(Guid id, CancellationToken ct = default)
+    {
+        if (!await db.FormasPagamento.AnyAsync(x => x.Id == id, ct))
+            throw new TarifasException(404, "Forma de pagamento não encontrada.");
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        var vinculos = await db.FormasPagamentoVinculos
+            .Where(x => x.FormaPagamentoId == id).ExecuteDeleteAsync(ct);
+        var excluidas = await db.FormasPagamento.Where(x => x.Id == id).ExecuteDeleteAsync(ct);
+        if (excluidas == 0) throw new TarifasException(404, "Forma de pagamento não encontrada.");
+        await transacao.CommitAsync(ct);
+        return vinculos;
+    }
+
     public async Task DefinirAsync(Guid? modalId, Guid? linhaId, decimal? valor, CancellationToken ct = default)
     {
         if (valor is null || !RegrasTarifarias.ValorValido(valor.Value))
