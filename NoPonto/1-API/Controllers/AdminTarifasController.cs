@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
+using NoPonto.Application.DTOs.Compartilhado;
 using NoPonto.Application.DTOs.Tarifas;
 using NoPonto.Application.Tarifas;
+using NoPonto.Domain.Tarifas;
 
 namespace NoPonto.API.Controllers;
 
@@ -32,6 +34,25 @@ public sealed class AdminTarifasController(TarifaService service) : ControllerBa
     public async Task<ActionResult<IReadOnlyList<LinhaBuscaAdminResposta>>> BuscarLinhas(
         [FromQuery] string? busca, CancellationToken ct) =>
         Ok(await service.BuscarLinhasAdminAsync(busca, ct));
+
+    /// <summary>
+    /// Excecoes de tarifa por linha, paginadas. Filtros: busca (codigo ou
+    /// nome da linha, sem acento), modalId e fonte (MANUAL ou ARCGIS_SPPO).
+    /// Ordenacao declarativa, "-" e decrescente: atualizadoEmUtc, codigo,
+    /// valor, nome. Padrao "-atualizadoEmUtc,codigo", pageSize de 1 a 100.
+    /// </summary>
+    [HttpGet("excecoes")]
+    [ProducesResponseType(typeof(PaginacaoRespostaDTO<ExcecaoTarifaAdminResposta>), 200)]
+    public async Task<ActionResult<PaginacaoRespostaDTO<ExcecaoTarifaAdminResposta>>> ListarExcecoes(
+        [FromQuery] string? busca, [FromQuery] Guid? modalId, [FromQuery] string? fonte,
+        [FromQuery] int? page, [FromQuery] int? pageSize, [FromQuery] string? ordenar,
+        CancellationToken ct) =>
+        Ok(await service.ListarExcecoesAdminAsync(busca, modalId, fonte, page, pageSize, ordenar, ct));
+
+    /// <summary>Catalogo de icones Lucide aceitos nas formas de pagamento.</summary>
+    [HttpGet("icones"), ProducesResponseType(typeof(IconesTarifaAdminResposta), 200)]
+    public ActionResult<IconesTarifaAdminResposta> ListarIcones() =>
+        Ok(new IconesTarifaAdminResposta(RegrasTarifarias.IconesDisponiveis));
 
     /// <summary>Define tarifa padrao MANUAL do modal; repetir o mesmo valor nao altera timestamps.</summary>
     [HttpPut("modais/{modalId:guid}"), ProducesResponseType(204)]

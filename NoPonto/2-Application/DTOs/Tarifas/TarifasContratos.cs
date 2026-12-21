@@ -41,3 +41,15 @@ public sealed record LinhaBuscaAdminResposta(Guid Id, string Codigo, string Nome
 
 // Exclusao de forma do catalogo desvincula de modais e linhas antes.
 public sealed record ExclusaoFormaPagamentoResposta(int VinculosRemovidos);
+
+// Catalogo de icones aceitos nas formas de pagamento, para a tela do
+// painel montar o seletor sem duplicar a lista do backend.
+public sealed record IconesTarifaAdminResposta(IReadOnlyList<string> Icones);
+
+// Linha com excecao de tarifa na lista paginada do painel. A foto
+// agregada de GET /admin/tarifas continua igual; esta lista existe
+// para a tela nao baixar todas as excecoes de uma vez.
+public sealed record ExcecaoTarifaAdminResposta(
+    Guid TarifaId, Guid LinhaId, string Codigo, string Nome,
+    Guid ModalId, string Modal, decimal Valor, string Fonte,
+    DateTime CriadoEmUtc, DateTime AtualizadoEmUtc, bool TemFormasProprias);

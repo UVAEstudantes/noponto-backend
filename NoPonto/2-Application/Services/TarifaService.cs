@@ -1,5 +1,7 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NoPonto.Application.DTOs.Compartilhado;
 using NoPonto.Application.DTOs.Tarifas;
 using NoPonto.Data.Tarifas;
 using NoPonto.Domain.Entities;
@@ -116,6 +118,57 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
             .ToDictionaryAsync(x => x.Id, x => x.Nome, ct);
         return linhas.Select(x => new LinhaBuscaAdminResposta(x.Id, x.Codigo, x.Nome,
             x.ModalId, modais.GetValueOrDefault(x.ModalId, ""))).ToArray();
+    }
+
+    // Excecoes de tarifa por linha, paginadas, para a tela do painel nao
+    // baixar a foto agregada inteira so para listar excecoes. Ordenacao
+    // declarativa com allowlist: atualizadoEmUtc, codigo, valor, nome.
+    public async Task<PaginacaoRespostaDTO<ExcecaoTarifaAdminResposta>> ListarExcecoesAdminAsync(
+        string? busca, Guid? modalId, string? fonte,
+        int? page, int? pageSize, string? ordenar, CancellationToken ct = default)
+    {
+        IReadOnlyList<CampoOrdenacaoAdmin> campos;
+        (int Pagina, int TamanhoPagina) paginacao;
+        try
+        {
+            campos = ConsultaAdmin.ParseOrdenacao(ordenar,
+                ["atualizadoEmUtc", "codigo", "valor", "nome"], "-atualizadoEmUtc,codigo");
+            paginacao = ConsultaAdmin.ValidarPaginacao(page, pageSize, 25);
+        }
+        catch (ArgumentException ex) { throw new TarifasException(400, ex.Message); }
+        var fonteFiltro = fonte?.Trim().ToUpperInvariant();
+        if (!string.IsNullOrEmpty(fonteFiltro) && fonteFiltro is not ("MANUAL" or "ARCGIS_SPPO"))
+            throw new TarifasException(400, "fonte deve ser MANUAL ou ARCGIS_SPPO.");
+
+        var query = db.Tarifas.AsNoTracking().Where(x => x.LinhaId != null);
+        if (modalId.HasValue) query = query.Where(x => x.Linha!.ModalId == modalId.Value);
+        if (!string.IsNullOrEmpty(fonteFiltro)) query = query.Where(x => x.Fonte == fonteFiltro);
+        var padrao = ConsultaAdmin.PadraoBusca(busca);
+        if (padrao is not null)
+            query = query.Where(x => EF.Functions.ILike(x.Linha!.Codigo, padrao, "\\")
+                || EF.Functions.ILike(x.Linha!.Nome.ToLower()
+                    .Replace("á", "a").Replace("à", "a").Replace("ã", "a").Replace("â", "a")
+                    .Replace("é", "e").Replace("ê", "e").Replace("í", "i")
+                    .Replace("ó", "o").Replace("ô", "o").Replace("õ", "o")
+                    .Replace("ú", "u").Replace("ü", "u").Replace("ç", "c"), padrao, "\\"));
+
+        var projetada = query.Select(x => new ExcecaoTarifaAdminResposta(
+            x.Id, x.LinhaId!.Value, x.Linha!.Codigo, x.Linha.Nome,
+            x.Linha.ModalId, x.Linha.Modal.Nome, x.Valor, x.Fonte,
+            x.CriadoEmUtc, x.AtualizadoEmUtc,
+            db.FormasPagamentoVinculos.Any(v => v.LinhaId == x.LinhaId)));
+        var seletores = new Dictionary<string, Expression<Func<ExcecaoTarifaAdminResposta, object>>>
+        {
+            ["atualizadoEmUtc"] = x => x.AtualizadoEmUtc,
+            ["codigo"] = x => x.Codigo,
+            ["valor"] = x => x.Valor,
+            ["nome"] = x => x.Nome
+        };
+        var total = await projetada.CountAsync(ct);
+        var itens = await ConsultaAdmin.AplicarOrdenacao(projetada, campos, seletores, x => x.TarifaId)
+            .Skip((paginacao.Pagina - 1) * paginacao.TamanhoPagina)
+            .Take(paginacao.TamanhoPagina).ToListAsync(ct);
+        return ConsultaAdmin.Paginar(itens, paginacao.Pagina, paginacao.TamanhoPagina, total);
     }
 
     // Exclui a forma do catalogo desvinculando de todos os modais e linhas
