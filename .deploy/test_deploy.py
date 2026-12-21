@@ -472,6 +472,24 @@ class DeployTests(unittest.TestCase):
                                 cwd=ROOT.parent, capture_output=True, timeout=10)
         self.assertNotEqual(0, result.returncode)
 
+    def test_backup_pre_migration_leve_e_com_causa_nomeada(self):
+        fonte = (ROOT/'eta-hybrid-release.py').read_text()
+        # Compressao leve e historico regeneravel so com schema: dump
+        # completo estourou o timeout no servidor caseiro.
+        self.assertIn('-Fc -Z1', fonte)
+        self.assertIn('--exclude-table-data=', fonte)
+        for tabela in ('HistoricoPassagens', 'PosicoesVeiculo'):
+            self.assertIn(tabela, fonte)
+        # Timeout nomeia passo e tempo, mata o grupo e o pg_dump interno.
+        self.assertIn('Backup pre-migration estourou o timeout de %d s', fonte)
+        self.assertIn('os.killpg(processo.pid, signal.SIGKILL)', fonte)
+        self.assertIn('pkill -9 pg_dump', fonte)
+        # Destino no HD separado quando existir, com volta ao caminho
+        # antigo para quem nao tem o disco.
+        self.assertIn('/mnt/backup/noponto-deploy-backups', fonte)
+        self.assertIn('NOPONTO_DEPLOY_BACKUP_DIR', fonte)
+        self.assertIn("STATE / 'backups'", fonte)
+
 
 if __name__ == '__main__':
     unittest.main()
