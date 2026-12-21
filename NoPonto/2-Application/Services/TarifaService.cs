@@ -297,6 +297,50 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
         else await EscritaAsync(() => store.VincularAsync(modalId, linhaId, formaId, ct));
     }
 
+    // Limites do lote: selecao da tela, nao a rede inteira de uma vez.
+    internal const int MaxLinhasLote = 1000;
+    internal const int MaxFormasLote = 32;
+
+    // Deduplica e valida os limites antes de qualquer acesso ao banco.
+    internal static (Guid[] Linhas, Guid[] Formas) ValidarLote(
+        IReadOnlyCollection<Guid>? linhaIds, IReadOnlyCollection<Guid>? formaIds)
+    {
+        var linhas = linhaIds?.Distinct().ToArray() ?? [];
+        if (linhas.Length is < 1 or > MaxLinhasLote)
+            throw new TarifasException(400, $"Informe de 1 a {MaxLinhasLote} linhas distintas.");
+        var formas = formaIds?.Distinct().ToArray() ?? [];
+        if (formas.Length is < 1 or > MaxFormasLote)
+            throw new TarifasException(400, $"Informe de 1 a {MaxFormasLote} formas de pagamento distintas.");
+        return (linhas, formas);
+    }
+
+    // Vincula ou desvincula todas as combinacoes linhas x formas numa
+    // transacao so. Existencia de linhas e formas conferida em duas
+    // consultas em lote antes de escrever: id inexistente retorna 404
+    // sem escrita parcial. A escrita e uma instrucao (insert com
+    // ON CONFLICT DO NOTHING ou delete por conjuntos), sem N+1, e o
+    // retorno dela diz quantos pares mudaram; o resto ja estava no
+    // estado pedido.
+    public async Task<VinculoLoteResposta> VincularLoteAsync(
+        IReadOnlyCollection<Guid>? linhaIds, IReadOnlyCollection<Guid>? formaIds,
+        bool vincular, CancellationToken ct = default)
+    {
+        var (linhas, formas) = ValidarLote(linhaIds, formaIds);
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        if (await db.Linhas.CountAsync(x => linhas.Contains(x.Id), ct) != linhas.Length)
+            throw new TarifasException(404, "Linha não encontrada.");
+        if (await db.FormasPagamento.CountAsync(x => formas.Contains(x.Id), ct) != formas.Length)
+            throw new TarifasException(404, "Forma de pagamento não encontrada.");
+        var alterados = vincular
+            ? await EscritaAsync(() => store.VincularLoteAsync(linhas, formas, ct))
+            : await db.FormasPagamentoVinculos
+                .Where(x => x.LinhaId != null && linhas.Contains(x.LinhaId.Value)
+                    && formas.Contains(x.FormaPagamentoId))
+                .ExecuteDeleteAsync(ct);
+        await transacao.CommitAsync(ct);
+        return new(linhas.Length, alterados, linhas.Length * formas.Length - alterados);
+    }
+
     internal static async Task<int> EscritaAsync(Func<Task<int>> action)
     {
         try { return await action(); }

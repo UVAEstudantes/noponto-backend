@@ -108,4 +108,16 @@ public sealed class AdminTarifasController(TarifaService service) : ControllerBa
     [HttpDelete("linhas/{linhaId:guid}/formas-pagamento/{formaPagamentoId:guid}"), ProducesResponseType(204)]
     public async Task<IActionResult> DesvincularLinha(Guid linhaId, Guid formaPagamentoId, CancellationToken ct)
     { await service.VincularAsync(null, linhaId, formaPagamentoId, true, ct); return NoContent(); }
+
+    /// <summary>
+    /// Vincula ou desvincula formas de pagamento em varias linhas de uma
+    /// vez, para a selecao multipla das excecoes. Transacional e
+    /// idempotente: id inexistente retorna 404 sem escrita parcial.
+    /// Limites: 1 a 1000 linhas distintas e 1 a 32 formas distintas;
+    /// duplicados no corpo sao deduplicados.
+    /// </summary>
+    [HttpPost("linhas/formas-pagamento/lote")]
+    [ProducesResponseType(typeof(VinculoLoteResposta), 200)]
+    public async Task<ActionResult<VinculoLoteResposta>> VincularLote(VinculoLoteRequest body, CancellationToken ct) =>
+        Ok(await service.VincularLoteAsync(body.LinhaIds, body.FormaPagamentoIds, body.Vincular!.Value, ct));
 }

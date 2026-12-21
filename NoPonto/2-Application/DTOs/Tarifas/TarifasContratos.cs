@@ -43,6 +43,23 @@ public sealed record LinhaBuscaAdminResposta(Guid Id, string Codigo, string Nome
 // Exclusao de forma do catalogo desvincula de modais e linhas antes.
 public sealed record ExclusaoFormaPagamentoResposta(int VinculosRemovidos);
 
+// Vinculo em lote das linhas selecionadas nas excecoes do painel com as
+// formas escolhidas: vincular=true cria os vinculos que faltam,
+// vincular=false remove os existentes. Duplicados sao deduplicados.
+// Linhas e o total de linhas distintas pedidas, Alterados os vinculos
+// criados ou removidos e JaEstavam os pares que ja estavam no estado
+// pedido. Repetir a mesma chamada e idempotente.
+public sealed class VinculoLoteRequest
+{
+    [Required]
+    public List<Guid>? LinhaIds { get; set; }
+    [Required]
+    public List<Guid>? FormaPagamentoIds { get; set; }
+    [Required]
+    public bool? Vincular { get; set; }
+}
+public sealed record VinculoLoteResposta(int Linhas, int Alterados, int JaEstavam);
+
 // Catalogo de icones aceitos nas formas de pagamento, para a tela do
 // painel montar o seletor sem duplicar a lista do backend.
 public sealed record IconesTarifaAdminResposta(IReadOnlyList<string> Icones);
