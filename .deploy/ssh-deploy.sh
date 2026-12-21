@@ -16,5 +16,5 @@ ssh -i "$private/key" -o BatchMode=yes -o IdentitiesOnly=yes \
     -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$private/known_hosts" \
     -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
     "$SERVER_USER@$SERVER_TAILSCALE_IP" \
-    "python3 -I - ci --image ghcr.io/guilhermedesales/noponto-api@$IMAGE_DIGEST --sequence $RELEASE_SEQUENCE --state $NOPONTO_DEPLOY_STATE_DIR --commit $RELEASE_COMMIT" \
+    "python3 -u -I - ci --image ghcr.io/guilhermedesales/noponto-api@$IMAGE_DIGEST --sequence $RELEASE_SEQUENCE --state $NOPONTO_DEPLOY_STATE_DIR --commit $RELEASE_COMMIT" \
     < <(printf '__file__="/dev/stdin"\n'; cat .deploy/eta-hybrid-release.py)
