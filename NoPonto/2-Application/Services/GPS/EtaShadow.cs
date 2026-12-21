@@ -51,6 +51,29 @@ public sealed class EtaShadowOptions
     // amostragem: captura, fechamento e expiracao nao mudam. Ligar so depois
     // de fechar a leitura da coleta em andamento, para nao misturar reguas.
     public bool ReguaHonesta { get; set; }
+    // Captura agregada de tempo de trecho entre paradas consecutivas nas
+    // linhas piloto e candidato de ETA em sombra sobre a tabela de trechos,
+    // pontuado nas mesmas previsoes capturadas. Desligados por padrao;
+    // ligados, nao mudam captura, fechamento nem o ETA exibido. Ligar so
+    // depois de fechar a leitura da coleta em andamento.
+    public bool CapturaTrechos { get; set; }
+    public bool CandidatoTrechos { get; set; }
+    // Contagem minima para um trecho sair do fallback e precificar pelo
+    // tempo medio observado.
+    public int TrechosMinContagem { get; set; } = 3;
+    // Velocidade do fallback do candidato: a mesma referencia fixa de
+    // 20 km/h do ETA fisico (PhysicalEtaOptions.OperationalReferenceKmh).
+    public double TrechosVelocidadePadraoKmh { get; set; } = 20;
+    // Teto de entradas da tabela de trechos em memoria. Linhas piloto x
+    // trechos x 6 faixas x 3 tipos de dia ficam bem abaixo disso; o teto
+    // existe para a tabela nunca crescer sem limite no servidor caseiro.
+    public int MaxTrechosMemoria { get; set; } = 120000;
+    // Adversaria barata do candidato: correcao simples de vies do ETA
+    // longe, encolhendo o horizonte longo pelo fator. So pontua em
+    // horizonte a partir do minimo; e o chute simples que o candidato de
+    // trechos precisa bater para valer a tabela.
+    public double ViesFatorHorizonteLongo { get; set; } = 0.85;
+    public int ViesHorizonteMinimoMinutos { get; set; } = 10;
     // Marcado na subida quando Enabled veio ligado com limite invalido, para
     // a leitura admin distinguir desligado de configuracao recusada.
     public bool ConfiguracaoInvalida { get; set; }
@@ -68,6 +91,11 @@ public sealed class EtaShadowOptions
         && MaxParadasPorCiclo is >= 1 and <= 64
         && OrcamentoCicloSegundos is >= 5 and <= 120
         && SerieRetencaoDias is >= 7 and <= 730
+        && TrechosMinContagem is >= 1 and <= 1000
+        && TrechosVelocidadePadraoKmh is >= 1 and <= 80
+        && MaxTrechosMemoria is >= 1000 and <= 1000000
+        && ViesFatorHorizonteLongo is >= 0.5 and <= 1.5
+        && ViesHorizonteMinimoMinutos is >= 2 and <= 60
         && LinhasAmostradas is { Length: <= 100 };
 }
 
@@ -158,13 +186,18 @@ public sealed record EtaShadowCelula(
     long ExpiradasTerminal = 0, long ExpiradasFimServico = 0,
     long ExpiradasDesconhecida = 0, long[]? HistogramaPerdaIdentidade = null);
 
-public sealed class EtaShadowService(EtaShadowOptions options)
+public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService? trechos = null)
 {
     // SentidoId e ParadaDestino so sao preenchidos com a regua ligada; com
     // ela desligada o pendente guarda exatamente o que guardava antes.
     private sealed record Pendente(string Veiculo, Guid OcorrenciaId, string CodigoLinha,
         string Horizonte, string TipoDia, string Faixa, DateTimeOffset CapturadaEm,
-        DateTimeOffset EstimadaPara, Guid SentidoId, bool ParadaDestino);
+        DateTimeOffset EstimadaPara, Guid SentidoId, bool ParadaDestino,
+        // Candidato em sombra na mesma previsao; nulo com a flag desligada
+        // ou sem estrutura para estimar. DiaCaptura e o dia no Rio da
+        // captura, para a serie por dia do candidato.
+        DateTimeOffset? EstimadaCandidato = null, DateTimeOffset? EstimadaVies = null,
+        double FracaoDistanciaComTabela = 0, DateOnly DiaCaptura = default);
 
     // Ultima observacao do veiculo no fluxo de identidade, so para classificar
     // a expiracao. Mapa separado do de identidade para a regua desligada nao
@@ -202,6 +235,14 @@ public sealed class EtaShadowService(EtaShadowOptions options)
     private readonly Dictionary<(string, Guid), DateTimeOffset> _ultimaEstimativa = new();
     private readonly Dictionary<string, (bool ComSentido, DateTimeOffset Desde)> _identidade = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EstadoRegua> _regua = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<(DateOnly, string, string, string), AcumuladorDia> _candidatoDia = new();
+
+    private sealed class AcumuladorDia
+    {
+        public long Capturadas, Fechadas, SemDesfecho, Acerto2, Acerto5;
+        public long ComTabela, Fallback;
+        public double SomaErro, SomaAbs;
+    }
     private long _descartesOverflow;
     private volatile bool _paradoPorTeto;
     private readonly DateTimeOffset _iniciadoEm = DateTimeOffset.UtcNow;
@@ -323,9 +364,10 @@ public sealed class EtaShadowService(EtaShadowOptions options)
         return (tipo, faixa);
     }
 
-    private Acumulador Celula(string linha, string horizonte, string tipoDia, string faixa)
+    private Acumulador Celula(string linha, string horizonte, string tipoDia, string faixa,
+        string metodo = "atual")
     {
-        var chave = ("atual", linha, horizonte, tipoDia, faixa);
+        var chave = (metodo, linha, horizonte, tipoDia, faixa);
         if (!_celulas.TryGetValue(chave, out var celula))
             _celulas[chave] = celula = new Acumulador();
         return celula;
@@ -338,6 +380,45 @@ public sealed class EtaShadowService(EtaShadowOptions options)
             TimeZoneInfo.FindSystemTimeZoneById("America/Sao_Paulo"));
         var inicio = new DateTimeOffset(rio.Year, rio.Month, rio.Day, rio.Hour, 0, 0, rio.Offset);
         return inicio.ToUniversalTime();
+    }
+
+    // Dia no horario do Rio, para a serie por dia do candidato.
+    internal static DateOnly DiaRioDe(DateTimeOffset instante)
+    {
+        var rio = TimeZoneInfo.ConvertTime(instante,
+            TimeZoneInfo.FindSystemTimeZoneById("America/Sao_Paulo"));
+        return DateOnly.FromDateTime(rio.DateTime);
+    }
+
+    private AcumuladorDia Dia(DateOnly dia, string metodo, string linha, string horizonte)
+    {
+        var chave = (dia, metodo, linha, horizonte);
+        if (!_candidatoDia.TryGetValue(chave, out var acumulador))
+            _candidatoDia[chave] = acumulador = new AcumuladorDia();
+        return acumulador;
+    }
+
+    // Pontua uma estimativa em sombra (candidato ou vies) na celula do
+    // metodo e na serie por dia, no mesmo fechamento da previsao atual.
+    private void FecharSombra(Pendente pendente, string metodo, DateTimeOffset estimada,
+        DateTimeOffset cruzamento)
+    {
+        var erro = (cruzamento - estimada).TotalSeconds;
+        var celula = Celula(pendente.CodigoLinha, pendente.Horizonte,
+            pendente.TipoDia, pendente.Faixa, metodo);
+        celula.Fechadas++;
+        celula.SomaErro += erro;
+        celula.SomaAbs += Math.Abs(erro);
+        celula.SomaQuadrados += erro * erro;
+        if (Math.Abs(erro) <= 60) celula.Acerto1++;
+        if (Math.Abs(erro) <= 120) celula.Acerto2++;
+        if (Math.Abs(erro) <= 300) celula.Acerto5++;
+        var dia = Dia(pendente.DiaCaptura, metodo, pendente.CodigoLinha, pendente.Horizonte);
+        dia.Fechadas++;
+        dia.SomaErro += erro;
+        dia.SomaAbs += Math.Abs(erro);
+        if (Math.Abs(erro) <= 120) dia.Acerto2++;
+        if (Math.Abs(erro) <= 300) dia.Acerto5++;
     }
 
     private Acumulador Serie(DateTimeOffset instante, string linha, string horizonte)
@@ -397,6 +478,44 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 }
                 if (_ultimaEstimativa.Count >= options.MaxPendentes * 2) _ultimaEstimativa.Clear();
                 _ultimaEstimativa[chaveCaptura] = estimada;
+                // Candidato em sombra sobre a mesma previsao, so nas linhas
+                // piloto. Nao muda amostragem nem o numero exibido; sem
+                // estrutura carregada, a previsao segue sem candidato.
+                DateTimeOffset? estimadaCandidato = null;
+                DateTimeOffset? estimadaVies = null;
+                var fracaoComTabela = 0.0;
+                var diaCaptura = default(DateOnly);
+                if (options.CandidatoTrechos && trechos is not null
+                    && options.LinhasAmostradas.Contains(evento.CodigoLinha,
+                        StringComparer.OrdinalIgnoreCase)
+                    && trechos.Estimar(evento, agora, tipoDia, faixa) is { } candidato)
+                {
+                    estimadaCandidato = candidato.EstimadaPara;
+                    fracaoComTabela = candidato.FracaoDistanciaComTabela;
+                    diaCaptura = DiaRioDe(agora);
+                    Celula(evento.CodigoLinha, horizonte, tipoDia, faixa,
+                        "candidato_trechos").Capturadas++;
+                    var diaCandidato = Dia(diaCaptura, "candidato_trechos",
+                        evento.CodigoLinha, horizonte);
+                    diaCandidato.Capturadas++;
+                    // ComTabela: maioria da distancia precificada pela
+                    // tabela; o resto e fallback de velocidade padrao.
+                    if (fracaoComTabela >= 0.5) diaCandidato.ComTabela++;
+                    else diaCandidato.Fallback++;
+                    // A linha "atual" da serie por dia so conta previsao que
+                    // tambem teve candidato: comparacao nas mesmas previsoes.
+                    Dia(diaCaptura, "atual", evento.CodigoLinha, horizonte).Capturadas++;
+                    if (horizonteMin >= options.ViesHorizonteMinimoMinutos)
+                    {
+                        estimadaVies = agora.AddSeconds(
+                            (estimada - agora).TotalSeconds
+                            * options.ViesFatorHorizonteLongo);
+                        Celula(evento.CodigoLinha, horizonte, tipoDia, faixa,
+                            "vies_longe").Capturadas++;
+                        Dia(diaCaptura, "vies_longe", evento.CodigoLinha,
+                            horizonte).Capturadas++;
+                    }
+                }
                 if (_pendentes.Count >= options.MaxPendentes)
                 {
                     Interlocked.Increment(ref _descartesOverflow);
@@ -406,7 +525,8 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                     evento.CodigoLinha, horizonte, tipoDia, faixa, agora, estimada,
                     options.ReguaHonesta ? evento.SentidoId : Guid.Empty,
                     options.ReguaHonesta
-                        && evento.StationRole == PapeisEstacaoEvento.Destination));
+                        && evento.StationRole == PapeisEstacaoEvento.Destination,
+                    estimadaCandidato, estimadaVies, fracaoComTabela, diaCaptura));
             }
         }
     }
@@ -417,6 +537,9 @@ public sealed class EtaShadowService(EtaShadowOptions options)
     public void Fechar(IReadOnlyList<EventoViagem> eventos)
     {
         if (!options.Enabled) return;
+        // Trecho so com a coleta viva: parado por teto, a captura de trecho
+        // para junto; pendente ja capturado continua fechando e pontuando.
+        if (Ativo) trechos?.ObservarPassagens(eventos);
         var passagens = eventos.Where(e => e.Tipo == "PassagemParada"
             && e.OcorrenciaParadaPadraoId.HasValue && e.TimestampPassagem.HasValue).ToArray();
         if (passagens.Length == 0) return;
@@ -457,6 +580,20 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                         if (pendente.EstimadaPara >= inicio && pendente.EstimadaPara <= fim)
                             celula.DentroIntervalo++;
                     }
+                    if (pendente.EstimadaCandidato is { } estimadaCandidato)
+                    {
+                        FecharSombra(pendente, "candidato_trechos",
+                            estimadaCandidato, cruzamento);
+                        var diaAtual = Dia(pendente.DiaCaptura, "atual",
+                            pendente.CodigoLinha, pendente.Horizonte);
+                        diaAtual.Fechadas++;
+                        diaAtual.SomaErro += erro;
+                        diaAtual.SomaAbs += Math.Abs(erro);
+                        if (Math.Abs(erro) <= 120) diaAtual.Acerto2++;
+                        if (Math.Abs(erro) <= 300) diaAtual.Acerto5++;
+                    }
+                    if (pendente.EstimadaVies is { } estimadaVies)
+                        FecharSombra(pendente, "vies_longe", estimadaVies, cruzamento);
                 }
             }
         }
@@ -496,6 +633,22 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                         default:
                             celula.ExpiradasDesconhecida++; serie.ExpiradasDesconhecida++; break;
                     }
+                }
+                if (pendente.EstimadaCandidato is not null)
+                {
+                    Celula(pendente.CodigoLinha, pendente.Horizonte, pendente.TipoDia,
+                        pendente.Faixa, "candidato_trechos").SemDesfecho++;
+                    Dia(pendente.DiaCaptura, "candidato_trechos", pendente.CodigoLinha,
+                        pendente.Horizonte).SemDesfecho++;
+                    Dia(pendente.DiaCaptura, "atual", pendente.CodigoLinha,
+                        pendente.Horizonte).SemDesfecho++;
+                }
+                if (pendente.EstimadaVies is not null)
+                {
+                    Celula(pendente.CodigoLinha, pendente.Horizonte, pendente.TipoDia,
+                        pendente.Faixa, "vies_longe").SemDesfecho++;
+                    Dia(pendente.DiaCaptura, "vies_longe", pendente.CodigoLinha,
+                        pendente.Horizonte).SemDesfecho++;
                 }
                 _semDesfechoProcesso++;
                 _ultimaExpiracaoEm = agora;
@@ -662,6 +815,21 @@ public sealed class EtaShadowService(EtaShadowOptions options)
                 par.Value.ExpiradasDesconhecida,
                 (long[])par.Value.HistogramaPerda.Clone())).ToArray();
             _serie.Clear();
+            return resultado;
+        }
+    }
+
+    // Drena os deltas da serie por dia do candidato para gravacao em lote.
+    public IReadOnlyList<EtaCandidatoDiaPonto> DrenarCandidatoDia()
+    {
+        lock (_gate)
+        {
+            var resultado = _candidatoDia.Select(par => new EtaCandidatoDiaPonto(
+                par.Key.Item1, par.Key.Item2, par.Key.Item3, par.Key.Item4,
+                par.Value.Capturadas, par.Value.Fechadas, par.Value.SemDesfecho,
+                par.Value.SomaErro, par.Value.SomaAbs, par.Value.Acerto2,
+                par.Value.Acerto5, par.Value.ComTabela, par.Value.Fallback)).ToArray();
+            _candidatoDia.Clear();
             return resultado;
         }
     }

@@ -10,6 +10,13 @@ namespace NoPonto.Data.Repositories;
 public sealed record EtaShadowArmazenamento(
     long TamanhoBytes, long TotalCelulas, DateTimeOffset? UltimaAtualizacaoEm);
 
+// Foto da tabela de trechos para a leitura admin: registros agregados,
+// trechos distintos, observacoes somadas e tamanho fisico das tabelas
+// novas, que entra no mesmo teto de disco do shadow.
+public sealed record TrechosArmazenamento(
+    long Registros, long TrechosDistintos, long Observacoes,
+    long LinhasComTrecho, long TamanhoBytes, DateTimeOffset? UltimaAtualizacaoEm);
+
 public sealed class EtaShadowRepository(NpgsqlDataSource source)
 {
     public async Task GravarAsync(IReadOnlyList<EtaShadowCelula> celulas, CancellationToken ct)
@@ -230,7 +237,7 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
     public async Task<long> TamanhoBytesAsync(CancellationToken ct)
     {
         await using var command = source.CreateCommand(
-            "SELECT pg_total_relation_size('\"EtaShadowAgregados\"') + pg_total_relation_size('\"EtaShadowSerieHora\"')");
+            "SELECT pg_total_relation_size('\"EtaShadowAgregados\"') + pg_total_relation_size('\"EtaShadowSerieHora\"') + pg_total_relation_size('\"EtaTrechosAgregados\"') + pg_total_relation_size('\"EtaCandidatoSerieDia\"')");
         var valor = await command.ExecuteScalarAsync(ct);
         return valor is long tamanho ? tamanho : 0;
     }
@@ -239,7 +246,9 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
     {
         await using var command = source.CreateCommand("""
             SELECT pg_total_relation_size('"EtaShadowAgregados"')
-                 + pg_total_relation_size('"EtaShadowSerieHora"'), count(*),
+                 + pg_total_relation_size('"EtaShadowSerieHora"')
+                 + pg_total_relation_size('"EtaTrechosAgregados"')
+                 + pg_total_relation_size('"EtaCandidatoSerieDia"'), count(*),
                 extract(epoch FROM max("AtualizadoEmUtc"))
             FROM "EtaShadowAgregados"
             """);
@@ -252,9 +261,11 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
     }
 
     // Filtros opcionais da leitura admin; nulo nao filtra.
+    // Metodo padrao e o ETA atual: celulas do candidato e do vies moram na
+    // mesma tabela e nunca entram nos totais do atual sem pedido explicito.
     public async Task<IReadOnlyList<EtaShadowCelula>> ListarAsync(CancellationToken ct,
         string? linha = null, string? horizonte = null, string? tipoDia = null,
-        string? faixa = null)
+        string? faixa = null, string metodo = "atual")
     {
         await using var command = source.CreateCommand("""
             SELECT "Metodo","CodigoLinha","Horizonte","TipoDia","Faixa","Capturadas",
@@ -265,7 +276,8 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 "ExpiradasIdentidade","ExpiradasSentido","ExpiradasTerminal",
                 "ExpiradasFimServico","ExpiradasDesconhecida","HistogramaPerdaIdentidade"
             FROM "EtaShadowAgregados"
-            WHERE (@linha IS NULL OR "CodigoLinha" = @linha)
+            WHERE "Metodo" = @metodo
+              AND (@linha IS NULL OR "CodigoLinha" = @linha)
               AND (@horizonte IS NULL OR "Horizonte" = @horizonte)
               AND (@tipoDia IS NULL OR "TipoDia" = @tipoDia)
               AND (@faixa IS NULL OR "Faixa" = @faixa)
@@ -274,6 +286,7 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
             """);
         // Parametro nulo precisa de tipo declarado: sem isso o Postgres nao
         // infere o tipo no filtro opcional e recusa com 42P08.
+        command.Parameters.AddWithValue("metodo", metodo);
         command.Parameters.Add(ParametroTexto("linha", linha));
         command.Parameters.Add(ParametroTexto("horizonte", horizonte));
         command.Parameters.Add(ParametroTexto("tipoDia", tipoDia));
@@ -293,6 +306,203 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 reader.GetInt64(24), reader.GetInt64(25), reader.GetInt64(26),
                 reader.GetFieldValue<long[]>(27)));
         return resultado;
+    }
+
+
+    // Grava os deltas da tabela de trechos, aditivo como os agregados.
+    public async Task GravarTrechosAsync(IReadOnlyList<TrechoAgregado> trechos, CancellationToken ct)
+    {
+        if (trechos.Count == 0) return;
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        foreach (var trecho in trechos)
+        {
+            await using var command = new NpgsqlCommand("""
+                INSERT INTO "EtaTrechosAgregados" (
+                    "CodigoLinha","SentidoId","PadraoVersaoId","OcorrenciaOrigemId",
+                    "OcorrenciaDestinoId","TipoDia","Faixa","Contagem","SomaSegundos",
+                    "SomaQuadradosSegundos","AtualizadoEmUtc")
+                VALUES (@linha,@sentido,@versao,@origem,@destino,@tipoDia,@faixa,
+                    @contagem,@soma,@somaQuadrados,now())
+                ON CONFLICT ("CodigoLinha","SentidoId","PadraoVersaoId",
+                    "OcorrenciaOrigemId","OcorrenciaDestinoId","TipoDia","Faixa")
+                DO UPDATE SET
+                    "Contagem"="EtaTrechosAgregados"."Contagem"+EXCLUDED."Contagem",
+                    "SomaSegundos"="EtaTrechosAgregados"."SomaSegundos"+EXCLUDED."SomaSegundos",
+                    "SomaQuadradosSegundos"="EtaTrechosAgregados"."SomaQuadradosSegundos"+EXCLUDED."SomaQuadradosSegundos",
+                    "AtualizadoEmUtc"=now()
+                """, connection, transaction);
+            command.Parameters.AddWithValue("linha", trecho.CodigoLinha);
+            command.Parameters.AddWithValue("sentido", trecho.SentidoId);
+            command.Parameters.AddWithValue("versao", trecho.PadraoVersaoId);
+            command.Parameters.AddWithValue("origem", trecho.OcorrenciaOrigemId);
+            command.Parameters.AddWithValue("destino", trecho.OcorrenciaDestinoId);
+            command.Parameters.AddWithValue("tipoDia", trecho.TipoDia);
+            command.Parameters.AddWithValue("faixa", trecho.Faixa);
+            command.Parameters.AddWithValue("contagem", trecho.Contagem);
+            command.Parameters.AddWithValue("soma", trecho.SomaSegundos);
+            command.Parameters.AddWithValue("somaQuadrados", trecho.SomaQuadradosSegundos);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+    }
+
+    // Tabela de trechos gravada, para o candidato nascer sabendo o que a
+    // coleta ja aprendeu antes do restart. Limitada pelo teto de memoria.
+    public async Task<IReadOnlyList<TrechoAgregado>> ListarTrechosAsync(
+        int limite, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT "CodigoLinha","SentidoId","PadraoVersaoId","OcorrenciaOrigemId",
+                "OcorrenciaDestinoId","TipoDia","Faixa","Contagem","SomaSegundos",
+                "SomaQuadradosSegundos"
+            FROM "EtaTrechosAgregados"
+            ORDER BY "CodigoLinha","TipoDia","Faixa"
+            LIMIT @limite
+            """);
+        command.Parameters.AddWithValue("limite", limite);
+        var resultado = new List<TrechoAgregado>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            resultado.Add(new TrechoAgregado(
+                reader.GetString(0), reader.GetGuid(1), reader.GetGuid(2),
+                reader.GetGuid(3), reader.GetGuid(4), reader.GetString(5),
+                reader.GetString(6), reader.GetInt64(7), reader.GetDouble(8),
+                reader.GetDouble(9)));
+        return resultado;
+    }
+
+    public async Task<TrechosArmazenamento> TrechosArmazenamentoAsync(CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT count(*),
+                count(DISTINCT ("CodigoLinha","SentidoId","PadraoVersaoId",
+                    "OcorrenciaOrigemId","OcorrenciaDestinoId")),
+                coalesce(sum("Contagem"),0), count(DISTINCT "CodigoLinha"),
+                pg_total_relation_size('"EtaTrechosAgregados"')
+                    + pg_total_relation_size('"EtaCandidatoSerieDia"'),
+                extract(epoch FROM max("AtualizadoEmUtc"))
+            FROM "EtaTrechosAgregados"
+            """);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        await reader.ReadAsync(ct);
+        return new TrechosArmazenamento(
+            reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2),
+            reader.GetInt64(3), reader.GetInt64(4),
+            reader.IsDBNull(5) ? null
+                : DateTimeOffset.FromUnixTimeSeconds((long)reader.GetDouble(5)));
+    }
+
+    // Grava os deltas da serie por dia do candidato, aditivo.
+    public async Task GravarCandidatoDiaAsync(
+        IReadOnlyList<EtaCandidatoDiaPonto> pontos, CancellationToken ct)
+    {
+        if (pontos.Count == 0) return;
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        foreach (var ponto in pontos)
+        {
+            await using var command = new NpgsqlCommand("""
+                INSERT INTO "EtaCandidatoSerieDia" (
+                    "Dia","Metodo","CodigoLinha","Horizonte","Capturadas","Fechadas",
+                    "SemDesfecho","SomaErroSegundos","SomaErroAbsolutoSegundos",
+                    "Acerto2Min","Acerto5Min","ComTabela","Fallback","AtualizadoEmUtc")
+                VALUES (@dia,@metodo,@linha,@horizonte,@capturadas,@fechadas,
+                    @semDesfecho,@somaErro,@somaAbs,@acerto2,@acerto5,@comTabela,
+                    @fallback,now())
+                ON CONFLICT ("Dia","Metodo","CodigoLinha","Horizonte") DO UPDATE SET
+                    "Capturadas"="EtaCandidatoSerieDia"."Capturadas"+EXCLUDED."Capturadas",
+                    "Fechadas"="EtaCandidatoSerieDia"."Fechadas"+EXCLUDED."Fechadas",
+                    "SemDesfecho"="EtaCandidatoSerieDia"."SemDesfecho"+EXCLUDED."SemDesfecho",
+                    "SomaErroSegundos"="EtaCandidatoSerieDia"."SomaErroSegundos"+EXCLUDED."SomaErroSegundos",
+                    "SomaErroAbsolutoSegundos"="EtaCandidatoSerieDia"."SomaErroAbsolutoSegundos"+EXCLUDED."SomaErroAbsolutoSegundos",
+                    "Acerto2Min"="EtaCandidatoSerieDia"."Acerto2Min"+EXCLUDED."Acerto2Min",
+                    "Acerto5Min"="EtaCandidatoSerieDia"."Acerto5Min"+EXCLUDED."Acerto5Min",
+                    "ComTabela"="EtaCandidatoSerieDia"."ComTabela"+EXCLUDED."ComTabela",
+                    "Fallback"="EtaCandidatoSerieDia"."Fallback"+EXCLUDED."Fallback",
+                    "AtualizadoEmUtc"=now()
+                """, connection, transaction);
+            command.Parameters.AddWithValue("dia", ponto.Dia);
+            command.Parameters.AddWithValue("metodo", ponto.Metodo);
+            command.Parameters.AddWithValue("linha", ponto.CodigoLinha);
+            command.Parameters.AddWithValue("horizonte", ponto.Horizonte);
+            command.Parameters.AddWithValue("capturadas", ponto.Capturadas);
+            command.Parameters.AddWithValue("fechadas", ponto.Fechadas);
+            command.Parameters.AddWithValue("semDesfecho", ponto.SemDesfecho);
+            command.Parameters.AddWithValue("somaErro", ponto.SomaErroSegundos);
+            command.Parameters.AddWithValue("somaAbs", ponto.SomaErroAbsolutoSegundos);
+            command.Parameters.AddWithValue("acerto2", ponto.Acerto2Min);
+            command.Parameters.AddWithValue("acerto5", ponto.Acerto5Min);
+            command.Parameters.AddWithValue("comTabela", ponto.ComTabela);
+            command.Parameters.AddWithValue("fallback", ponto.Fallback);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+    }
+
+    // Serie por dia da comparacao, com filtro opcional de linha.
+    public async Task<IReadOnlyList<EtaCandidatoDiaPonto>> ListarCandidatoDiaAsync(
+        DateOnly desde, CancellationToken ct, string? linha = null)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT "Dia","Metodo","CodigoLinha","Horizonte","Capturadas","Fechadas",
+                "SemDesfecho","SomaErroSegundos","SomaErroAbsolutoSegundos",
+                "Acerto2Min","Acerto5Min","ComTabela","Fallback"
+            FROM "EtaCandidatoSerieDia"
+            WHERE "Dia" >= @desde
+              AND (@linha IS NULL OR "CodigoLinha" = @linha)
+            ORDER BY "Dia","Metodo","CodigoLinha","Horizonte"
+            LIMIT 20000
+            """);
+        command.Parameters.AddWithValue("desde", desde);
+        command.Parameters.Add(ParametroTexto("linha", linha));
+        var resultado = new List<EtaCandidatoDiaPonto>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            resultado.Add(new EtaCandidatoDiaPonto(
+                reader.GetFieldValue<DateOnly>(0), reader.GetString(1),
+                reader.GetString(2), reader.GetString(3), reader.GetInt64(4),
+                reader.GetInt64(5), reader.GetInt64(6), reader.GetDouble(7),
+                reader.GetDouble(8), reader.GetInt64(9), reader.GetInt64(10),
+                reader.GetInt64(11), reader.GetInt64(12)));
+        return resultado;
+    }
+
+    // Estrutura das versoes atuais das linhas piloto, para o candidato
+    // somar trechos sem consulta no caminho da captura. Poucas milhares de
+    // linhas; recarregada pelo worker em cadencia baixa.
+    public async Task<IReadOnlyList<EstruturaPadraoTrechos>> CarregarEstruturaPilotoAsync(
+        IReadOnlyList<string> codigosLinha, CancellationToken ct)
+    {
+        if (codigosLinha.Count == 0) return [];
+        await using var command = source.CreateCommand("""
+            SELECT v."Id", v."ComprimentoMetros", o."Id", o."Ordem",
+                o."PosicaoTracado", o."DistanciaAcumuladaMetros"
+            FROM "OcorrenciasParadasPadroes" o
+            JOIN "PadroesVersoes" v ON v."Id" = o."PadraoVersaoId"
+            JOIN "PadroesOperacionais" p ON p."Id" = v."PadraoOperacionalId"
+            JOIN "Sentidos" s ON s."Id" = p."SentidoId"
+            JOIN "Linhas" l ON l."Id" = s."LinhaId"
+            WHERE upper(l."Codigo") = ANY(@codigos)
+              AND (p."VersaoAtualId" = v."Id" OR v."PublicadoEmUtc" IS NOT NULL)
+            ORDER BY v."Id", o."PosicaoTracado", o."Ordem"
+            LIMIT 50000
+            """);
+        command.Parameters.AddWithValue("codigos",
+            codigosLinha.Select(c => c.ToUpperInvariant()).ToArray());
+        var porVersao = new Dictionary<Guid, (double Comprimento, List<OcorrenciaEstruturaTrechos> Ocorrencias)>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var versao = reader.GetGuid(0);
+            if (!porVersao.TryGetValue(versao, out var entrada))
+                porVersao[versao] = entrada = (reader.GetDouble(1), []);
+            entrada.Ocorrencias.Add(new OcorrenciaEstruturaTrechos(
+                reader.GetGuid(2), reader.GetInt32(3), reader.GetDouble(4),
+                reader.GetDouble(5)));
+        }
+        return porVersao.Select(par => new EstruturaPadraoTrechos(
+            par.Key, par.Value.Comprimento, par.Value.Ocorrencias)).ToArray();
     }
 
     private static NpgsqlParameter ParametroTexto(string nome, string? valor) => new()

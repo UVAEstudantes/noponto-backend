@@ -8,9 +8,11 @@ namespace NoPonto.Application.Services.BackgroundServices;
 // Flush em lote dos agregados do shadow, expiracao de pendentes e teto de
 // disco. Desligado por padrao; ligado, acorda uma vez por minuto.
 public sealed class EtaShadowWorker(EtaShadowService shadow, EtaShadowRepository repository,
-    ILogger<EtaShadowWorker> logger) : BackgroundService
+    ILogger<EtaShadowWorker> logger, TrechosEtaService? trechos = null) : BackgroundService
 {
     private DateTimeOffset _proximoResumo = DateTimeOffset.MinValue;
+    private bool _trechosCarregados;
+    private DateTimeOffset _proximaEstrutura = DateTimeOffset.MinValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -27,6 +29,33 @@ public sealed class EtaShadowWorker(EtaShadowService shadow, EtaShadowRepository
                 var serie = shadow.DrenarSerie();
                 if (serie.Count > 0)
                     await repository.GravarSerieAsync(serie, stoppingToken);
+                // Trechos e candidato: carga inicial da tabela e da estrutura
+                // piloto fora do caminho quente, deltas no mesmo flush e no
+                // mesmo teto de disco. Flags desligadas, nada disso roda.
+                if (trechos is not null
+                    && (shadow.Options.CapturaTrechos || shadow.Options.CandidatoTrechos))
+                {
+                    if (!_trechosCarregados)
+                    {
+                        trechos.CarregarTabela(await repository.ListarTrechosAsync(
+                            shadow.Options.MaxTrechosMemoria, stoppingToken),
+                            DateTimeOffset.UtcNow);
+                        _trechosCarregados = true;
+                    }
+                    if (DateTimeOffset.UtcNow >= _proximaEstrutura)
+                    {
+                        trechos.CarregarEstrutura(
+                            await repository.CarregarEstruturaPilotoAsync(
+                                shadow.Options.LinhasAmostradas, stoppingToken));
+                        _proximaEstrutura = DateTimeOffset.UtcNow.AddHours(1);
+                    }
+                    var deltasTrecho = trechos.DrenarDeltas();
+                    if (deltasTrecho.Count > 0)
+                        await repository.GravarTrechosAsync(deltasTrecho, stoppingToken);
+                    var candidatoDia = shadow.DrenarCandidatoDia();
+                    if (candidatoDia.Count > 0)
+                        await repository.GravarCandidatoDiaAsync(candidatoDia, stoppingToken);
+                }
                 await repository.PodarSerieAsync(shadow.Options.SerieRetencaoDias, stoppingToken);
                 var tamanho = await repository.TamanhoBytesAsync(stoppingToken);
                 shadow.RegistrarFlush(DateTimeOffset.UtcNow, celulas.Count, tamanho);

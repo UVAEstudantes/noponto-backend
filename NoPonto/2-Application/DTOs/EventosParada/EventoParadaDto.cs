@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace NoPonto.Application.EventosParada;
 
 public static class TiposEventoParada
@@ -50,7 +52,10 @@ public sealed record EventoParadaDto(
     Guid? ScheduledStopId = null,
     string? DestinationName = null,
     string? LineName = null,
-    DateTimeOffset? PredictionValidUntilUtc = null);
+    DateTimeOffset? PredictionValidUntilUtc = null,
+    // Progresso do veiculo no tracado, so para o candidato de ETA em
+    // sombra somar os trechos restantes. Fora do contrato HTTP.
+    [property: JsonIgnore] double? PosicaoNaRotaVeiculo = null);
 
 public interface IEventosParadaService
 {
