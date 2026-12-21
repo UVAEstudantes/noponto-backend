@@ -627,6 +627,17 @@ if (etaShadowOptions.Enabled && !etaShadowOptions.Valid())
 }
 builder.Services.AddSingleton(etaShadowOptions);
 builder.Services.AddSingleton<EtaShadowService>();
+// Memoria do veiculo em sombra: mesma regra do shadow, configuracao
+// invalida desliga a observacao, nunca a API. Desligada por padrao.
+var memoriaVeiculoOptions = builder.Configuration.GetSection("MemoriaVeiculo").Get<MemoriaVeiculoOptions>() ?? new();
+if (memoriaVeiculoOptions.Enabled && !memoriaVeiculoOptions.Valid())
+{
+    Console.Error.WriteLine("MemoriaVeiculo disabled: invalid limits/configuration.");
+    memoriaVeiculoOptions.ConfiguracaoInvalida = true;
+    memoriaVeiculoOptions.Enabled = false;
+}
+builder.Services.AddSingleton(memoriaVeiculoOptions);
+builder.Services.AddSingleton<MemoriaVeiculoShadowService>();
 builder.Services.AddSingleton<EtaShadowRepository>();
 builder.Services.AddHostedService<EtaShadowWorker>();
 builder.Services.AddHostedService<EtaShadowColetaWorker>();

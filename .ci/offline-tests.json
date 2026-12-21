@@ -32,6 +32,7 @@
     "NoPonto.Tests.PhysicalEtaIntermittenceTests",
     "NoPonto.Tests.PhysicalEtaMvpTests",
     "NoPonto.Tests.EtaShadowTests",
+    "NoPonto.Tests.MemoriaVeiculoShadowTests",
     "NoPonto.Tests.PhysicalEtaSelectedStopTests",
     "NoPonto.Tests.PhysicalEtaCausalDiagnosticsTests",
     "NoPonto.Tests.TremRealtime.TremRealtimePhase4ATests",
