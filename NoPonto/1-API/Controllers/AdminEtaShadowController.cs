@@ -254,6 +254,98 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
             EtaShadowRegua.BordasPerdaIdentidadeSegundos, porHora));
     }
 
+    // Teto de celulas da leitura de trechos: linha piloto tem ~100 trechos
+    // x 3 tipos de dia x 6 faixas, bem abaixo disso. O teto existe para a
+    // resposta nunca crescer sem limite no servidor caseiro.
+    internal const int MaxCelulasTrechos = 5000;
+
+    /// <summary>Tempo medio de trecho entre paradas de um sentido, para o mapa.</summary>
+    /// <param name="linha">Codigo da linha, ex.: 838.</param>
+    /// <param name="sentidoId">Sentido da linha, como em /admin/estrutura.</param>
+    /// <param name="padraoVersaoId">Versao do padrao do sentido.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
+    [HttpGet("trechos")]
+    [ProducesResponseType<EtaShadowTrechosMapaDto>(200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<EtaShadowTrechosMapaDto>> Trechos(
+        [FromQuery] string? linha, [FromQuery] string? sentidoId,
+        [FromQuery] string? padraoVersaoId, CancellationToken ct)
+    {
+        var codigo = Limpar(linha);
+        if (codigo is null || codigo.Length > 20)
+            return BadRequest(new
+            {
+                mensagem = "linha e obrigatoria e deve ter no maximo 20 caracteres, ex.: linha=838."
+            });
+        if (!Guid.TryParse(sentidoId, out var sentido) || sentido == Guid.Empty)
+            return BadRequest(new
+            {
+                mensagem = "sentidoId e obrigatorio e deve ser um guid valido."
+            });
+        if (!Guid.TryParse(padraoVersaoId, out var versao) || versao == Guid.Empty)
+            return BadRequest(new
+            {
+                mensagem = "padraoVersaoId e obrigatorio e deve ser um guid valido."
+            });
+
+        // Uma chamada devolve todas as celulas tipo de dia x faixa do
+        // sentido; trecho sem observacao simplesmente nao vem. Pede teto
+        // + 1 para dizer se a resposta truncou em vez de cortar em silencio.
+        var celulas = await repository.ListarTrechosDoSentidoAsync(
+            codigo, sentido, versao, MaxCelulasTrechos + 1, ct);
+        var truncado = celulas.Count > MaxCelulasTrechos;
+        var trechos = OrdenarTrechos(celulas.Take(MaxCelulasTrechos)
+            .Select(TrechoMapaDto.De).ToArray());
+        var estado = shadow.Estado();
+        var (ativo, habilitado, motivo) = EstadoCapturaTrechos(
+            shadow.Options, estado);
+        return Ok(new EtaShadowTrechosMapaDto(
+            DateTimeOffset.UtcNow, ativo, habilitado, motivo,
+            codigo, sentido, versao, trechos.Count, truncado, trechos));
+    }
+
+    // Ativo e a captura de trechos rodando agora; habilitado e so a flag.
+    // O motivo nomeia a primeira causa: flag de trechos desligada nao
+    // aparece no estado geral do shadow, entao entra aqui.
+    internal static (bool Ativo, bool Habilitado, string? MotivoInativo)
+        EstadoCapturaTrechos(EtaShadowOptions opcoes, EtaShadowEstadoProcesso estado)
+    {
+        var habilitado = opcoes.CapturaTrechos;
+        var ativo = habilitado && estado.Ativo;
+        var motivo = ativo ? null
+            : !habilitado ? "captura_trechos_desligada"
+            : estado.MotivoInativo ?? "inativo";
+        return (ativo, habilitado, motivo);
+    }
+
+    private static readonly string[] OrdemTiposDia = ["util", "sabado", "domingo"];
+    private static readonly string[] OrdemFaixas =
+        ["madrugada", "pico_manha", "manha", "tarde", "pico_tarde", "noite"];
+
+    // Ordem do itinerario primeiro (sem ordem conhecida vai para o fim),
+    // depois tipo de dia e faixa na ordem do dia. A consulta ja ordena
+    // assim para o corte no teto ser deterministico; repetir aqui mantem
+    // o contrato mesmo se a consulta mudar.
+    internal static IReadOnlyList<TrechoMapaDto> OrdenarTrechos(
+        IReadOnlyList<TrechoMapaDto> trechos)
+    {
+        static int Indice(string[] ordem, string valor)
+        {
+            var indice = Array.IndexOf(ordem, valor);
+            return indice < 0 ? ordem.Length : indice;
+        }
+        return trechos
+            .OrderBy(t => t.OrdemOrigem ?? int.MaxValue)
+            .ThenBy(t => t.OrdemDestino ?? int.MaxValue)
+            .ThenBy(t => Indice(OrdemTiposDia, t.TipoDia))
+            .ThenBy(t => Indice(OrdemFaixas, t.Faixa))
+            .ThenBy(t => t.OcorrenciaOrigemId)
+            .ThenBy(t => t.OcorrenciaDestinoId)
+            .ToArray();
+    }
+
     private static double? Minutos(double? segundos) =>
         segundos.HasValue ? Math.Round(segundos.Value / 60.0, 2) : null;
 
@@ -601,4 +693,62 @@ public sealed record TrechosDto(
         estado?.EstimativasCandidatoProcesso ?? 0,
         estado?.EstimativasSemEstruturaProcesso ?? 0,
         estado?.UltimaCargaEm);
+}
+
+// Leitura dos trechos de um sentido para o mapa do painel: todas as
+// celulas tipo de dia x faixa numa resposta so. Tracado e paradas nao vem
+// daqui; a tela reaproveita /admin/estrutura e casa pela ocorrencia.
+public sealed record EtaShadowTrechosMapaDto(
+    DateTimeOffset GeradoEm, bool Ativo, bool Habilitado, string? MotivoInativo,
+    string Linha, Guid SentidoId, Guid PadraoVersaoId,
+    int TotalCelulas, bool Truncado, IReadOnlyList<TrechoMapaDto> Trechos);
+
+// Uma celula agregada: tempo medio observado entre as duas paradas
+// consecutivas naquela faixa. Desvio padrao populacional derivado da soma
+// de quadrados gravada. Distancia e velocidade vem da estrutura da versao
+// quando as ocorrencias ainda existem; sem estrutura, vem nulas e a tela
+// usa a distancia acumulada dela. Ausencia de celula e "sem dado".
+public sealed record TrechoMapaDto(
+    Guid OcorrenciaOrigemId, Guid OcorrenciaDestinoId,
+    Guid? ParadaOrigemId, Guid? ParadaDestinoId,
+    int? OrdemOrigem, int? OrdemDestino,
+    string TipoDia, string Faixa, long Contagem,
+    double TempoMedioSegundos, double? DesvioPadraoSegundos,
+    double? DistanciaMetros, double? VelocidadeMediaKmh)
+{
+    public static TrechoMapaDto De(TrechoAgregadoLeitura celula)
+    {
+        var media = celula.SomaSegundos / celula.Contagem;
+        // Variancia populacional: E[x2] - media2. O max com zero protege
+        // de negativo minusculo por arredondamento de ponto flutuante.
+        var variancia = Math.Max(0,
+            celula.SomaQuadradosSegundos / celula.Contagem - media * media);
+        var distancia = CalcularDistanciaMetros(celula);
+        return new TrechoMapaDto(
+            celula.OcorrenciaOrigemId, celula.OcorrenciaDestinoId,
+            celula.ParadaOrigemId, celula.ParadaDestinoId,
+            celula.OrdemOrigem, celula.OrdemDestino,
+            celula.TipoDia, celula.Faixa, celula.Contagem,
+            Math.Round(media, 2), Math.Round(Math.Sqrt(variancia), 2),
+            distancia.HasValue ? Math.Round(distancia.Value, 1) : null,
+            distancia is > 0 && media > 0
+                ? Math.Round(distancia.Value / media * 3.6, 2) : null);
+    }
+
+    // Mesma regra do candidato: diferenca da distancia acumulada, com a
+    // posicao no tracado x comprimento como reserva quando a acumulada
+    // nao anda (estrutura antiga ou trecho de volta de linha circular).
+    private static double? CalcularDistanciaMetros(TrechoAgregadoLeitura celula)
+    {
+        if (celula.DistanciaAcumuladaOrigemMetros is { } origem
+            && celula.DistanciaAcumuladaDestinoMetros is { } destino
+            && destino - origem > 0)
+            return destino - origem;
+        if (celula.PosicaoTracadoOrigem is { } posicaoOrigem
+            && celula.PosicaoTracadoDestino is { } posicaoDestino
+            && celula.ComprimentoPadraoMetros is > 0
+            && (posicaoDestino - posicaoOrigem) * celula.ComprimentoPadraoMetros > 0)
+            return (posicaoDestino - posicaoOrigem) * celula.ComprimentoPadraoMetros.Value;
+        return null;
+    }
 }

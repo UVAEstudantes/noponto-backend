@@ -45,7 +45,8 @@
     "NoPonto.Tests.AdminEstruturaTests",
     "NoPonto.Tests.DeployMigrationsCommandTests",
     "NoPonto.Tests.AppVersaoAnunciadaTests",
-    "NoPonto.Tests.TrechosEtaTests"
+    "NoPonto.Tests.TrechosEtaTests",
+    "NoPonto.Tests.AdminEtaShadowTrechosTests"
   ],
   "excluded_methods": [
     "NoPonto.Tests.GpsMatchingDiagnosticsTests.DeterministicAggregationReplay_MeasuresIncrementalCostOnly"
