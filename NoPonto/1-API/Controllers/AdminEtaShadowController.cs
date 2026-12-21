@@ -38,7 +38,8 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
             new AmostragemDto(shadow.Options.LinhasAmostradas,
                 shadow.Options.AmostraOutrasLinhasPercentual,
                 shadow.Options.IntervaloCapturaSegundos,
-                shadow.Options.HorizonteMaximoMinutos),
+                shadow.Options.HorizonteMaximoMinutos,
+                shadow.Options.ReguaHonesta),
             ColetaAutomaticaDto.De(estado, shadow.Options),
             EtaShadowTotais.De(celulas),
             PorLinha(celulas), PorHorizonte(celulas)));
@@ -71,6 +72,12 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
             totais.Acerto2MinPercentual, totais.Acerto5MinPercentual,
             totais.SaltosAcima5MinPercentual,
             totais.PerdasIdentidade, totais.SegundosInvisivel,
+            shadow.Options.ReguaHonesta, totais.ExpiradasClassificadas,
+            totais.ExpiradasIdentidade, totais.ExpiradasSentido,
+            totais.ExpiradasTerminal, totais.ExpiradasFimServico,
+            totais.ExpiradasDesconhecida, totais.PerdasIdentidadeRecuperadas,
+            totais.HistogramaPerdaIdentidade,
+            totais.BordasHistogramaPerdaIdentidadeSegundos,
             PorHorizonte(celulas)
                 .Where(r => OrdemHorizontes.Take(5).Contains(r.Chave))
                 .Select(r => new ResumoHorizonteDto(r.Chave, r.Totais.Capturadas,
@@ -194,6 +201,13 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
                 var fechadas = g.Sum(p => p.Fechadas);
                 var semDesfecho = g.Sum(p => p.SemDesfecho);
                 var perdas = g.Sum(p => p.PerdasIdentidade);
+                var histogramaPerda = EtaShadowRegua.HistogramaVazio();
+                foreach (var ponto in g)
+                {
+                    var parcial = EtaShadowRegua.Normalizar(ponto.HistogramaPerdaIdentidade);
+                    for (var i = 0; i < histogramaPerda.Length; i++)
+                        histogramaPerda[i] += parcial[i];
+                }
                 return new SerieHoraDto(
                     g.Key, capturadas, semPrevisao, fechadas, semDesfecho,
                     capturadas + semPrevisao > 0
@@ -207,6 +221,10 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
                     g.Sum(p => p.SaltosAcima5Min), g.Sum(p => p.ComparacoesSalto),
                     g.Sum(p => p.AtualizacoesSemSentido), perdas,
                     Math.Round(g.Sum(p => p.SegundosInvisivel), 1),
+                    g.Sum(p => p.ExpiradasIdentidade), g.Sum(p => p.ExpiradasSentido),
+                    g.Sum(p => p.ExpiradasTerminal), g.Sum(p => p.ExpiradasFimServico),
+                    g.Sum(p => p.ExpiradasDesconhecida), histogramaPerda.Sum(),
+                    histogramaPerda,
                     // Balde recente ainda recebe fechamentos e expiracoes.
                     g.Key > DateTimeOffset.UtcNow.AddMinutes(
                         -(shadow.Options.HorizonteMaximoMinutos
@@ -214,7 +232,8 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
             })
             .ToArray();
         return Ok(new EtaShadowSerieDto(DateTimeOffset.UtcNow, Limpar(linha),
-            Limpar(horizonte), dias, porHora));
+            Limpar(horizonte), dias, shadow.Options.ReguaHonesta,
+            EtaShadowRegua.BordasPerdaIdentidadeSegundos, porHora));
     }
 
     private static double? Minutos(double? segundos) =>
@@ -276,13 +295,14 @@ public sealed record EstadoDto(
     bool ParadoPorTeto, string? MotivoInativo, long CapturadasDesdeInicio,
     long SemPrevisaoDesdeInicio, long FechadasDesdeInicio, long SemDesfechoDesdeInicio,
     DateTimeOffset? UltimaCapturaEm, DateTimeOffset? UltimoFechamentoEm,
-    DateTimeOffset? UltimaExpiracaoEm, DateTimeOffset? UltimaObservacaoIdentidadeEm)
+    DateTimeOffset? UltimaExpiracaoEm, DateTimeOffset? UltimaObservacaoIdentidadeEm,
+    bool ReguaHonesta)
 {
-    public static EstadoDto De(EtaShadowEstadoProcesso e, EtaShadowOptions _) => new(
+    public static EstadoDto De(EtaShadowEstadoProcesso e, EtaShadowOptions opcoes) => new(
         e.IniciadoEm, e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.ParadoPorTeto,
         e.MotivoInativo, e.CapturadasProcesso, e.SemPrevisaoProcesso, e.FechadasProcesso,
         e.SemDesfechoProcesso, e.UltimaCapturaEm, e.UltimoFechamentoEm,
-        e.UltimaExpiracaoEm, e.UltimaObservacaoIdentidadeEm);
+        e.UltimaExpiracaoEm, e.UltimaObservacaoIdentidadeEm, opcoes.ReguaHonesta);
 }
 
 public sealed record MemoriaDto(
@@ -320,7 +340,7 @@ public sealed record ArmazenamentoDto(
 
 public sealed record AmostragemDto(
     string[] LinhasSempreAmostradas, int AmostraOutrasLinhasPercentual,
-    int IntervaloCapturaSegundos, int HorizonteMaximoMinutos);
+    int IntervaloCapturaSegundos, int HorizonteMaximoMinutos, bool ReguaHonesta);
 
 public sealed record ResumoChaveDto(string Chave, int Celulas, EtaShadowTotais Totais);
 
@@ -337,6 +357,11 @@ public sealed record EtaShadowResumoDto(
     double? ErroAbsolutoMedioMinutos, double? Acerto2MinPercentual,
     double? Acerto5MinPercentual, double? SaltosAcima5MinPercentual,
     long PerdasIdentidade, double SegundosInvisivel,
+    bool ReguaHonesta, long ExpiradasClassificadas, long ExpiradasIdentidade,
+    long ExpiradasSentido, long ExpiradasTerminal, long ExpiradasFimServico,
+    long ExpiradasDesconhecida, long PerdasIdentidadeRecuperadas,
+    long[]? HistogramaPerdaIdentidade,
+    double[]? BordasHistogramaPerdaIdentidadeSegundos,
     IReadOnlyList<ResumoHorizonteDto> PorHorizonte,
     IReadOnlyList<ResumoLinhaDto> LinhasComMaisAmostra);
 
@@ -369,7 +394,10 @@ public sealed record CelulaDto(
     double? Acerto5MinPercentual, long DentroIntervaloIncerteza,
     long SaltosAcima3Min, long SaltosAcima5Min, long ComparacoesSalto,
     double? SaltosAcima5MinPercentual, long AtualizacoesSemSentido,
-    long PerdasIdentidade, double SegundosInvisivel)
+    long PerdasIdentidade, double SegundosInvisivel,
+    long ExpiradasIdentidade, long ExpiradasSentido, long ExpiradasTerminal,
+    long ExpiradasFimServico, long ExpiradasDesconhecida,
+    long[] HistogramaPerdaIdentidade)
 {
     public static CelulaDto De(EtaShadowCelula c)
     {
@@ -385,7 +413,10 @@ public sealed record CelulaDto(
             totais.Acerto2MinPercentual, totais.Acerto5MinPercentual,
             c.DentroIntervaloIncerteza, c.SaltosAcima3Min, c.SaltosAcima5Min,
             c.ComparacoesSalto, totais.SaltosAcima5MinPercentual,
-            c.AtualizacoesSemSentido, c.PerdasIdentidade, c.SegundosInvisivel);
+            c.AtualizacoesSemSentido, c.PerdasIdentidade, c.SegundosInvisivel,
+            c.ExpiradasIdentidade, c.ExpiradasSentido, c.ExpiradasTerminal,
+            c.ExpiradasFimServico, c.ExpiradasDesconhecida,
+            EtaShadowRegua.Normalizar(c.HistogramaPerdaIdentidade));
     }
 }
 
@@ -406,8 +437,13 @@ public sealed record SerieHoraDto(
     double? ErroAbsolutoMedioMinutos, double? P90ErroAbsolutoMinutos,
     double? Acerto5MinPercentual, long SaltosAcima5Min, long ComparacoesSalto,
     long AtualizacoesSemSentido, long PerdasIdentidade, double SegundosInvisivel,
+    long ExpiradasIdentidade, long ExpiradasSentido, long ExpiradasTerminal,
+    long ExpiradasFimServico, long ExpiradasDesconhecida,
+    long PerdasIdentidadeRecuperadas, long[] HistogramaPerdaIdentidade,
     bool Parcial);
 
 public sealed record EtaShadowSerieDto(
     DateTimeOffset GeradoEm, string? LinhaFiltrada, string? HorizonteFiltrado,
-    int Dias, IReadOnlyList<SerieHoraDto> Pontos);
+    int Dias, bool ReguaHonesta,
+    double[] BordasHistogramaPerdaIdentidadeSegundos,
+    IReadOnlyList<SerieHoraDto> Pontos);

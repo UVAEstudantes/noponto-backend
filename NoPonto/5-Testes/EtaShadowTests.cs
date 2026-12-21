@@ -9,21 +9,26 @@ public sealed class EtaShadowTests
     private static readonly DateTimeOffset Agora = DateTimeOffset.Parse("2026-12-21T12:00:00Z");
     private static readonly Guid Ocorrencia = Guid.NewGuid();
 
-    private static EtaShadowService Servico(int maxPendentes = 2000) => new(new EtaShadowOptions
-    {
-        Enabled = true,
-        MaxPendentes = maxPendentes,
-        LinhasAmostradas = ["621"],
-        AmostraOutrasLinhasPercentual = 0
-    });
+    private static EtaShadowService Servico(int maxPendentes = 2000, bool regua = false) =>
+        new(new EtaShadowOptions
+        {
+            Enabled = true,
+            MaxPendentes = maxPendentes,
+            LinhasAmostradas = ["621"],
+            AmostraOutrasLinhasPercentual = 0,
+            ReguaHonesta = regua
+        });
+
+    private static readonly Guid Sentido = Guid.NewGuid();
 
     private static EventoParadaDto Evento(DateTimeOffset? estimada, string linha = "621",
-        string veiculo = "B58147") => new(
+        string veiculo = "B58147", Guid? sentido = null,
+        string papel = PapeisEstacaoEvento.Intermediate) => new(
         $"road:{veiculo}:{Ocorrencia:D}", TiposEventoParada.Arrival, Guid.NewGuid(), linha,
-        "onibus", "onibus", Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+        "onibus", "onibus", sentido ?? Sentido, Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
         Ocorrencia, veiculo, null, null, veiculo, null, null, estimada,
         estimada.HasValue ? (long)(estimada.Value - Agora).TotalSeconds : null,
-        "PhysicalCausal", "estimativa_fisica", Agora, true);
+        "PhysicalCausal", "estimativa_fisica", Agora, true, StationRole: papel);
 
     private static EventoViagem Passagem(DateTimeOffset cruzamento, string veiculo = "B58147") => new(
         $"passagem:{Guid.NewGuid():D}", "PassagemParada", Guid.NewGuid(), veiculo, "621",
@@ -261,6 +266,144 @@ public sealed class EtaShadowTests
         // Erro de 120 s cai no bin de 60 a 120 s; o histograma nao guarda o
         // valor exato, entao o p90 interpolado e 60 + 0,9 * 60 = 114.
         Assert.Equal(114, EtaShadowSeriePonto.P90(ponto.HistogramaErroAbsoluto));
+    }
+
+    private static PosicaoVeiculoDto Posicao(Guid? sentido, string veiculo = "B58147") => new()
+    {
+        Ordem = veiculo, CodigoLinha = "621", SentidoId = sentido, TimestampGps = Agora
+    };
+
+    [Fact]
+    public void ReguaDesligadaNaoClassificaNemHistogramiza()
+    {
+        var servico = Servico();
+        servico.Capturar([Evento(Agora.AddMinutes(10))], Agora);
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora);
+        servico.ObservarIdentidade([Posicao(null)], Agora.AddMinutes(1));
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora.AddMinutes(4));
+        Assert.Equal(1, servico.Expirar(Agora.AddMinutes(21)));
+        var celulas = servico.Drenar();
+        Assert.Equal(1, celulas.Sum(c => c.SemDesfecho));
+        Assert.Equal(0, celulas.Sum(c => c.ExpiradasIdentidade
+            + c.ExpiradasSentido + c.ExpiradasTerminal
+            + c.ExpiradasFimServico + c.ExpiradasDesconhecida));
+        Assert.Equal(0, celulas.Sum(c =>
+            EtaShadowRegua.Normalizar(c.HistogramaPerdaIdentidade).Sum()));
+        // O comportamento antigo nao muda: perda e tempo invisivel contam.
+        Assert.Equal(1, celulas.Sum(c => c.PerdasIdentidade));
+        Assert.Equal(180, celulas.Sum(c => c.SegundosInvisivel));
+    }
+
+    [Fact]
+    public void ReguaClassificaExpiradaPorIdentidade()
+    {
+        var servico = Servico(regua: true);
+        servico.Capturar([Evento(Agora.AddMinutes(10))], Agora);
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora);
+        servico.ObservarIdentidade([Posicao(null)], Agora.AddMinutes(5));
+        Assert.Equal(1, servico.Expirar(Agora.AddMinutes(21)));
+        var celula = servico.Drenar().Single(c => c.SemDesfecho == 1);
+        Assert.Equal(1, celula.ExpiradasIdentidade);
+        var ponto = servico.DrenarSerie().Single(p => p.SemDesfecho == 1);
+        Assert.Equal(1, ponto.ExpiradasIdentidade);
+    }
+
+    [Fact]
+    public void ReguaClassificaExpiradaPorTrocaDeSentido()
+    {
+        var servico = Servico(regua: true);
+        servico.Capturar([Evento(Agora.AddMinutes(10))], Agora);
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora);
+        servico.ObservarIdentidade([Posicao(Guid.NewGuid())], Agora.AddMinutes(12));
+        Assert.Equal(1, servico.Expirar(Agora.AddMinutes(21)));
+        var celula = servico.Drenar().Single(c => c.SemDesfecho == 1);
+        Assert.Equal(1, celula.ExpiradasSentido);
+    }
+
+    [Fact]
+    public void ReguaClassificaExpiradaPorFimDeServico()
+    {
+        var servico = Servico(regua: true);
+        servico.Capturar([Evento(Agora.AddMinutes(10))], Agora);
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora);
+        Assert.Equal(1, servico.Expirar(Agora.AddMinutes(21)));
+        var celula = servico.Drenar().Single(c => c.SemDesfecho == 1);
+        Assert.Equal(1, celula.ExpiradasFimServico);
+    }
+
+    [Fact]
+    public void ReguaClassificaExpiradaEmTerminalComVeiculoAtivo()
+    {
+        var servico = Servico(regua: true);
+        servico.Capturar([Evento(Agora.AddMinutes(10),
+            papel: PapeisEstacaoEvento.Destination)], Agora);
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora);
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora.AddMinutes(12));
+        Assert.Equal(1, servico.Expirar(Agora.AddMinutes(21)));
+        var celula = servico.Drenar().Single(c => c.SemDesfecho == 1);
+        Assert.Equal(1, celula.ExpiradasTerminal);
+    }
+
+    [Fact]
+    public void ReguaClassificaDesconhecidaSemRegistroOuAtivoMesmoSentido()
+    {
+        var servico = Servico(regua: true);
+        // Sem nenhuma observacao de identidade do veiculo.
+        servico.Capturar([Evento(Agora.AddMinutes(10), veiculo: "B11111")], Agora);
+        // Ativo no mesmo sentido depois do horario previsto, sem cruzamento.
+        servico.Capturar([Evento(Agora.AddMinutes(10), veiculo: "B22222")], Agora);
+        servico.ObservarIdentidade([Posicao(Sentido, "B22222")], Agora);
+        servico.ObservarIdentidade([Posicao(Sentido, "B22222")], Agora.AddMinutes(12));
+        Assert.Equal(2, servico.Expirar(Agora.AddMinutes(21)));
+        var celulas = servico.Drenar();
+        Assert.Equal(2, celulas.Sum(c => c.ExpiradasDesconhecida));
+        Assert.Equal(2, celulas.Sum(c => c.SemDesfecho));
+    }
+
+    [Fact]
+    public void ReguaHistogramaDaDuracaoDaPerdaRecuperada()
+    {
+        var servico = Servico(regua: true);
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora);
+        servico.ObservarIdentidade([Posicao(null)], Agora.AddMinutes(1));
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora.AddMinutes(4));
+        servico.ObservarIdentidade([Posicao(null)], Agora.AddMinutes(5));
+        servico.ObservarIdentidade([Posicao(Sentido)], Agora.AddMinutes(35));
+        var celula = Assert.Single(servico.Drenar());
+        var histograma = EtaShadowRegua.Normalizar(celula.HistogramaPerdaIdentidade);
+        Assert.Equal(2, histograma.Sum());
+        Assert.Equal(1, histograma[EtaShadowRegua.BinPerdaIdentidade(180)]);
+        Assert.Equal(1, histograma[EtaShadowRegua.BinPerdaIdentidade(1800)]);
+        var totais = EtaShadowTotais.De([celula]);
+        Assert.Equal(2, totais.PerdasIdentidadeRecuperadas);
+        Assert.Equal(2, totais.HistogramaPerdaIdentidade!.Sum());
+    }
+
+    [Fact]
+    public void BinsDaPerdaRespeitamAsBordas()
+    {
+        Assert.Equal(0, EtaShadowRegua.BinPerdaIdentidade(30));
+        Assert.Equal(1, EtaShadowRegua.BinPerdaIdentidade(31));
+        Assert.Equal(9, EtaShadowRegua.BinPerdaIdentidade(7200));
+        Assert.Equal(10, EtaShadowRegua.HistogramaVazio().Length);
+    }
+
+    [Fact]
+    public void TotaisDaReguaPercentualSobreClassificadas()
+    {
+        var celula = new EtaShadowCelula("atual", "838", "5-10", "util", "pico_manha",
+            Capturadas: 20, SemPrevisao: 0, Fechadas: 10, SemDesfecho: 10,
+            SomaErroSegundos: 0, SomaErroAbsolutoSegundos: 0, SomaQuadradosErro: 0,
+            Acerto1Min: 0, Acerto2Min: 0, Acerto5Min: 0, DentroIntervaloIncerteza: 0,
+            SaltosAcima3Min: 0, SaltosAcima5Min: 0, ComparacoesSalto: 0,
+            AtualizacoesSemSentido: 0, PerdasIdentidade: 0, SegundosInvisivel: 0,
+            ExpiradasIdentidade: 1, ExpiradasSentido: 1, ExpiradasTerminal: 0,
+            ExpiradasFimServico: 1, ExpiradasDesconhecida: 1);
+        var totais = EtaShadowTotais.De([celula]);
+        // Quatro classificadas de dez expiradas: o resto e anterior a regua.
+        Assert.Equal(4, totais.ExpiradasClassificadas);
+        Assert.Equal(25, totais.ExpiradasIdentidadePercentual);
+        Assert.Equal(0, totais.ExpiradasTerminalPercentual);
     }
 
     [Fact]

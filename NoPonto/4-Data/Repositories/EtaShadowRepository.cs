@@ -26,11 +26,14 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                     "SomaErroAbsolutoSegundos","SomaQuadradosErro","Acerto1Min","Acerto2Min",
                     "Acerto5Min","DentroIntervaloIncerteza","SaltosAcima3Min","SaltosAcima5Min",
                     "ComparacoesSalto","AtualizacoesSemSentido","PerdasIdentidade",
-                    "SegundosInvisivel","AtualizadoEmUtc")
+                    "SegundosInvisivel","ExpiradasIdentidade","ExpiradasSentido",
+                    "ExpiradasTerminal","ExpiradasFimServico","ExpiradasDesconhecida",
+                    "HistogramaPerdaIdentidade","AtualizadoEmUtc")
                 VALUES (@metodo,@linha,@horizonte,@tipoDia,@faixa,@capturadas,@semPrevisao,
                     @fechadas,@semDesfecho,@somaErro,@somaAbs,@somaQuadrados,@acerto1,@acerto2,
                     @acerto5,@dentroIntervalo,@saltos3,@saltos5,@comparacoes,@semSentido,
-                    @perdas,@invisivel,now())
+                    @perdas,@invisivel,@expIdentidade,@expSentido,@expTerminal,
+                    @expFimServico,@expDesconhecida,@histogramaPerda,now())
                 ON CONFLICT ("Metodo","CodigoLinha","Horizonte","TipoDia","Faixa") DO UPDATE SET
                     "Capturadas"="EtaShadowAgregados"."Capturadas"+EXCLUDED."Capturadas",
                     "SemPrevisao"="EtaShadowAgregados"."SemPrevisao"+EXCLUDED."SemPrevisao",
@@ -49,6 +52,15 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                     "AtualizacoesSemSentido"="EtaShadowAgregados"."AtualizacoesSemSentido"+EXCLUDED."AtualizacoesSemSentido",
                     "PerdasIdentidade"="EtaShadowAgregados"."PerdasIdentidade"+EXCLUDED."PerdasIdentidade",
                     "SegundosInvisivel"="EtaShadowAgregados"."SegundosInvisivel"+EXCLUDED."SegundosInvisivel",
+                    "ExpiradasIdentidade"="EtaShadowAgregados"."ExpiradasIdentidade"+EXCLUDED."ExpiradasIdentidade",
+                    "ExpiradasSentido"="EtaShadowAgregados"."ExpiradasSentido"+EXCLUDED."ExpiradasSentido",
+                    "ExpiradasTerminal"="EtaShadowAgregados"."ExpiradasTerminal"+EXCLUDED."ExpiradasTerminal",
+                    "ExpiradasFimServico"="EtaShadowAgregados"."ExpiradasFimServico"+EXCLUDED."ExpiradasFimServico",
+                    "ExpiradasDesconhecida"="EtaShadowAgregados"."ExpiradasDesconhecida"+EXCLUDED."ExpiradasDesconhecida",
+                    "HistogramaPerdaIdentidade"=ARRAY(
+                        SELECT "EtaShadowAgregados"."HistogramaPerdaIdentidade"[i]
+                             + EXCLUDED."HistogramaPerdaIdentidade"[i]
+                        FROM generate_series(1, 10) AS i),
                     "AtualizadoEmUtc"=now()
                 """, connection, transaction);
             command.Parameters.AddWithValue("metodo", celula.Metodo);
@@ -73,6 +85,13 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
             command.Parameters.AddWithValue("semSentido", celula.AtualizacoesSemSentido);
             command.Parameters.AddWithValue("perdas", celula.PerdasIdentidade);
             command.Parameters.AddWithValue("invisivel", celula.SegundosInvisivel);
+            command.Parameters.AddWithValue("expIdentidade", celula.ExpiradasIdentidade);
+            command.Parameters.AddWithValue("expSentido", celula.ExpiradasSentido);
+            command.Parameters.AddWithValue("expTerminal", celula.ExpiradasTerminal);
+            command.Parameters.AddWithValue("expFimServico", celula.ExpiradasFimServico);
+            command.Parameters.AddWithValue("expDesconhecida", celula.ExpiradasDesconhecida);
+            command.Parameters.AddWithValue("histogramaPerda",
+                EtaShadowRegua.Normalizar(celula.HistogramaPerdaIdentidade));
             await command.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
@@ -93,10 +112,14 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                     "Fechadas","SemDesfecho","SomaErroSegundos","SomaErroAbsolutoSegundos",
                     "Acerto2Min","Acerto5Min","SaltosAcima5Min","ComparacoesSalto",
                     "AtualizacoesSemSentido","PerdasIdentidade","SegundosInvisivel",
-                    "HistogramaErroAbsoluto","AtualizadoEmUtc")
+                    "HistogramaErroAbsoluto","ExpiradasIdentidade","ExpiradasSentido",
+                    "ExpiradasTerminal","ExpiradasFimServico","ExpiradasDesconhecida",
+                    "HistogramaPerdaIdentidade","AtualizadoEmUtc")
                 VALUES (@hora,@linha,@horizonte,@capturadas,@semPrevisao,@fechadas,
                     @semDesfecho,@somaErro,@somaAbs,@acerto2,@acerto5,@saltos5,
-                    @comparacoes,@semSentido,@perdas,@invisivel,@histograma,now())
+                    @comparacoes,@semSentido,@perdas,@invisivel,@histograma,
+                    @expIdentidade,@expSentido,@expTerminal,@expFimServico,
+                    @expDesconhecida,@histogramaPerda,now())
                 ON CONFLICT ("HoraInicioUtc","CodigoLinha","Horizonte") DO UPDATE SET
                     "Capturadas"="EtaShadowSerieHora"."Capturadas"+EXCLUDED."Capturadas",
                     "SemPrevisao"="EtaShadowSerieHora"."SemPrevisao"+EXCLUDED."SemPrevisao",
@@ -115,6 +138,15 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                         SELECT "EtaShadowSerieHora"."HistogramaErroAbsoluto"[i]
                              + EXCLUDED."HistogramaErroAbsoluto"[i]
                         FROM generate_series(1, 12) AS i),
+                    "ExpiradasIdentidade"="EtaShadowSerieHora"."ExpiradasIdentidade"+EXCLUDED."ExpiradasIdentidade",
+                    "ExpiradasSentido"="EtaShadowSerieHora"."ExpiradasSentido"+EXCLUDED."ExpiradasSentido",
+                    "ExpiradasTerminal"="EtaShadowSerieHora"."ExpiradasTerminal"+EXCLUDED."ExpiradasTerminal",
+                    "ExpiradasFimServico"="EtaShadowSerieHora"."ExpiradasFimServico"+EXCLUDED."ExpiradasFimServico",
+                    "ExpiradasDesconhecida"="EtaShadowSerieHora"."ExpiradasDesconhecida"+EXCLUDED."ExpiradasDesconhecida",
+                    "HistogramaPerdaIdentidade"=ARRAY(
+                        SELECT "EtaShadowSerieHora"."HistogramaPerdaIdentidade"[i]
+                             + EXCLUDED."HistogramaPerdaIdentidade"[i]
+                        FROM generate_series(1, 10) AS i),
                     "AtualizadoEmUtc"=now()
                 """, connection, transaction);
             command.Parameters.AddWithValue("hora", ponto.HoraInicioUtc);
@@ -134,6 +166,13 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
             command.Parameters.AddWithValue("perdas", ponto.PerdasIdentidade);
             command.Parameters.AddWithValue("invisivel", ponto.SegundosInvisivel);
             command.Parameters.AddWithValue("histograma", ponto.HistogramaErroAbsoluto);
+            command.Parameters.AddWithValue("expIdentidade", ponto.ExpiradasIdentidade);
+            command.Parameters.AddWithValue("expSentido", ponto.ExpiradasSentido);
+            command.Parameters.AddWithValue("expTerminal", ponto.ExpiradasTerminal);
+            command.Parameters.AddWithValue("expFimServico", ponto.ExpiradasFimServico);
+            command.Parameters.AddWithValue("expDesconhecida", ponto.ExpiradasDesconhecida);
+            command.Parameters.AddWithValue("histogramaPerda",
+                EtaShadowRegua.Normalizar(ponto.HistogramaPerdaIdentidade));
             await command.ExecuteNonQueryAsync(ct);
         }
         await transaction.CommitAsync(ct);
@@ -159,7 +198,9 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 "Fechadas","SemDesfecho","SomaErroSegundos","SomaErroAbsolutoSegundos",
                 "Acerto2Min","Acerto5Min","SaltosAcima5Min","ComparacoesSalto",
                 "AtualizacoesSemSentido","PerdasIdentidade","SegundosInvisivel",
-                "HistogramaErroAbsoluto"
+                "HistogramaErroAbsoluto","ExpiradasIdentidade","ExpiradasSentido",
+                "ExpiradasTerminal","ExpiradasFimServico","ExpiradasDesconhecida",
+                "HistogramaPerdaIdentidade"
             FROM "EtaShadowSerieHora"
             WHERE "HoraInicioUtc" >= @desde
               AND (@linha IS NULL OR "CodigoLinha" = @linha)
@@ -180,7 +221,9 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 reader.GetDouble(8), reader.GetInt64(9), reader.GetInt64(10),
                 reader.GetInt64(11), reader.GetInt64(12), reader.GetInt64(13),
                 reader.GetInt64(14), reader.GetDouble(15),
-                reader.GetFieldValue<long[]>(16)));
+                reader.GetFieldValue<long[]>(16), reader.GetInt64(17),
+                reader.GetInt64(18), reader.GetInt64(19), reader.GetInt64(20),
+                reader.GetInt64(21), reader.GetFieldValue<long[]>(22)));
         return resultado;
     }
 
@@ -218,7 +261,9 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 "SemPrevisao","Fechadas","SemDesfecho","SomaErroSegundos",
                 "SomaErroAbsolutoSegundos","SomaQuadradosErro","Acerto1Min","Acerto2Min",
                 "Acerto5Min","DentroIntervaloIncerteza","SaltosAcima3Min","SaltosAcima5Min",
-                "ComparacoesSalto","AtualizacoesSemSentido","PerdasIdentidade","SegundosInvisivel"
+                "ComparacoesSalto","AtualizacoesSemSentido","PerdasIdentidade","SegundosInvisivel",
+                "ExpiradasIdentidade","ExpiradasSentido","ExpiradasTerminal",
+                "ExpiradasFimServico","ExpiradasDesconhecida","HistogramaPerdaIdentidade"
             FROM "EtaShadowAgregados"
             WHERE (@linha IS NULL OR "CodigoLinha" = @linha)
               AND (@horizonte IS NULL OR "Horizonte" = @horizonte)
@@ -244,7 +289,9 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 reader.GetInt64(12), reader.GetInt64(13), reader.GetInt64(14),
                 reader.GetInt64(15), reader.GetInt64(16), reader.GetInt64(17),
                 reader.GetInt64(18), reader.GetInt64(19), reader.GetInt64(20),
-                reader.GetDouble(21)));
+                reader.GetDouble(21), reader.GetInt64(22), reader.GetInt64(23),
+                reader.GetInt64(24), reader.GetInt64(25), reader.GetInt64(26),
+                reader.GetFieldValue<long[]>(27)));
         return resultado;
     }
 
