@@ -1,5 +1,7 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NoPonto.Application.DTOs.Compartilhado;
 using NoPonto.Application.DTOs.Tarifas;
 using NoPonto.Data.Tarifas;
 using NoPonto.Domain.Entities;
@@ -47,53 +49,46 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
                 .Select(x => new FormaPagamentoResposta(x.Id, x.Nome, x.Icone, x.Cor)).ToArray());
     }
 
-    // Foto completa para a tela de tarifas do painel: modais, catalogo de
-    // formas e linhas com excecao ou vinculo proprio, numa leitura so.
+    // Foto agregada leve para a tela de tarifas do painel: modais com
+    // tarifa padrao e formas, catalogo de formas e total de excecoes.
+    // As linhas com excecao ou vinculo proprio vem paginadas de
+    // ListarExcecoesAdminAsync; o agregado nao carrega todas elas.
     public async Task<TarifasAdminResposta> ListarAdminAsync(CancellationToken ct = default)
     {
         var modais = await db.Modais.AsNoTracking().ToArrayAsync(ct);
-        var tarifas = await db.Tarifas.AsNoTracking().ToArrayAsync(ct);
+        var tarifasModal = await db.Tarifas.AsNoTracking()
+            .Where(x => x.ModalId != null).ToArrayAsync(ct);
+        var totalExcecoes = await db.Tarifas.AsNoTracking()
+            .CountAsync(x => x.LinhaId != null, ct);
         var formas = await db.FormasPagamento.AsNoTracking().ToArrayAsync(ct);
-        var vinculos = await db.FormasPagamentoVinculos.AsNoTracking()
+        var vinculosModal = await db.FormasPagamentoVinculos.AsNoTracking()
+            .Where(x => x.ModalId != null)
             .Include(x => x.FormaPagamento).ToArrayAsync(ct);
-        var linhasComExcecao = tarifas.Where(x => x.LinhaId is not null).Select(x => x.LinhaId!.Value)
-            .Concat(vinculos.Where(x => x.LinhaId is not null).Select(x => x.LinhaId!.Value))
-            .Distinct().ToArray();
-        var linhas = linhasComExcecao.Length == 0
-            ? []
-            : await db.Linhas.AsNoTracking().Where(x => linhasComExcecao.Contains(x.Id)).ToArrayAsync(ct);
-        return MontarAdmin(modais, tarifas, formas, vinculos, linhas);
+        return MontarAdmin(modais, tarifasModal, formas, vinculosModal, totalExcecoes);
     }
 
     internal static TarifasAdminResposta MontarAdmin(
-        IReadOnlyList<Modal> modais, IReadOnlyList<Tarifa> tarifas,
-        IReadOnlyList<FormaPagamento> formas, IReadOnlyList<FormaPagamentoVinculo> vinculos,
-        IReadOnlyList<Linha> linhas)
+        IReadOnlyList<Modal> modais, IReadOnlyList<Tarifa> tarifasModal,
+        IReadOnlyList<FormaPagamento> formas, IReadOnlyList<FormaPagamentoVinculo> vinculosModal,
+        int totalExcecoes)
     {
         static TarifaAdminResposta? TarifaDe(Tarifa? tarifa) => tarifa is null
             ? null
             : new(tarifa.Valor, tarifa.Fonte, tarifa.AtualizadoEmUtc);
         static FormaPagamentoResposta FormaDe(FormaPagamento forma) =>
             new(forma.Id, forma.Nome, forma.Icone, forma.Cor);
-        IReadOnlyList<FormaPagamentoResposta> FormasDoEscopo(Guid? modalId, Guid? linhaId) => vinculos
-            .Where(x => linhaId is not null ? x.LinhaId == linhaId : x.ModalId == modalId)
-            .Select(x => x.FormaPagamento)
-            .OrderBy(x => x.NomeNormalizado, StringComparer.Ordinal).ThenBy(x => x.Id)
-            .Select(FormaDe).ToArray();
 
-        var nomeModal = modais.ToDictionary(x => x.Id, x => x.Nome);
         return new(
             modais.OrderBy(x => x.Nome, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.Id)
                 .Select(modal => new ModalTarifaAdminResposta(modal.Id, modal.Nome,
-                    TarifaDe(tarifas.FirstOrDefault(x => x.ModalId == modal.Id)),
-                    FormasDoEscopo(modal.Id, null))).ToArray(),
+                    TarifaDe(tarifasModal.FirstOrDefault(x => x.ModalId == modal.Id)),
+                    vinculosModal.Where(x => x.ModalId == modal.Id)
+                        .Select(x => x.FormaPagamento)
+                        .OrderBy(x => x.NomeNormalizado, StringComparer.Ordinal).ThenBy(x => x.Id)
+                        .Select(FormaDe).ToArray())).ToArray(),
             formas.OrderBy(x => x.NomeNormalizado, StringComparer.Ordinal).ThenBy(x => x.Id)
                 .Select(FormaDe).ToArray(),
-            linhas.OrderBy(x => x.Codigo, StringComparer.Ordinal).ThenBy(x => x.Id)
-                .Select(linha => new LinhaTarifaAdminResposta(linha.Id, linha.Codigo, linha.Nome,
-                    linha.ModalId, nomeModal.GetValueOrDefault(linha.ModalId, ""),
-                    TarifaDe(tarifas.FirstOrDefault(x => x.LinhaId == linha.Id)),
-                    FormasDoEscopo(null, linha.Id))).ToArray());
+            totalExcecoes);
     }
 
     // Busca por trecho do codigo ou do nome, para a tela achar a linha
@@ -108,15 +103,109 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
             .Where(x => EF.Functions.ILike(x.Codigo, padrao) || EF.Functions.ILike(x.Nome, padrao))
             .OrderBy(x => x.Codigo).ThenBy(x => x.Id)
             .Take(20)
-            .Select(x => new { x.Id, x.Codigo, x.Nome, x.ModalId })
+            .Select(x => new { x.Id, x.Codigo, x.Nome, x.ModalId, TemExcecao = db.Tarifas.Any(t => t.LinhaId == x.Id) })
             .ToArrayAsync(ct);
         if (linhas.Length == 0) return [];
         var modalIds = linhas.Select(x => x.ModalId).Distinct().ToArray();
         var modais = await db.Modais.AsNoTracking().Where(x => modalIds.Contains(x.Id))
             .ToDictionaryAsync(x => x.Id, x => x.Nome, ct);
         return linhas.Select(x => new LinhaBuscaAdminResposta(x.Id, x.Codigo, x.Nome,
-            x.ModalId, modais.GetValueOrDefault(x.ModalId, ""))).ToArray();
+            x.ModalId, modais.GetValueOrDefault(x.ModalId, ""), x.TemExcecao)).ToArray();
     }
+
+    // Linhas com excecao de tarifa ou vinculo proprio de formas,
+    // paginadas, com as formas vinculadas de cada linha da pagina. Linha
+    // so com formas vem com valor/fonte nulos (herda o modal) para o
+    // vinculo continuar gerenciavel sem o agregado carregar as linhas.
+    // Filtro de fonte casa so quem tem excecao daquela fonte (MANUAL ou
+    // ARCGIS_SPPO). Ordenacao declarativa com allowlist: atualizadoEmUtc,
+    // codigo, valor, nome.
+    public async Task<PaginacaoRespostaDTO<ExcecaoTarifaAdminResposta>> ListarExcecoesAdminAsync(
+        string? busca, Guid? modalId, string? fonte,
+        int? page, int? pageSize, string? ordenar, CancellationToken ct = default)
+    {
+        IReadOnlyList<CampoOrdenacaoAdmin> campos;
+        (int Pagina, int TamanhoPagina) paginacao;
+        try
+        {
+            campos = ConsultaAdmin.ParseOrdenacao(ordenar,
+                ["atualizadoEmUtc", "codigo", "valor", "nome"], "-atualizadoEmUtc,codigo");
+            paginacao = ConsultaAdmin.ValidarPaginacao(page, pageSize, 25);
+        }
+        catch (ArgumentException ex) { throw new TarifasException(400, ex.Message); }
+        var fonteFiltro = fonte?.Trim().ToUpperInvariant();
+        if (!string.IsNullOrEmpty(fonteFiltro) && fonteFiltro is not ("MANUAL" or "ARCGIS_SPPO"))
+            throw new TarifasException(400, "fonte deve ser MANUAL ou ARCGIS_SPPO.");
+
+        var query = db.Linhas.AsNoTracking().Where(x =>
+            db.Tarifas.Any(t => t.LinhaId == x.Id)
+            || db.FormasPagamentoVinculos.Any(v => v.LinhaId == x.Id));
+        if (modalId.HasValue) query = query.Where(x => x.ModalId == modalId.Value);
+        if (!string.IsNullOrEmpty(fonteFiltro))
+            query = query.Where(x => db.Tarifas.Any(t => t.LinhaId == x.Id && t.Fonte == fonteFiltro));
+        var padrao = ConsultaAdmin.PadraoBusca(busca);
+        if (padrao is not null)
+            query = query.Where(x => EF.Functions.ILike(x.Codigo, padrao, "\\")
+                || EF.Functions.ILike(x.Nome.ToLower()
+                    .Replace("á", "a").Replace("à", "a").Replace("ã", "a").Replace("â", "a")
+                    .Replace("é", "e").Replace("ê", "e").Replace("í", "i")
+                    .Replace("ó", "o").Replace("ô", "o").Replace("õ", "o")
+                    .Replace("ú", "u").Replace("ü", "u").Replace("ç", "c"), padrao, "\\"));
+
+        var total = await query.CountAsync(ct);
+        var paginaItens = await ProjetarExcecoes(OrdenarExcecoes(query, campos)
+            .Skip((paginacao.Pagina - 1) * paginacao.TamanhoPagina)
+            .Take(paginacao.TamanhoPagina)).ToListAsync(ct);
+
+        var linhaIds = paginaItens.Select(x => x.LinhaId).ToArray();
+        var vinculos = linhaIds.Length == 0
+            ? []
+            : await db.FormasPagamentoVinculos.AsNoTracking()
+                .Where(v => v.LinhaId != null && linhaIds.Contains(v.LinhaId.Value))
+                .Include(v => v.FormaPagamento).ToArrayAsync(ct);
+        var itens = paginaItens.Select(x => new ExcecaoTarifaAdminResposta(
+            x.TarifaId, x.LinhaId, x.Codigo, x.Nome, x.ModalId, x.Modal,
+            x.Valor, x.Fonte, x.CriadoEmUtc, x.AtualizadoEmUtc, x.TemFormasProprias,
+            vinculos.Where(v => v.LinhaId == x.LinhaId)
+                .Select(v => v.FormaPagamento)
+                .OrderBy(f => f.NomeNormalizado, StringComparer.Ordinal).ThenBy(f => f.Id)
+                .Select(f => new FormaPagamentoResposta(f.Id, f.Nome, f.Icone, f.Cor))
+                .ToArray())).ToArray();
+        return ConsultaAdmin.Paginar(itens, paginacao.Pagina, paginacao.TamanhoPagina, total);
+    }
+
+    // Ordenacao sobre a entidade, antes da projecao: ordenar pela
+    // propriedade calculada do DTO (subconsulta da tarifa) nao traduz
+    // para SQL no EF. A chave repete a subconsulta.
+    internal IQueryable<Linha> OrdenarExcecoes(
+        IQueryable<Linha> query, IReadOnlyList<CampoOrdenacaoAdmin> campos)
+    {
+        var seletores = new Dictionary<string, Expression<Func<Linha, object>>>
+        {
+            ["atualizadoEmUtc"] = x => db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (DateTime?)t.AtualizadoEmUtc).FirstOrDefault()!,
+            ["codigo"] = x => x.Codigo,
+            ["valor"] = x => db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (decimal?)t.Valor).FirstOrDefault()!,
+            ["nome"] = x => x.Nome
+        };
+        return ConsultaAdmin.AplicarOrdenacao(query, campos, seletores, x => x.Id);
+    }
+
+    internal IQueryable<ExcecaoProjetada> ProjetarExcecoes(IQueryable<Linha> query) =>
+        query.Select(x => new ExcecaoProjetada(
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (Guid?)t.Id).FirstOrDefault(),
+            x.Id, x.Codigo, x.Nome, x.ModalId, x.Modal.Nome,
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (decimal?)t.Valor).FirstOrDefault(),
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => t.Fonte).FirstOrDefault(),
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (DateTime?)t.CriadoEmUtc).FirstOrDefault(),
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (DateTime?)t.AtualizadoEmUtc).FirstOrDefault(),
+            db.FormasPagamentoVinculos.Any(v => v.LinhaId == x.Id)));
 
     // Exclui a forma do catalogo desvinculando de todos os modais e linhas
     // na mesma transacao; a FK do vinculo e Restrict, entao vinculo sai
@@ -220,4 +309,10 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException pg && pg.SqlState == "23503")
         { throw new TarifasException(404, "Escopo ou método removido durante a operação."); }
     }
+
+    // Projecao da lista de excecoes antes de anexar as formas da pagina.
+    internal sealed record ExcecaoProjetada(
+        Guid? TarifaId, Guid LinhaId, string Codigo, string Nome,
+        Guid ModalId, string Modal, decimal? Valor, string? Fonte,
+        DateTime? CriadoEmUtc, DateTime? AtualizadoEmUtc, bool TemFormasProprias);
 }

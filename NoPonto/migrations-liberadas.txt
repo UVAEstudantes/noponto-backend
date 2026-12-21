@@ -1,0 +1,15 @@
+# Migrations destrutivas liberadas para aplicar no deploy automatico.
+#
+# O deploy aplica sozinho migration aditiva (tabela, coluna, indice e
+# constraint novos). Migration com operacao destrutiva (DROP TABLE/COLUMN/
+# CONSTRAINT/TYPE/SEQUENCE/VIEW/FUNCTION, RENAME, ALTER COLUMN TYPE ou
+# SET NOT NULL, TRUNCATE, DELETE FROM) bloqueia o deploy antes de trocar
+# a API, a menos que o id dela esteja listado aqui.
+#
+# Para liberar, adicione uma linha neste formato, no mesmo PR da migration:
+#
+#   20260101000000_NomeDaMigration # motivo e plano de rollback
+#
+# A liberacao vale so para aquela migration e fica registrada no historico
+# do repositorio. Migration destrutiva continua pedindo desenho em etapas:
+# primeiro a versao que adiciona e para de usar, depois a que remove.

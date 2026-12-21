@@ -4,7 +4,7 @@
 2. Verificar implementações e dependências existentes para evitar funcionalidades duplicadas e regressões.
 3. Realizar alterações pequenas, isoladas e justificadas, dentro do escopo autorizado.
 4. Não modificar infraestrutura, Docker, produção, redes, bancos reais ou credenciais sem autorização explícita.
-5. Não executar migrations no banco de produção.
+5. Não executar migrations no banco de produção fora do deploy. No deploy, migration aditiva aplica automática antes da troca da API, com backup prévio; destrutiva só com liberação explícita em `NoPonto/migrations-liberadas.txt` no mesmo PR.
 6. Preservar compatibilidade com funcionalidades existentes.
 7. Criar ou atualizar testes relevantes para cada correção.
 8. Registrar toda alteração efetiva em `NoPonto/HISTORICO.md`, acrescentando entradas sem sobrescrever as anteriores.

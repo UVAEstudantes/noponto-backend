@@ -104,6 +104,9 @@ public sealed class ChaveAdminMiddleware
             return;
         }
 
+        // Via de acesso para a auditoria das escritas administrativas;
+        // nao ha identidade de usuario, o ator e sessao ou chave.
+        context.Items["AdminAtor"] = viaSessao ? "sessao" : "chave";
         _logger.LogInformation(
             "Acesso administrativo via {via}: {metodo} {rota} de {ip}",
             viaSessao ? "sessao" : "chave",

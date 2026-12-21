@@ -14,8 +14,16 @@ public static class CompressaoHttpPublica
         services.Configure<GzipCompressionProviderOptions>(options => options.Level = CompressionLevel.Fastest);
         return services;
     }
+    // Rotas publicas grandes e a leitura de estrutura do painel, cuja
+    // geometria de versao e o payload pesado do admin. Escrita e
+    // sessao continuam sem compressao.
+    internal static bool DeveComprimir(string metodo, PathString caminho) =>
+        metodo == "GET"
+        && (caminho.StartsWithSegments("/padroes-versoes")
+            || caminho.StartsWithSegments("/paradas")
+            || caminho.StartsWithSegments("/admin/estrutura"));
+
     public static IApplicationBuilder UsarCompressaoPublica(this IApplicationBuilder app) =>
-        app.UseWhen(context => context.Request.Method == "GET"
-            && (context.Request.Path.StartsWithSegments("/padroes-versoes") || context.Request.Path.StartsWithSegments("/paradas")),
+        app.UseWhen(context => DeveComprimir(context.Request.Method, context.Request.Path),
             pipeline => pipeline.UseResponseCompression());
 }

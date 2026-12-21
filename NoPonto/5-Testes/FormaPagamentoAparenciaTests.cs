@@ -18,7 +18,23 @@ public sealed class FormaPagamentoAparenciaTests
     [Theory]
     [InlineData(null)] [InlineData("credit-card")] [InlineData("wallet")]
     [InlineData("banknote")] [InlineData("landmark")] [InlineData("smartphone")] [InlineData("qr-code")]
+    [InlineData("hand-coins")] [InlineData("nfc")] [InlineData("scan-qr-code")] [InlineData("ticket")]
+    [InlineData("ticket-check")] [InlineData("coins")] [InlineData("piggy-bank")]
+    [InlineData("circle-dollar-sign")] [InlineData("receipt")] [InlineData("wallet-cards")]
     public void CatalogoAceitaSomenteIconesDoFrontend(string? icone) => Assert.True(RegrasTarifarias.IconeValido(icone));
+
+    [Fact]
+    public void CatalogoDeIconesCabeNaColunaDe20Caracteres()
+    {
+        Assert.All(RegrasTarifarias.IconesDisponiveis, icone =>
+        {
+            Assert.True(icone.Length <= 20, icone);
+            Assert.True(RegrasTarifarias.IconeValido(icone));
+        });
+        Assert.Equal(RegrasTarifarias.IconesDisponiveis.Count,
+            RegrasTarifarias.IconesDisponiveis.Distinct(StringComparer.Ordinal).Count());
+        Assert.False(RegrasTarifarias.IconeValido("circle-dollar-sign-extra"));
+    }
 
     [Theory]
     [InlineData(null)] [InlineData("#000000")] [InlineData("#FFFFFF")] [InlineData("#aB12cD")]

@@ -60,6 +60,14 @@ if (args.Contains("--hash-senha-admin"))
     return;
 }
 
+// Deploy: verificar/aplicar migrations pendentes na imagem candidata,
+// antes da troca da API. Nao sobe servidor nem hosted service.
+if (NoPonto.API.Configuration.DeployMigrationsCommand.IsRequested(args))
+{
+    Environment.ExitCode = await NoPonto.API.Configuration.DeployMigrationsCommand.ExecuteAsync(args);
+    return;
+}
+
 if (NoPonto.Application.Tarifas.TarifasImportCommand.IsRequested(args))
 {
     Environment.ExitCode = await NoPonto.Application.Tarifas.TarifasImportCommand.ExecuteAsync(args);
@@ -115,6 +123,7 @@ builder.Services.AdicionarLimiteRequisicoes(builder.Configuration);
 NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Configuration);
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
+builder.Services.AddScoped<NoPonto.Application.AdminEstrutura.AdminEstruturaService>();
 
 builder.Services.AddEndpointsApiExplorer();
 

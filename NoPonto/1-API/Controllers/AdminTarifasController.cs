@@ -1,6 +1,8 @@
 using Microsoft.AspNetCore.Mvc;
+using NoPonto.Application.DTOs.Compartilhado;
 using NoPonto.Application.DTOs.Tarifas;
 using NoPonto.Application.Tarifas;
+using NoPonto.Domain.Tarifas;
 
 namespace NoPonto.API.Controllers;
 
@@ -22,7 +24,7 @@ namespace NoPonto.API.Controllers;
 [ProducesResponseType(503)]
 public sealed class AdminTarifasController(TarifaService service) : ControllerBase
 {
-    /// <summary>Modais com tarifa e formas, catalogo de formas e linhas com excecao ou vinculo proprio.</summary>
+    /// <summary>Agregado leve: modais com tarifa e formas, catalogo de formas e total de excecoes. Linhas com excecao ou vinculo proprio vem de /excecoes paginado.</summary>
     [HttpGet, ProducesResponseType(typeof(TarifasAdminResposta), 200)]
     public async Task<ActionResult<TarifasAdminResposta>> Listar(CancellationToken ct) =>
         Ok(await service.ListarAdminAsync(ct));
@@ -32,6 +34,28 @@ public sealed class AdminTarifasController(TarifaService service) : ControllerBa
     public async Task<ActionResult<IReadOnlyList<LinhaBuscaAdminResposta>>> BuscarLinhas(
         [FromQuery] string? busca, CancellationToken ct) =>
         Ok(await service.BuscarLinhasAdminAsync(busca, ct));
+
+    /// <summary>
+    /// Linhas com excecao de tarifa ou vinculo proprio de formas,
+    /// paginadas, com as formas vinculadas de cada linha da pagina.
+    /// Valor/fonte nulos: linha so com formas, herdando o modal. Filtros:
+    /// busca (codigo ou nome da linha, sem acento), modalId e fonte
+    /// (MANUAL ou ARCGIS_SPPO; casa so quem tem excecao daquela fonte).
+    /// Ordenacao declarativa, "-" e decrescente: atualizadoEmUtc, codigo,
+    /// valor, nome. Padrao "-atualizadoEmUtc,codigo", pageSize de 1 a 100.
+    /// </summary>
+    [HttpGet("excecoes")]
+    [ProducesResponseType(typeof(PaginacaoRespostaDTO<ExcecaoTarifaAdminResposta>), 200)]
+    public async Task<ActionResult<PaginacaoRespostaDTO<ExcecaoTarifaAdminResposta>>> ListarExcecoes(
+        [FromQuery] string? busca, [FromQuery] Guid? modalId, [FromQuery] string? fonte,
+        [FromQuery] int? page, [FromQuery] int? pageSize, [FromQuery] string? ordenar,
+        CancellationToken ct) =>
+        Ok(await service.ListarExcecoesAdminAsync(busca, modalId, fonte, page, pageSize, ordenar, ct));
+
+    /// <summary>Catalogo de icones Lucide aceitos nas formas de pagamento.</summary>
+    [HttpGet("icones"), ProducesResponseType(typeof(IconesTarifaAdminResposta), 200)]
+    public ActionResult<IconesTarifaAdminResposta> ListarIcones() =>
+        Ok(new IconesTarifaAdminResposta(RegrasTarifarias.IconesDisponiveis));
 
     /// <summary>Define tarifa padrao MANUAL do modal; repetir o mesmo valor nao altera timestamps.</summary>
     [HttpPut("modais/{modalId:guid}"), ProducesResponseType(204)]
