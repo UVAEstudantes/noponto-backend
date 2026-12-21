@@ -115,6 +115,7 @@ builder.Services.AdicionarLimiteRequisicoes(builder.Configuration);
 NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Configuration);
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
+builder.Services.AddScoped<NoPonto.Application.AdminEstrutura.AdminEstruturaService>();
 
 builder.Services.AddEndpointsApiExplorer();
 

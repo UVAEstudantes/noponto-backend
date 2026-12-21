@@ -42,6 +42,7 @@ public class TransporteDbContext : DbContext
     public DbSet<PadraoVersaoImportacao> PadroesVersoesImportacoes => Set<PadraoVersaoImportacao>();
     public DbSet<OcorrenciaParadaPadrao> OcorrenciasParadasPadroes => Set<OcorrenciaParadaPadrao>();
     public DbSet<OverrideOcorrenciaPadrao> OverridesOcorrenciasPadroes => Set<OverrideOcorrenciaPadrao>();
+    public DbSet<AuditoriaAdminEstrutura> AuditoriaAdminEstrutura => Set<AuditoriaAdminEstrutura>();
     public DbSet<RailScheduleVersion> RailScheduleVersions => Set<RailScheduleVersion>();
     public DbSet<RailSchedulePattern> RailSchedulePatterns => Set<RailSchedulePattern>();
     public DbSet<RailScheduledRun> RailScheduledRuns => Set<RailScheduledRun>();
@@ -55,6 +56,7 @@ public class TransporteDbContext : DbContext
         modelBuilder.ApplyConfiguration(new NoPonto.Data.RadarProgramacaoExecucaoMapping());
         ConfigurarEstruturaTransporteV21(modelBuilder);
         ConfigurarRailSchedule(modelBuilder);
+        ConfigurarAuditoriaAdminEstrutura(modelBuilder);
 
         modelBuilder.Entity<PositionCorrectionShadowOrigin>(e =>
         {
@@ -416,6 +418,33 @@ public class TransporteDbContext : DbContext
             e.HasOne(x => x.PadraoOperacional).WithMany().HasForeignKey(x => x.PadraoOperacionalId)
                 .OnDelete(DeleteBehavior.Cascade);
             e.HasOne(x => x.Parada).WithMany().HasForeignKey(x => x.ParadaId).OnDelete(DeleteBehavior.Restrict);
+        });
+    }
+
+    // Auditoria append-only das escritas de estrutura do painel admin.
+    // Ids soltos, sem FK: o registro nao some se a entidade sumir.
+    private static void ConfigurarAuditoriaAdminEstrutura(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<AuditoriaAdminEstrutura>(e =>
+        {
+            e.ToTable("AuditoriaAdminEstrutura", t =>
+            {
+                t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Ator",
+                    "\"Ator\" IN ('sessao','chave')");
+                t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Justificativa",
+                    "\"Justificativa\" IS NULL OR char_length(\"Justificativa\") <= 1000");
+            });
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Ator).HasMaxLength(10).IsRequired();
+            e.Property(x => x.Acao).HasMaxLength(60).IsRequired();
+            e.Property(x => x.EntidadeTipo).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Antes).HasColumnType("jsonb");
+            e.Property(x => x.Depois).HasColumnType("jsonb");
+            e.Property(x => x.Justificativa).HasMaxLength(1000);
+            e.HasIndex(x => x.CriadoEmUtc);
+            e.HasIndex(x => x.LinhaId);
+            e.HasIndex(x => x.PadraoOperacionalId);
+            e.HasIndex(x => x.ParadaId);
         });
     }
 

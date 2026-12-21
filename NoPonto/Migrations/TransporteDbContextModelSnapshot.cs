@@ -17,11 +17,81 @@ namespace NoPonto.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.10")
+                .HasAnnotation("ProductVersion", "9.0.23")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "postgis");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.AuditoriaAdminEstrutura", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Acao")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<string>("Antes")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Ator")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<DateTimeOffset>("CriadoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Depois")
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid>("EntidadeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("EntidadeTipo")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Justificativa")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid?>("LinhaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PadraoOperacionalId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PadraoVersaoAnteriorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("PadraoVersaoNovaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ParadaId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CriadoEmUtc");
+
+                    b.HasIndex("LinhaId");
+
+                    b.HasIndex("PadraoOperacionalId");
+
+                    b.HasIndex("ParadaId");
+
+                    b.ToTable("AuditoriaAdminEstrutura", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Ator", "\"Ator\" IN ('sessao','chave')");
+
+                            t.HasCheckConstraint("CK_AuditoriaAdminEstrutura_Justificativa", "\"Justificativa\" IS NULL OR char_length(\"Justificativa\") <= 1000");
+                        });
+                });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.Aviso", b =>
                 {
@@ -71,116 +141,6 @@ namespace NoPonto.Migrations
                     b.ToTable("Avisos", null, t =>
                         {
                             t.HasCheckConstraint("CK_Avisos_Nivel", "\"Nivel\" IN ('informativo','importante','obrigatorio')");
-                        });
-                });
-
-            modelBuilder.Entity("NoPonto.Domain.Entities.Reporte", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("Contexto")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<DateTimeOffset>("CriadoEm")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<Guid?>("InstalacaoId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTimeOffset?>("RespondidoEm")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Resposta")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<string>("Estado")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
-                        .HasDefaultValue("novo");
-
-                    b.Property<string>("ModeloAparelho")
-                        .HasMaxLength(80)
-                        .HasColumnType("character varying(80)");
-
-                    b.Property<string>("VersaoSistema")
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
-
-                    b.Property<int?>("BateriaPercentual")
-                        .HasColumnType("integer");
-
-                    b.Property<bool?>("BateriaCarregando")
-                        .HasColumnType("boolean");
-
-                    b.Property<bool?>("ModoEconomiaBateria")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("TipoRede")
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("UltimaFuncionalidade")
-                        .HasMaxLength(120)
-                        .HasColumnType("character varying(120)");
-
-                    b.Property<string>("FluxoLogs")
-                        .HasMaxLength(4000)
-                        .HasColumnType("character varying(4000)");
-
-                    b.Property<string>("PermissaoNotificacao")
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)");
-
-                    b.Property<string>("Tema")
-                        .HasMaxLength(10)
-                        .HasColumnType("character varying(10)");
-
-                    b.Property<double?>("EscalaFonte")
-                        .HasColumnType("double precision");
-
-                    b.Property<string>("TamanhoTela")
-                        .HasMaxLength(30)
-                        .HasColumnType("character varying(30)");
-
-                    b.Property<string>("Plataforma")
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
-
-                    b.Property<string>("Texto")
-                        .IsRequired()
-                        .HasMaxLength(1000)
-                        .HasColumnType("character varying(1000)");
-
-                    b.Property<string>("Tipo")
-                        .IsRequired()
-                        .ValueGeneratedOnAdd()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)")
-                        .HasDefaultValue("problema");
-
-                    b.Property<string>("Titulo")
-                        .IsRequired()
-                        .HasMaxLength(120)
-                        .HasColumnType("character varying(120)");
-
-                    b.Property<string>("VersaoApp")
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("Estado", "CriadoEm");
-
-                    b.ToTable("Reportes", null, t =>
-                        {
-                            t.HasCheckConstraint("CK_Reportes_Estado", "\"Estado\" IN ('novo','lido','resolvido')");
-                            t.HasCheckConstraint("CK_Reportes_Tipo", "\"Tipo\" IN ('problema','sugestao','outro')");
                         });
                 });
 
@@ -1471,10 +1431,12 @@ namespace NoPonto.Migrations
                         .HasDatabaseName("IX_RadarProgramacoes_Vencimentos")
                         .HasFilter("\"Estado\" = 'ativa'");
 
-                    b.ToTable("RadarProgramacoes", (string)null, t =>
+                    b.ToTable("RadarProgramacoes", null, t =>
                         {
-                            t.HasCheckConstraint("CK_RadarProgramacoes_Estado", "\"Estado\" IN ('ativa','pausada','concluida','erro')");
                             t.HasCheckConstraint("CK_RadarProgramacoes_Configuracao", "jsonb_typeof(\"Configuracao\") = 'object'");
+
+                            t.HasCheckConstraint("CK_RadarProgramacoes_Estado", "\"Estado\" IN ('ativa','pausada','concluida','erro')");
+
                             t.HasCheckConstraint("CK_RadarProgramacoes_Recorrencia", "(\"DataLocal\" IS NOT NULL AND cardinality(\"Dias\") = 0) OR (\"DataLocal\" IS NULL AND cardinality(\"Dias\") BETWEEN 1 AND 7 AND \"Dias\" <@ ARRAY[0,1,2,3,4,5,6])");
                         });
                 });
@@ -1776,6 +1738,117 @@ namespace NoPonto.Migrations
                     b.ToTable("RailScheduledStops", null, t =>
                         {
                             t.HasCheckConstraint("CK_RailScheduledStops_Time", "\"StopSequence\" > 0 AND \"StationOrder\" > 0 AND \"DayOffset\" >= 0 AND \"AbsoluteMinute\" = EXTRACT(HOUR FROM \"ScheduledTime\")::int * 60 + EXTRACT(MINUTE FROM \"ScheduledTime\")::int + \"DayOffset\" * 1440");
+                        });
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.Reporte", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<bool?>("BateriaCarregando")
+                        .HasColumnType("boolean");
+
+                    b.Property<int?>("BateriaPercentual")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Contexto")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("EscalaFonte")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Estado")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("novo");
+
+                    b.Property<string>("FluxoLogs")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<Guid?>("InstalacaoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ModeloAparelho")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<bool?>("ModoEconomiaBateria")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("PermissaoNotificacao")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Plataforma")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset?>("RespondidoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Resposta")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("TamanhoTela")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Tema")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("Texto")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("problema");
+
+                    b.Property<string>("TipoRede")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Titulo")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("UltimaFuncionalidade")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("VersaoApp")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<string>("VersaoSistema")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Estado", "CriadoEm");
+
+                    b.ToTable("Reportes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_Reportes_Estado", "\"Estado\" IN ('novo','lido','resolvido')");
+
+                            t.HasCheckConstraint("CK_Reportes_Tipo", "\"Tipo\" IN ('problema','sugestao','outro')");
                         });
                 });
 

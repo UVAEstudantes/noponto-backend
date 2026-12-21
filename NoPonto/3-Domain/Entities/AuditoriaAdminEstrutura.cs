@@ -1,0 +1,39 @@
+namespace NoPonto.Domain.Entities;
+
+// Auditoria append-only das escritas de estrutura pelo painel admin:
+// mover pino de parada, criar versao de padrao e publicar/rollback.
+// Nao ha identidade de usuario no painel, entao o ator e a via de
+// acesso (sessao do painel ou chave de admin). Os ids sao referencias
+// soltas, sem FK, para o registro sobreviver a qualquer exclusao.
+public sealed class AuditoriaAdminEstrutura
+{
+    public Guid Id { get; set; }
+    public DateTimeOffset CriadoEmUtc { get; set; }
+    public string Ator { get; set; } = null!;
+    public string Acao { get; set; } = null!;
+    public string EntidadeTipo { get; set; } = null!;
+    public Guid EntidadeId { get; set; }
+    public Guid? LinhaId { get; set; }
+    public Guid? PadraoOperacionalId { get; set; }
+    public Guid? PadraoVersaoAnteriorId { get; set; }
+    public Guid? PadraoVersaoNovaId { get; set; }
+    public Guid? ParadaId { get; set; }
+    public string? Antes { get; set; }
+    public string? Depois { get; set; }
+    public string? Justificativa { get; set; }
+}
+
+public static class AtoresAdminEstrutura
+{
+    public const string Sessao = "sessao";
+    public const string Chave = "chave";
+}
+
+public static class AcoesAuditoriaAdminEstrutura
+{
+    public const string ParadaLocalizacaoMovida = "PARADA_LOCALIZACAO_MOVIDA";
+    public const string VersaoCriada = "VERSAO_CRIADA";
+    public const string VersaoCriadaPublicada = "VERSAO_CRIADA_PUBLICADA";
+    public const string VersaoReutilizadaPublicada = "VERSAO_REUTILIZADA_PUBLICADA";
+    public const string VersaoPublicada = "VERSAO_PUBLICADA";
+}
