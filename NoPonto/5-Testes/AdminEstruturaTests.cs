@@ -268,31 +268,37 @@ public sealed class AdminEstruturaTests
     }
 
     // A consulta de linhas traduz para SQL com contagens e ordenacao
-    // pela allowlist, sem campo livre.
+    // pela allowlist, sem campo livre. Ordenar pela propriedade
+    // calculada do DTO nao traduz; a ordenacao vai sobre a entidade,
+    // repetindo a contagem na chave, antes da projecao.
     [Fact]
     public void ConsultaDeLinhasTraduzParaSql()
     {
         using var db = Db();
-        var query = db.Linhas.AsNoTracking()
-            .Select(x => new LinhaEstruturaAdminResposta(
-                x.Id, x.Codigo, x.Nome, x.ModalId, x.Modal.Nome, x.TipoRota,
-                x.Sentidos.Count(),
-                db.PadroesOperacionais.Count(p => p.Sentido.LinhaId == x.Id),
-                db.PadroesOperacionais.Count(p => p.Sentido.LinhaId == x.Id && p.VersaoAtualId != null),
-                db.OcorrenciasParadasPadroes.Count(o =>
-                    o.PadraoVersao.PadraoOperacional.Sentido.LinhaId == x.Id
-                    && o.PadraoVersao.PadraoOperacional.VersaoAtualId == o.PadraoVersaoId),
-                db.Tarifas.Any(t => t.LinhaId == x.Id),
-                db.FormasPagamentoVinculos.Any(v => v.LinhaId == x.Id)));
-        var sql = ConsultaAdmin.AplicarOrdenacao(query,
-            ConsultaAdmin.ParseOrdenacao("-qtdParadas,codigo",
-                ["codigo", "nome", "modal", "qtdParadas"], "codigo"),
-            new Dictionary<string, System.Linq.Expressions.Expression<Func<LinhaEstruturaAdminResposta, object>>>
-            {
-                ["codigo"] = x => x.Codigo,
-                ["qtdParadas"] = x => x.QtdParadasVersaoAtual
-            },
-            x => x.LinhaId).Skip(0).Take(50).ToQueryString();
+        var service = new AdminEstruturaService(db);
+        var campos = ConsultaAdmin.ParseOrdenacao("-qtdParadas,codigo",
+            ["codigo", "nome", "modal", "qtdParadas"], "codigo");
+        var sql = service.ProjetarLinhas(
+            service.OrdenarLinhas(db.Linhas.AsNoTracking(), campos)
+                .Skip(0).Take(50)).ToQueryString();
+        Assert.Contains("ORDER BY", sql);
+        Assert.Contains("LIMIT", sql);
+    }
+
+    // Mesmo cuidado nas excecoes de tarifa: valor e atualizadoEmUtc
+    // vem de subconsulta e a ordenacao precisa traduzir.
+    [Theory]
+    [InlineData("-atualizadoEmUtc,codigo")]
+    [InlineData("-valor,codigo")]
+    public void ConsultaDeExcecoesTraduzParaSql(string ordenar)
+    {
+        using var db = Db();
+        var service = new TarifaService(db, new TarifasStore(db));
+        var campos = ConsultaAdmin.ParseOrdenacao(ordenar,
+            ["atualizadoEmUtc", "codigo", "valor", "nome"], "-atualizadoEmUtc,codigo");
+        var sql = service.ProjetarExcecoes(
+            service.OrdenarExcecoes(db.Linhas.AsNoTracking(), campos)
+                .Skip(0).Take(25)).ToQueryString();
         Assert.Contains("ORDER BY", sql);
         Assert.Contains("LIMIT", sql);
     }

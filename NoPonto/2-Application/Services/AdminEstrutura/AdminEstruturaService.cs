@@ -88,7 +88,33 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
                 ? query.Where(x => db.Tarifas.Any(t => t.LinhaId == x.Id))
                 : query.Where(x => !db.Tarifas.Any(t => t.LinhaId == x.Id));
 
-        var projetada = query.Select(x => new LinhaEstruturaAdminResposta(
+        var total = await query.CountAsync(ct);
+        var itens = await ProjetarLinhas(OrdenarLinhas(query, campos)
+            .Skip((pagina - 1) * tamanho).Take(tamanho)).ToListAsync(ct);
+        itens = await ComTerminaisAsync(itens, ct);
+        return ConsultaAdmin.Paginar(itens, pagina, tamanho, total);
+    }
+
+    // Ordenacao sobre a entidade, antes da projecao: ordenar pela
+    // propriedade calculada do DTO (contagem em subconsulta) nao
+    // traduz para SQL no EF. A chave repete a contagem.
+    internal IQueryable<Linha> OrdenarLinhas(
+        IQueryable<Linha> query, IReadOnlyList<CampoOrdenacaoAdmin> campos)
+    {
+        var seletores = new Dictionary<string, Expression<Func<Linha, object>>>
+        {
+            ["codigo"] = x => x.Codigo,
+            ["nome"] = x => x.Nome,
+            ["modal"] = x => x.Modal.Nome,
+            ["qtdParadas"] = x => db.OcorrenciasParadasPadroes.Count(o =>
+                o.PadraoVersao.PadraoOperacional.Sentido.LinhaId == x.Id
+                && o.PadraoVersao.PadraoOperacional.VersaoAtualId == o.PadraoVersaoId)
+        };
+        return ConsultaAdmin.AplicarOrdenacao(query, campos, seletores, x => x.Id);
+    }
+
+    internal IQueryable<LinhaEstruturaAdminResposta> ProjetarLinhas(IQueryable<Linha> query) =>
+        query.Select(x => new LinhaEstruturaAdminResposta(
             x.Id, x.Codigo, x.Nome, x.ModalId, x.Modal.Nome, x.TipoRota,
             x.Sentidos.Count(),
             db.PadroesOperacionais.Count(p => p.Sentido.LinhaId == x.Id),
@@ -98,19 +124,6 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
                 && o.PadraoVersao.PadraoOperacional.VersaoAtualId == o.PadraoVersaoId),
             db.Tarifas.Any(t => t.LinhaId == x.Id),
             db.FormasPagamentoVinculos.Any(v => v.LinhaId == x.Id)));
-        var seletores = new Dictionary<string, Expression<Func<LinhaEstruturaAdminResposta, object>>>
-        {
-            ["codigo"] = x => x.Codigo,
-            ["nome"] = x => x.Nome,
-            ["modal"] = x => x.Modal,
-            ["qtdParadas"] = x => x.QtdParadasVersaoAtual
-        };
-        var total = await projetada.CountAsync(ct);
-        var itens = await ConsultaAdmin.AplicarOrdenacao(projetada, campos, seletores, x => x.LinhaId)
-            .Skip((pagina - 1) * tamanho).Take(tamanho).ToListAsync(ct);
-        itens = await ComTerminaisAsync(itens, ct);
-        return ConsultaAdmin.Paginar(itens, pagina, tamanho, total);
-    }
 
     private async Task<List<LinhaEstruturaAdminResposta>> ComTerminaisAsync(
         List<LinhaEstruturaAdminResposta> itens, CancellationToken ct)

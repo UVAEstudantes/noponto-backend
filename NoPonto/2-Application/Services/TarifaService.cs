@@ -152,31 +152,10 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
                     .Replace("ó", "o").Replace("ô", "o").Replace("õ", "o")
                     .Replace("ú", "u").Replace("ü", "u").Replace("ç", "c"), padrao, "\\"));
 
-        var projetada = query.Select(x => new ExcecaoProjetada(
-            db.Tarifas.Where(t => t.LinhaId == x.Id)
-                .Select(t => (Guid?)t.Id).FirstOrDefault(),
-            x.Id, x.Codigo, x.Nome, x.ModalId, x.Modal.Nome,
-            db.Tarifas.Where(t => t.LinhaId == x.Id)
-                .Select(t => (decimal?)t.Valor).FirstOrDefault(),
-            db.Tarifas.Where(t => t.LinhaId == x.Id)
-                .Select(t => t.Fonte).FirstOrDefault(),
-            db.Tarifas.Where(t => t.LinhaId == x.Id)
-                .Select(t => (DateTime?)t.CriadoEmUtc).FirstOrDefault(),
-            db.Tarifas.Where(t => t.LinhaId == x.Id)
-                .Select(t => (DateTime?)t.AtualizadoEmUtc).FirstOrDefault(),
-            db.FormasPagamentoVinculos.Any(v => v.LinhaId == x.Id)));
-        var seletores = new Dictionary<string, Expression<Func<ExcecaoProjetada, object>>>
-        {
-            ["atualizadoEmUtc"] = x => x.AtualizadoEmUtc!,
-            ["codigo"] = x => x.Codigo,
-            ["valor"] = x => x.Valor!,
-            ["nome"] = x => x.Nome
-        };
-        var total = await projetada.CountAsync(ct);
-        var paginaItens = await ConsultaAdmin
-            .AplicarOrdenacao(projetada, campos, seletores, x => x.LinhaId)
+        var total = await query.CountAsync(ct);
+        var paginaItens = await ProjetarExcecoes(OrdenarExcecoes(query, campos)
             .Skip((paginacao.Pagina - 1) * paginacao.TamanhoPagina)
-            .Take(paginacao.TamanhoPagina).ToListAsync(ct);
+            .Take(paginacao.TamanhoPagina)).ToListAsync(ct);
 
         var linhaIds = paginaItens.Select(x => x.LinhaId).ToArray();
         var vinculos = linhaIds.Length == 0
@@ -194,6 +173,39 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
                 .ToArray())).ToArray();
         return ConsultaAdmin.Paginar(itens, paginacao.Pagina, paginacao.TamanhoPagina, total);
     }
+
+    // Ordenacao sobre a entidade, antes da projecao: ordenar pela
+    // propriedade calculada do DTO (subconsulta da tarifa) nao traduz
+    // para SQL no EF. A chave repete a subconsulta.
+    internal IQueryable<Linha> OrdenarExcecoes(
+        IQueryable<Linha> query, IReadOnlyList<CampoOrdenacaoAdmin> campos)
+    {
+        var seletores = new Dictionary<string, Expression<Func<Linha, object>>>
+        {
+            ["atualizadoEmUtc"] = x => db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (DateTime?)t.AtualizadoEmUtc).FirstOrDefault()!,
+            ["codigo"] = x => x.Codigo,
+            ["valor"] = x => db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (decimal?)t.Valor).FirstOrDefault()!,
+            ["nome"] = x => x.Nome
+        };
+        return ConsultaAdmin.AplicarOrdenacao(query, campos, seletores, x => x.Id);
+    }
+
+    internal IQueryable<ExcecaoProjetada> ProjetarExcecoes(IQueryable<Linha> query) =>
+        query.Select(x => new ExcecaoProjetada(
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (Guid?)t.Id).FirstOrDefault(),
+            x.Id, x.Codigo, x.Nome, x.ModalId, x.Modal.Nome,
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (decimal?)t.Valor).FirstOrDefault(),
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => t.Fonte).FirstOrDefault(),
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (DateTime?)t.CriadoEmUtc).FirstOrDefault(),
+            db.Tarifas.Where(t => t.LinhaId == x.Id)
+                .Select(t => (DateTime?)t.AtualizadoEmUtc).FirstOrDefault(),
+            db.FormasPagamentoVinculos.Any(v => v.LinhaId == x.Id)));
 
     // Exclui a forma do catalogo desvinculando de todos os modais e linhas
     // na mesma transacao; a FK do vinculo e Restrict, entao vinculo sai
@@ -299,7 +311,7 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
     }
 
     // Projecao da lista de excecoes antes de anexar as formas da pagina.
-    private sealed record ExcecaoProjetada(
+    internal sealed record ExcecaoProjetada(
         Guid? TarifaId, Guid LinhaId, string Codigo, string Nome,
         Guid ModalId, string Modal, decimal? Valor, string? Fonte,
         DateTime? CriadoEmUtc, DateTime? AtualizadoEmUtc, bool TemFormasProprias);
