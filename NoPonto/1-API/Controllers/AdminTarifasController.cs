@@ -24,7 +24,7 @@ namespace NoPonto.API.Controllers;
 [ProducesResponseType(503)]
 public sealed class AdminTarifasController(TarifaService service) : ControllerBase
 {
-    /// <summary>Modais com tarifa e formas, catalogo de formas e linhas com excecao ou vinculo proprio.</summary>
+    /// <summary>Agregado leve: modais com tarifa e formas, catalogo de formas e total de excecoes. Linhas com excecao ou vinculo proprio vem de /excecoes paginado.</summary>
     [HttpGet, ProducesResponseType(typeof(TarifasAdminResposta), 200)]
     public async Task<ActionResult<TarifasAdminResposta>> Listar(CancellationToken ct) =>
         Ok(await service.ListarAdminAsync(ct));
@@ -36,8 +36,11 @@ public sealed class AdminTarifasController(TarifaService service) : ControllerBa
         Ok(await service.BuscarLinhasAdminAsync(busca, ct));
 
     /// <summary>
-    /// Excecoes de tarifa por linha, paginadas. Filtros: busca (codigo ou
-    /// nome da linha, sem acento), modalId e fonte (MANUAL ou ARCGIS_SPPO).
+    /// Linhas com excecao de tarifa ou vinculo proprio de formas,
+    /// paginadas, com as formas vinculadas de cada linha da pagina.
+    /// Valor/fonte nulos: linha so com formas, herdando o modal. Filtros:
+    /// busca (codigo ou nome da linha, sem acento), modalId e fonte
+    /// (MANUAL ou ARCGIS_SPPO; casa so quem tem excecao daquela fonte).
     /// Ordenacao declarativa, "-" e decrescente: atualizadoEmUtc, codigo,
     /// valor, nome. Padrao "-atualizadoEmUtc,codigo", pageSize de 1 a 100.
     /// </summary>

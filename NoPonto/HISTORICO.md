@@ -397,3 +397,9 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - Tarifas: `GET /admin/tarifas/excecoes` lista excecoes por linha paginadas com busca/modal/fonte e ordenacao por allowlist, sem mudar a foto agregada de `GET /admin/tarifas`. Catalogo de icones das formas ampliado de 6 para 16 nomes Lucide (todos com ate 20 caracteres) e exposto em `GET /admin/tarifas/icones`. Aceitar icone novo no backend nao quebra o app antigo; usar o icone numa forma antes do app ter fallback para nome desconhecido e que quebra a exibicao nele, entao a troca no catalogo espera o frontend.
 - Gzip passa a valer tambem para `GET /admin/estrutura/*`, alem das rotas publicas grandes; escrita e sessao continuam sem compressao. Nenhum contrato publico muda: tudo novo sob `/admin`, aditivo.
 - Testes novos de parser de ordenacao, paginacao, validacoes de edicao, diff, hash, rotas administrativas, gzip e icones na allowlist offline, mais integracao PostgreSQL/PostGIS de CAS, publicacao, rollback, mover pino e auditoria para banco descartavel explicito. Build Release aprovado com seis avisos preexistentes; a suite via testhost nao conecta neste ambiente, validar no CI offline.
+
+## 2026-12-21 - Reconciliacao de contrato adm x backend (tarifas)
+
+- `GET /admin/tarifas` enxugado: nao traz mais `linhas` (todas as excecoes e vinculos a cada leitura); devolve modais, catalogo de formas e `totalExcecoes`. Quem consome e so o painel admin, atualizado junto.
+- `GET /admin/tarifas/excecoes` passa a listar linhas com excecao de tarifa OU vinculo proprio de formas, com `formasPagamento` vinculadas de cada linha da pagina. Linha so com formas vem com `valor`/`fonte`/`tarifaId`/timestamps nulos (herda o modal), para o vinculo continuar gerenciavel sem o agregado. Filtro `fonte` continua so `MANUAL` ou `ARCGIS_SPPO` e casa apenas quem tem excecao daquela fonte.
+- Sem migration e sem mudanca em contrato publico; mudanca restrita a fachada admin de tarifas.

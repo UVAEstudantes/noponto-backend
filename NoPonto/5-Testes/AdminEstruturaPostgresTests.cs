@@ -235,7 +235,7 @@ public sealed class AdminEstruturaPostgresTests(AdminEstruturaPostgresFixture fi
         var excecoes = await tarifas.ListarExcecoesAdminAsync(
             "magarca", null, "MANUAL", 1, 10, "-valor");
         Assert.Equal(1, excecoes.TotalRegistros);
-        Assert.Equal(5.50m, excecoes.Itens[0].Valor);
+        Assert.Equal((decimal?)5.50m, excecoes.Itens[0].Valor);
 
         var detalhe = await service.BuscarVersaoAsync(cenario.VersaoBaseId, "edicao");
         Assert.Equal(2, detalhe.TotalVertices);

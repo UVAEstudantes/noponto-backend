@@ -14,7 +14,7 @@ namespace NoPonto.Tests;
 public sealed class AdminTarifasTests
 {
     [Fact]
-    public void AgregadoSeparaModalCatalogoELinhasComExcecao()
+    public void AgregadoLeveSeparaModalCatalogoETotalDeExcecoes()
     {
         var onibus = new Modal { Id = Guid.NewGuid(), Nome = "Ônibus" };
         var brt = new Modal { Id = Guid.NewGuid(), Nome = "BRT" };
@@ -23,22 +23,13 @@ public sealed class AdminTarifasTests
         var cartao = new FormaPagamento { Id = Guid.NewGuid(), Nome = "Cartão", NomeNormalizado = "cartão",
             Icone = "credit-card", Cor = null };
         var atualizado = new DateTime(2026, 12, 21, 1, 0, 0, DateTimeKind.Utc);
-        var linhaExcecao = new Linha { Id = Guid.NewGuid(), ModalId = onibus.Id, Codigo = "838", Nome = "Campo Grande" };
-        var linhaVinculo = new Linha { Id = Guid.NewGuid(), ModalId = onibus.Id, Codigo = "855", Nome = "Magarça" };
 
         var foto = TarifaService.MontarAdmin(
             [onibus, brt],
-            [
-                new Tarifa { Id = Guid.NewGuid(), ModalId = onibus.Id, Valor = 4.70m, Fonte = "MANUAL", AtualizadoEmUtc = atualizado },
-                new Tarifa { Id = Guid.NewGuid(), LinhaId = linhaExcecao.Id, Valor = 5.00m, Fonte = "ARCGIS_SPPO", AtualizadoEmUtc = atualizado },
-            ],
+            [new Tarifa { Id = Guid.NewGuid(), ModalId = onibus.Id, Valor = 4.70m, Fonte = "MANUAL", AtualizadoEmUtc = atualizado }],
             [pix, cartao],
-            [
-                new FormaPagamentoVinculo { Id = Guid.NewGuid(), ModalId = onibus.Id, FormaPagamentoId = pix.Id, FormaPagamento = pix },
-                new FormaPagamentoVinculo { Id = Guid.NewGuid(), LinhaId = linhaVinculo.Id, FormaPagamentoId = cartao.Id, FormaPagamento = cartao },
-                new FormaPagamentoVinculo { Id = Guid.NewGuid(), LinhaId = linhaExcecao.Id, FormaPagamentoId = pix.Id, FormaPagamento = pix },
-            ],
-            [linhaVinculo, linhaExcecao]);
+            [new FormaPagamentoVinculo { Id = Guid.NewGuid(), ModalId = onibus.Id, FormaPagamentoId = pix.Id, FormaPagamento = pix }],
+            totalExcecoes: 1);
 
         // Modais ordenados por nome; BRT sem tarifa vem com tarifa nula.
         Assert.Equal(["BRT", "Ônibus"], foto.Modais.Select(x => x.Nome).ToArray());
@@ -52,14 +43,10 @@ public sealed class AdminTarifasTests
         Assert.Equal("qr-code", foto.FormasPagamento[1].Icone);
         Assert.Equal("#32BCAD", foto.FormasPagamento[1].Cor);
 
-        // So linhas com excecao ou vinculo proprio, ordenadas por codigo.
-        Assert.Equal(["838", "855"], foto.Linhas.Select(x => x.Codigo).ToArray());
-        Assert.Equal(new TarifaAdminResposta(5.00m, "ARCGIS_SPPO", atualizado), foto.Linhas[0].Tarifa);
-        Assert.Equal(onibus.Id, foto.Linhas[0].ModalId);
-        Assert.Equal("Ônibus", foto.Linhas[0].ModalNome);
-        Assert.Equal([pix.Id], foto.Linhas[0].FormasPagamento.Select(x => x.Id).ToArray());
-        Assert.Null(foto.Linhas[1].Tarifa);
-        Assert.Equal([cartao.Id], foto.Linhas[1].FormasPagamento.Select(x => x.Id).ToArray());
+        // Agregado leve: sem as linhas de excecao, so o total delas. As
+        // linhas (838 com excecao, 855 so com vinculo) vem paginadas de
+        // ListarExcecoesAdminAsync, com as formas de cada uma.
+        Assert.Equal(1, foto.TotalExcecoes);
     }
 
     [Theory]
