@@ -310,23 +310,82 @@ def _migration_command(image, env_file, mode, timeout=300):
                            + (detail[-1] if detail else 'sem detalhe')) from None
     return output
 
+# O banco passa de 20 GB, quase tudo historico operacional regeneravel
+# (posicoes, passagens, telemetria). Dump completo com compressao padrao
+# em um nucleo do servidor caseiro estourou 600 s em 2026-12-21 e abortou
+# o deploy antes da migration. O backup pre-migration protege estrutura e
+# dado de negocio contra migration ruim; historico regeneravel entra so
+# com schema, sem dados. Compressao leve (-Z1) troca tamanho por CPU, que
+# e o recurso escasso aqui. Timeout abaixo do teto do job com folga para
+# aplicar a migration depois.
+BACKUP_TIMEOUT_SEGUNDOS = 420
+BACKUP_SEM_DADOS = (
+    'PosicoesVeiculo', 'HistoricoPassagens', 'EventosViagem',
+    'TelemetriasVeiculoMl', 'PrevisoesEtaV2',
+    'PositionCorrectionShadowOrigins', 'EtaShadowAgregados',
+    'EtaShadowSerieHora',
+)
+
 def _backup_banco(commit):
     backups = STATE / 'backups'
     backups.mkdir(mode=0o700, exist_ok=True)
     stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime())
     target = backups / ('pre-migration-' + stamp + '-' + commit[:12] + '.dump')
     temporary = target.with_suffix('.dump.tmp')
+    exclude = ' '.join('--exclude-table-data=\\"%s\\"' % nome
+                       for nome in BACKUP_SEM_DADOS)
+    comando = ('pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc -Z1 '
+               + exclude)
+    inicio = time.monotonic()
     try:
         with temporary.open('wb') as sink:
-            subprocess.run(['docker', 'exec', 'transporte_postgres', 'sh', '-c',
-                            'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc'],
-                           stdout=sink, stderr=subprocess.DEVNULL, timeout=600, check=True)
-        assert temporary.stat().st_size > 0
+            # Grupo proprio: no timeout, mata o grupo inteiro para nao
+            # deixar pg_dump orfao segurando disco nem o lock do deploy.
+            processo = subprocess.Popen(
+                ['docker', 'exec', 'transporte_postgres', 'sh', '-c', comando],
+                stdout=sink, stderr=subprocess.DEVNULL,
+                start_new_session=True)
+            try:
+                while True:
+                    try:
+                        codigo = processo.wait(timeout=60)
+                        break
+                    except subprocess.TimeoutExpired:
+                        decorrido = int(time.monotonic() - inicio)
+                        if decorrido >= BACKUP_TIMEOUT_SEGUNDOS:
+                            raise
+                        tamanho = temporary.stat().st_size // (1024 * 1024)
+                        log('Backup pre-migration: %d MB gravados em %d s.'
+                            % (tamanho, decorrido))
+            except subprocess.TimeoutExpired:
+                import signal
+                os.killpg(processo.pid, signal.SIGKILL)
+                processo.wait()
+                # Matar o cliente docker nao mata o pg_dump dentro do
+                # container; encerra ele la dentro tambem.
+                subprocess.run(
+                    ['docker', 'exec', 'transporte_postgres', 'sh', '-c',
+                     'pkill -9 pg_dump || true'],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    timeout=30)
+                raise AssertionError(
+                    'Backup pre-migration estourou o timeout de %d s '
+                    'gravando o dump; deploy abortado antes da migration, '
+                    'API antiga intacta.' % BACKUP_TIMEOUT_SEGUNDOS) from None
+        if codigo != 0 or temporary.stat().st_size == 0:
+            raise AssertionError(
+                'Backup pre-migration falhou (pg_dump saiu com codigo %d); '
+                'deploy abortado antes da migration.' % codigo)
         temporary.chmod(0o600)
         temporary.replace(target)
+    except AssertionError:
+        temporary.unlink(missing_ok=True)
+        raise
     except Exception:
         temporary.unlink(missing_ok=True)
-        raise RuntimeError('Backup antes da migration falhou; deploy abortado.') from None
+        raise AssertionError(
+            'Backup pre-migration falhou ao gravar o dump; '
+            'deploy abortado antes da migration.') from None
     antigos = sorted(backups.glob('pre-migration-*.dump'))
     for old in antigos[:-MIGRATION_BACKUPS_KEPT]:
         old.unlink(missing_ok=True)
