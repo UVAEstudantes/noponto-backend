@@ -13,7 +13,7 @@ from test_radar_release import release, base, running, IMAGE, PREVIOUS
 
 class CiReleaseTests(unittest.TestCase):
     def execute(self, check=False, failure=None, drift=False, sequence='167', env_text=None, merged=None,
-                marker='166', metadata_extra=None, frozen_env=None):
+                marker='166', metadata_extra=None, frozen_env=None, migration_error=None):
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             original = base()
@@ -49,9 +49,18 @@ class CiReleaseTests(unittest.TestCase):
             signals = types.SimpleNamespace(SIGHUP=1, SIGINT=2, SIGTERM=15, signal=lambda *a: None)
             def command(command, *args):
                 return IMAGE if command[:3] == ['docker', 'image', 'inspect'] else ''
+            ordem = []
+            def migrations(*a):
+                ordem.append('migrations')
+                if migration_error: raise migration_error
+                return []
+            def sobe(path):
+                ordem.append('up')
             with (patch.object(release, 'radar_private'), patch.object(release, 'ENV_FILE', env_file),
                  patch.object(release, 'inspect', side_effect=[before, before] if failure else [before, after]),
-                 patch.object(release, 'run', side_effect=command) as run, patch.object(release, 'up') as up,
+                 patch.object(release, 'aplicar_migrations_deploy', side_effect=migrations) as aplicar,
+                 patch.object(release, 'run', side_effect=command) as run,
+                 patch.object(release, 'up', side_effect=sobe) as up,
                  patch.object(release, 'healthy', side_effect=[failure, None] if failure else None),
                  patch.dict(sys.modules, {'fcntl': fcntl, 'signal': signals})):
                 error = None
@@ -60,6 +69,7 @@ class CiReleaseTests(unittest.TestCase):
                 except BaseException as ex:
                     error = ex
             result = {p.name: p.read_bytes() for p in root.iterdir() if p.is_file()}
+            self.ordem = ordem
             return original, metadata, before, result, run, up, error
 
     def test_preflight_is_readonly_and_checks_drift_and_sequence(self):
@@ -210,3 +220,101 @@ class CiReleaseTests(unittest.TestCase):
         self.assertEqual({}, release.server_env_updates(
             {'Radar__Push__BaseUrl': 'https://exp.host/'},
             {'Radar__Push__BaseUrl': 'https://exp.host/'}))
+
+
+class DeployMigrationsTests(unittest.TestCase):
+    """Backup e aplicacao com fakes de docker; nenhum banco real."""
+
+    def aplicar(self, verificar, backup_error=False, aplicar_error=None, backups_antigos=0):
+        import subprocess as sp
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            if backups_antigos:
+                pasta = root / 'backups'; pasta.mkdir()
+                for i in range(backups_antigos):
+                    (pasta / ('pre-migration-2026010%d-000000-aaaaaaaaaaaa.dump' % i)).write_bytes(b'x')
+            chamadas = []
+            def command(cmd, *a):
+                chamadas.append(cmd[-1])
+                if cmd[-1] == 'verificar':
+                    if isinstance(verificar, Exception): raise verificar
+                    return verificar
+                if aplicar_error: raise aplicar_error
+                return 'APLICADA 20261221052839_AuditoriaAdminEstrutura\n'
+            def dump(cmd, stdout=None, **kw):
+                chamadas.append('backup')
+                if backup_error: raise sp.CalledProcessError(1, cmd)
+                stdout.write(b'PGDMP-fixture')
+            with (patch.object(release, 'STATE', root),
+                 patch.object(release, 'run', side_effect=command),
+                 patch.object(release.subprocess, 'run', side_effect=dump)):
+                error = None
+                try:
+                    pendentes = release.aplicar_migrations_deploy(
+                        'ghcr.io/guilhermedesales/noponto-api@' + IMAGE,
+                        {'ASPNETCORE_ENVIRONMENT': 'Production'}, 'c' * 40)
+                except BaseException as ex:
+                    error, pendentes = ex, None
+            arquivos = sorted(p.name for p in root.rglob('*') if p.is_file())
+            return pendentes, error, chamadas, arquivos
+
+    def test_sem_pendente_eh_noop_sem_backup(self):
+        pendentes, error, chamadas, arquivos = self.aplicar('PENDENTES 0\n')
+        self.assertIsNone(error)
+        self.assertEqual([], pendentes)
+        self.assertEqual(['verificar'], chamadas)
+        self.assertEqual([], arquivos)
+
+    def test_pendente_faz_backup_antes_de_aplicar_e_rotaciona(self):
+        pendentes, error, chamadas, arquivos = self.aplicar(
+            'PENDENTES 1\nPENDENTE 20261221052839_AuditoriaAdminEstrutura\n',
+            backups_antigos=4)
+        self.assertIsNone(error)
+        self.assertEqual(['20261221052839_AuditoriaAdminEstrutura'], pendentes)
+        self.assertEqual(['verificar', 'backup', 'aplicar'], chamadas)
+        dumps = [a for a in arquivos if a.endswith('.dump')]
+        self.assertEqual(3, len(dumps))
+        self.assertNotIn('migration.env', arquivos)
+
+    def test_falha_de_backup_aborta_sem_aplicar(self):
+        _, error, chamadas, arquivos = self.aplicar(
+            'PENDENTES 1\nPENDENTE 20261221052839_AuditoriaAdminEstrutura\n',
+            backup_error=True)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(['verificar', 'backup'], chamadas)
+        self.assertEqual([], [a for a in arquivos if a.endswith('.dump')])
+
+    def test_falha_ao_aplicar_aborta(self):
+        import subprocess as sp
+        falha = sp.CalledProcessError(1, 'docker', output='Falha nas migrations do deploy: NpgsqlException\n')
+        _, error, chamadas, _ = self.aplicar(
+            'PENDENTES 1\nPENDENTE 20261221052839_AuditoriaAdminEstrutura\n',
+            aplicar_error=falha)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertEqual(['verificar', 'backup', 'aplicar'], chamadas)
+
+    def test_destrutiva_sem_liberacao_aborta(self):
+        import subprocess as sp
+        falha = sp.CalledProcessError(
+            2, 'docker',
+            output='Migration destrutiva sem liberacao: 20260101000000_RemoveLegado. '
+                   'Libere em migrations-liberadas.txt com o id e o motivo, ou aplique manualmente.\n')
+        _, error, chamadas, _ = self.aplicar(
+            'PENDENTES 1\nPENDENTE 20260101000000_RemoveLegado\n',
+            aplicar_error=falha)
+        self.assertIsInstance(error, RuntimeError)
+        self.assertIn('destrutiva sem liberacao', str(error))
+        self.assertEqual(['verificar', 'backup', 'aplicar'], chamadas)
+
+    def test_migration_antes_da_troca_e_falha_nao_troca_api(self):
+        ci = CiReleaseTests('test_success_changes_only_api_image_and_persists_digest_sequence_and_live_rollback')
+        _, _, _, files, _, up, error = ci.execute()
+        self.assertIsNone(error)
+        self.assertEqual(['migrations', 'up'], ci.ordem)
+        _, metadata, _, files, _, up, error = ci.execute(
+            migration_error=RuntimeError('backup falhou'))
+        self.assertIsInstance(error, RuntimeError)
+        up.assert_not_called()
+        self.assertNotIn('ci-active.json', files)
+        self.assertEqual(metadata, json.loads(files['active.manual.json']))
+        self.assertEqual('166', files['active.run'].decode().strip())

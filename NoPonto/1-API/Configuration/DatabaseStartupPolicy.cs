@@ -34,8 +34,8 @@ internal static class DatabaseStartupPolicy
 
             if (hasPending)
             {
-                logger.LogError("Startup bloqueado: migrations EF pendentes. Aplicação manual autorizada é necessária.");
-                throw new InvalidOperationException("Startup bloqueado: migrations EF pendentes; execute o procedimento manual autorizado antes de iniciar a API.");
+                logger.LogError("Startup bloqueado: migrations EF pendentes. O deploy aplica antes da troca da API.");
+                throw new InvalidOperationException("Startup bloqueado: migrations EF pendentes; o deploy deve aplicar antes de iniciar a API.");
             }
 
             logger.LogInformation("Verificação de migrations EF aprovada; migração automática desabilitada.");

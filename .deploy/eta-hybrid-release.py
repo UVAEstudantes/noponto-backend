@@ -251,6 +251,73 @@ def read_server_env_updates(current):
         return {}
     return server_env_updates(parse_dotenv(ENV_FILE.read_text(encoding='utf-8-sig')), current)
 
+# Migrations no deploy: a imagem candidata verifica as pendentes com o
+# ambiente que ela mesma vai usar. Havendo pendente, backup do banco vem
+# antes de aplicar, e a aplicacao acontece antes da troca da API: falha em
+# qualquer passo aborta o deploy com a API antiga intacta. Migration
+# destrutiva sem liberacao versionada no repositorio bloqueia no comando
+# da imagem (codigo 2). Rollback de imagem nao reverte migration aditiva,
+# que por desenho nao quebra a API anterior.
+MIGRATION_BACKUPS_KEPT = 3
+
+def _migration_command(image, env_file, mode):
+    try:
+        output = run(['docker', 'run', '--rm', '--network', 'container:noponto_api',
+                      '--env-file', str(env_file), image,
+                      '--deploy-migrations', mode], 900)
+    except subprocess.CalledProcessError as error:
+        # A saida do comando so traz ids de migration e status, sem segredo.
+        detail = (error.output or '').strip().splitlines()
+        raise RuntimeError('Migrations do deploy falharam (' + mode + '): '
+                           + (detail[-1] if detail else 'sem detalhe')) from None
+    return output
+
+def _backup_banco(commit):
+    backups = STATE / 'backups'
+    backups.mkdir(mode=0o700, exist_ok=True)
+    stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime())
+    target = backups / ('pre-migration-' + stamp + '-' + commit[:12] + '.dump')
+    temporary = target.with_suffix('.dump.tmp')
+    try:
+        with temporary.open('wb') as sink:
+            subprocess.run(['docker', 'exec', 'transporte_postgres', 'sh', '-c',
+                            'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc'],
+                           stdout=sink, stderr=subprocess.DEVNULL, timeout=1800, check=True)
+        assert temporary.stat().st_size > 0
+        temporary.chmod(0o600)
+        temporary.replace(target)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError('Backup antes da migration falhou; deploy abortado.') from None
+    antigos = sorted(backups.glob('pre-migration-*.dump'))
+    for old in antigos[:-MIGRATION_BACKUPS_KEPT]:
+        old.unlink(missing_ok=True)
+    return target
+
+def aplicar_migrations_deploy(image, environment, commit):
+    env_file = STATE / 'migration.env'
+    lines = []
+    for key, value in environment.items():
+        value = str(value)
+        assert '\n' not in value and '\r' not in value
+        lines.append(key + '=' + value)
+    env_file.write_text('\n'.join(lines) + '\n'); env_file.chmod(0o600)
+    try:
+        output = _migration_command(image, env_file, 'verificar')
+        pending = [line.split(' ', 1)[1] for line in output.splitlines()
+                   if line.startswith('PENDENTE ')]
+        if not pending:
+            print('Migrations: nenhuma pendente.')
+            return []
+        print('Migrations pendentes: ' + ', '.join(pending))
+        backup = _backup_banco(commit)
+        print('Backup pre-migration gravado: ' + backup.name)
+        _migration_command(image, env_file, 'aplicar')
+        print('Migrations aplicadas antes da troca da API.')
+        return pending
+    finally:
+        env_file.unlink(missing_ok=True)
+
 def ci_release(args):
     """Promote one digest using the same frozen configuration, lock and API rollback.
 
@@ -321,6 +388,11 @@ def ci_release(args):
         for key in removals:
             candidate['services']['api']['environment'].pop(key, None)
         assert candidate['services']['api']['environment'].get('ASPNETCORE_ENVIRONMENT') == 'Production'
+        # Backup e migrations antes de gravar estado ou trocar a API:
+        # falha aqui aborta com a API antiga e o metadata intactos.
+        aplicar_migrations_deploy(args.image,
+                                  candidate['services']['api']['environment'],
+                                  args.commit)
         radar_save('ci-previous.json', original)
         path = radar_save('ci-active.json', candidate)
         import signal
