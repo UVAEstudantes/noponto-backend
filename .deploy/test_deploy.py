@@ -454,7 +454,7 @@ class DeployTests(unittest.TestCase):
                        'assert key.stat().st_mode & 0o777 == 0o600\n'
                        'assert "StrictHostKeyChecking=yes" in args\n'
                        'assert "BatchMode=yes" in args\n'
-                       'assert "python3 -I - ci --image ghcr.io/" in args[-1]\n'
+                       'assert "python3 -u -I - ci --image ghcr.io/" in args[-1]\n'
                        'data=sys.stdin.read(); assert "def ci_release(args):" in data\n'
                        'Path(os.environ["FIXTURE"],"ssh-key-path").write_text(str(key))\n')
         ssh.chmod(0o700)
