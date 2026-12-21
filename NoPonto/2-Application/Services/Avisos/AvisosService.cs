@@ -18,10 +18,169 @@ public sealed class AvisosService(
 {
     public static readonly string[] NiveisValidos = ["informativo", "importante", "obrigatorio"];
 
+    // Versao vinda so da variavel de ambiente (AppVersao__*).
     public AppVersaoDto ObterVersao() => new(
         versao.Value.VersaoRecente.Trim(),
         versao.Value.VersaoMinimaSuportada.Trim(),
         versao.Value.UrlAtualizacao.Trim());
+
+    // Versao vigente para o app: o registro mais recente do banco manda;
+    // sem registro (ou sem banco), cai para a variavel de ambiente. A
+    // versao minima suportada continua vindo do ambiente.
+    public async Task<AppVersaoDto> ObterVersaoAsync(CancellationToken ct = default)
+    {
+        if (db is null)
+            return ObterVersao();
+        var anunciada = await db.AppVersoesAnunciadas.AsNoTracking()
+            .OrderByDescending(v => v.CriadoEmUtc)
+            .FirstOrDefaultAsync(ct);
+        return MontarVersao(anunciada, ObterVersao());
+    }
+
+    public static AppVersaoDto MontarVersao(AppVersaoAnunciada? anunciada, AppVersaoDto doAmbiente) =>
+        anunciada is null
+            ? doAmbiente
+            : new(anunciada.Versao, doAmbiente.VersaoMinimaSuportada, anunciada.Url,
+                anunciada.UrlApk, anunciada.TamanhoBytes, anunciada.Sha256);
+
+    // Registra a versao anunciada e dispara o push uma unica vez por
+    // versao. Chamar de novo com a mesma versao atualiza os dados do
+    // arquivo (url, tamanho, hash) sem disparar outro push; se o push
+    // ainda nao saiu (registro sem anunciar ou tentativa que falhou),
+    // esta chamada dispara. Retorna o resultado ou os erros de validacao.
+    public async Task<(AppVersaoAnunciadaDto? Resultado, IReadOnlyList<string> Erros)> AnunciarVersaoAsync(
+        AnunciarAppVersaoRequest pedido, CancellationToken ct = default)
+    {
+        var erros = ValidarAnuncio(pedido);
+        if (erros.Count > 0 || db is null)
+            return (null, erros.Count > 0 ? erros : ["Banco indisponivel."]);
+
+        var agora = clock.GetUtcNow();
+        var versaoAnunciada = pedido.Versao!.Trim();
+        var registro = await db.AppVersoesAnunciadas
+            .FirstOrDefaultAsync(v => v.Versao == versaoAnunciada, ct);
+        var jaAnunciada = registro?.PushEnviadoEmUtc is not null;
+
+        if (registro is null)
+        {
+            registro = new AppVersaoAnunciada
+            {
+                Id = Guid.NewGuid(),
+                Versao = versaoAnunciada,
+                CriadoEmUtc = agora,
+            };
+            db.AppVersoesAnunciadas.Add(registro);
+        }
+        AplicarAnuncio(registro, pedido);
+        registro.AtualizadoEmUtc = agora;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            // Corrida entre duas chamadas da mesma versao: o indice unico
+            // barrou a segunda. Quem gravou primeiro segue com o push;
+            // esta chamada so devolve o estado, sem disparar outro.
+            db.Entry(registro).State = EntityState.Detached;
+            var gravado = await db.AppVersoesAnunciadas.AsNoTracking()
+                .FirstOrDefaultAsync(v => v.Versao == versaoAnunciada, ct);
+            if (gravado is null)
+                throw;
+            return (ParaDto(gravado, jaAnunciada: true, push: null), []);
+        }
+
+        AvisosPushResultado? resultadoPush = null;
+        if (DeveDispararPush(pedido.Anunciar, registro.PushEnviadoEmUtc))
+        {
+            resultadoPush = await DispararPushAsync(
+                "Atualizacao disponivel",
+                $"A versao {registro.Versao} do NoPonto ja esta disponivel.",
+                DadosPushAtualizacao(registro),
+                null, ct);
+            if (PushSaiu(resultadoPush.Status))
+            {
+                registro.PushEnviadoEmUtc = clock.GetUtcNow();
+                await db.SaveChangesAsync(ct);
+            }
+        }
+        return (ParaDto(registro, jaAnunciada, resultadoPush), []);
+    }
+
+    // Push so sai se pedido e ainda nao carimbado para esta versao.
+    public static bool DeveDispararPush(bool anunciar, DateTimeOffset? pushEnviadoEmUtc) =>
+        anunciar && pushEnviadoEmUtc is null;
+
+    // Status em que o push foi entregue ao provedor (ou nao havia para
+    // quem entregar): carimba e nao repete. Bloqueado/falhou nao
+    // carimba, para a proxima chamada tentar de novo.
+    public static bool PushSaiu(string status) =>
+        status is "enviado" or "parcial" or "sem_destinatarios";
+
+    // Aplica os dados do pedido ao registro. Campo opcional ausente nao
+    // apaga o que ja estava gravado; url direta de APK e deduzida
+    // quando a propria Url ja aponta para o arquivo.
+    public static void AplicarAnuncio(AppVersaoAnunciada registro, AnunciarAppVersaoRequest pedido)
+    {
+        registro.Url = pedido.Url!.Trim();
+        var urlApk = string.IsNullOrWhiteSpace(pedido.UrlApk) ? null : pedido.UrlApk.Trim();
+        urlApk ??= registro.Url.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)
+            ? registro.Url
+            : null;
+        if (urlApk is not null)
+            registro.UrlApk = urlApk;
+        if (pedido.TamanhoBytes is not null)
+            registro.TamanhoBytes = pedido.TamanhoBytes;
+        if (!string.IsNullOrWhiteSpace(pedido.Sha256))
+            registro.Sha256 = pedido.Sha256.Trim().ToLowerInvariant();
+    }
+
+    public static IReadOnlyList<string> ValidarAnuncio(AnunciarAppVersaoRequest pedido)
+    {
+        var erros = new List<string>();
+        if (string.IsNullOrWhiteSpace(pedido.Versao))
+            erros.Add("Versao e obrigatoria.");
+        else if (pedido.Versao.Trim().Length > 40)
+            erros.Add("Versao deve ter no maximo 40 caracteres.");
+        if (string.IsNullOrWhiteSpace(pedido.Url))
+            erros.Add("Url e obrigatoria.");
+        else if (!Uri.TryCreate(pedido.Url.Trim(), UriKind.Absolute, out var url)
+            || url.Scheme is not ("http" or "https"))
+            erros.Add("Url deve ser um endereco http(s) absoluto valido.");
+        else if (pedido.Url.Trim().Length > 1000)
+            erros.Add("Url deve ter no maximo 1000 caracteres.");
+        if (!string.IsNullOrWhiteSpace(pedido.UrlApk)
+            && (!Uri.TryCreate(pedido.UrlApk.Trim(), UriKind.Absolute, out var urlApk)
+                || urlApk.Scheme is not ("http" or "https")))
+            erros.Add("UrlApk deve ser um endereco http(s) absoluto valido.");
+        else if (pedido.UrlApk?.Trim().Length > 1000)
+            erros.Add("UrlApk deve ter no maximo 1000 caracteres.");
+        if (pedido.TamanhoBytes is <= 0)
+            erros.Add("TamanhoBytes deve ser maior que zero.");
+        if (!string.IsNullOrWhiteSpace(pedido.Sha256) && !Sha256Valido(pedido.Sha256.Trim()))
+            erros.Add("Sha256 deve ser o hash hexadecimal de 64 caracteres.");
+        return erros;
+    }
+
+    public static bool Sha256Valido(string valor) =>
+        valor.Length == 64 && valor.All(c => char.IsAsciiHexDigit(c));
+
+    private static object DadosPushAtualizacao(AppVersaoAnunciada registro) => new
+    {
+        mode = "atualizacao",
+        versao = registro.Versao,
+        url = registro.Url,
+        urlApk = registro.UrlApk,
+        tamanhoBytes = registro.TamanhoBytes,
+        sha256 = registro.Sha256,
+    };
+
+    private static AppVersaoAnunciadaDto ParaDto(
+        AppVersaoAnunciada registro, bool jaAnunciada, AvisosPushResultado? push) => new(
+        registro.Versao, registro.Url, registro.UrlApk, registro.TamanhoBytes, registro.Sha256,
+        jaAnunciada,
+        push?.Status ?? (jaAnunciada ? "ja_anunciada" : "nao_solicitado"),
+        push?.Destinatarios ?? 0, push?.Enviados ?? 0, push?.Falhas ?? 0);
 
     public async Task<IReadOnlyList<AvisoDto>> ListarAtivosAsync(CancellationToken ct = default)
     {
@@ -91,17 +250,27 @@ public sealed class AvisosService(
         return (ParaAdmin(aviso, pedido.EnviarPush, resultadoPush), []);
     }
 
-    // Anuncia a versao configurada em AppVersao sem criar aviso.
-    // Retorna null quando nao ha versao recente configurada.
+    // Anuncia manualmente a versao vigente (banco ou AppVersao) sem
+    // criar aviso. E o botao do painel: dispara mesmo se o CI ja
+    // anunciou, porque reanunciar e decisao de quem clicou. Retorna
+    // null quando nao ha versao recente.
     public async Task<AnuncioAtualizacaoDto?> AnunciarAtualizacaoAsync(CancellationToken ct = default)
     {
-        var versao = ObterVersao();
+        var versao = await ObterVersaoAsync(ct);
         if (string.IsNullOrWhiteSpace(versao.VersaoRecente))
             return null;
         var resultado = await DispararPushAsync(
             "Atualizacao disponivel",
             $"A versao {versao.VersaoRecente} do NoPonto ja esta disponivel.",
-            new { mode = "atualizacao", versao = versao.VersaoRecente, url = versao.UrlAtualizacao },
+            new
+            {
+                mode = "atualizacao",
+                versao = versao.VersaoRecente,
+                url = versao.UrlAtualizacao,
+                urlApk = versao.UrlApk,
+                tamanhoBytes = versao.TamanhoBytes,
+                sha256 = versao.Sha256,
+            },
             null, ct);
         return new(versao.VersaoRecente, versao.UrlAtualizacao,
             resultado.Status, resultado.Destinatarios, resultado.Enviados, resultado.Falhas);

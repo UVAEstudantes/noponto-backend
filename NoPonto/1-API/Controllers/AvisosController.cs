@@ -10,7 +10,8 @@ public sealed class AvisosController(AvisosService avisos, AvisosDispositivoServ
 {
     [HttpGet("app/versao")]
     [ProducesResponseType<AppVersaoDto>(200)]
-    public ActionResult<AppVersaoDto> Versao() => Ok(avisos.ObterVersao());
+    public async Task<ActionResult<AppVersaoDto>> Versao(CancellationToken ct) =>
+        Ok(await avisos.ObterVersaoAsync(ct));
 
     [HttpGet("avisos")]
     [ProducesResponseType<IReadOnlyList<AvisoDto>>(200)]
