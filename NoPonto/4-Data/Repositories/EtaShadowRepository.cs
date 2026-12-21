@@ -17,6 +17,20 @@ public sealed record TrechosArmazenamento(
     long Registros, long TrechosDistintos, long Observacoes,
     long LinhasComTrecho, long TamanhoBytes, DateTimeOffset? UltimaAtualizacaoEm);
 
+// Celula da tabela de trechos para a leitura do mapa no painel admin, ja
+// com a estrutura das ocorrencias de origem e destino quando ela ainda
+// existe na versao gravada. Ocorrencia removida da estrutura nao apaga a
+// observacao: ordem, parada e distancia vem nulas e a tela decide.
+public sealed record TrechoAgregadoLeitura(
+    Guid OcorrenciaOrigemId, Guid OcorrenciaDestinoId,
+    Guid? ParadaOrigemId, Guid? ParadaDestinoId,
+    int? OrdemOrigem, int? OrdemDestino,
+    double? DistanciaAcumuladaOrigemMetros, double? DistanciaAcumuladaDestinoMetros,
+    double? PosicaoTracadoOrigem, double? PosicaoTracadoDestino,
+    double? ComprimentoPadraoMetros,
+    string TipoDia, string Faixa,
+    long Contagem, double SomaSegundos, double SomaQuadradosSegundos);
+
 public sealed class EtaShadowRepository(NpgsqlDataSource source)
 {
     public async Task GravarAsync(IReadOnlyList<EtaShadowCelula> celulas, CancellationToken ct)
@@ -369,6 +383,71 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 reader.GetGuid(3), reader.GetGuid(4), reader.GetString(5),
                 reader.GetString(6), reader.GetInt64(7), reader.GetDouble(8),
                 reader.GetDouble(9)));
+        return resultado;
+    }
+
+    // Todas as celulas tipo de dia x faixa de um sentido numa chamada, para
+    // o mapa do painel filtrar sem nova requisicao a cada troca de filtro.
+    // Leitura pura sobre o agregado gravado; trecho sem observacao nao vem,
+    // porque ausencia e "sem dado", nunca tempo zero. O limite e o teto de
+    // celulas da resposta: quem chama pede teto + 1 para saber se truncou.
+    // A ordem ja sai pela estrutura (origem, destino, tipo de dia e faixa
+    // na ordem do dia), para o corte no teto ser deterministico.
+    public async Task<IReadOnlyList<TrechoAgregadoLeitura>> ListarTrechosDoSentidoAsync(
+        string codigoLinha, Guid sentidoId, Guid padraoVersaoId, int limite,
+        CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT t."OcorrenciaOrigemId", t."OcorrenciaDestinoId",
+                o."ParadaId", d."ParadaId", o."Ordem", d."Ordem",
+                o."DistanciaAcumuladaMetros", d."DistanciaAcumuladaMetros",
+                o."PosicaoTracado", d."PosicaoTracado", v."ComprimentoMetros",
+                t."TipoDia", t."Faixa", t."Contagem", t."SomaSegundos",
+                t."SomaQuadradosSegundos"
+            FROM "EtaTrechosAgregados" t
+            LEFT JOIN "OcorrenciasParadasPadroes" o
+                ON o."Id" = t."OcorrenciaOrigemId"
+               AND o."PadraoVersaoId" = t."PadraoVersaoId"
+            LEFT JOIN "OcorrenciasParadasPadroes" d
+                ON d."Id" = t."OcorrenciaDestinoId"
+               AND d."PadraoVersaoId" = t."PadraoVersaoId"
+            LEFT JOIN "PadroesVersoes" v ON v."Id" = t."PadraoVersaoId"
+            WHERE upper(t."CodigoLinha") = upper(@linha)
+              AND t."SentidoId" = @sentido
+              AND t."PadraoVersaoId" = @versao
+              AND t."Contagem" > 0
+              AND t."SomaSegundos" > 0
+            ORDER BY o."Ordem" NULLS LAST, d."Ordem" NULLS LAST,
+                CASE t."TipoDia"
+                    WHEN 'util' THEN 0 WHEN 'sabado' THEN 1
+                    WHEN 'domingo' THEN 2 ELSE 3 END,
+                CASE t."Faixa"
+                    WHEN 'madrugada' THEN 0 WHEN 'pico_manha' THEN 1
+                    WHEN 'manha' THEN 2 WHEN 'tarde' THEN 3
+                    WHEN 'pico_tarde' THEN 4 WHEN 'noite' THEN 5 ELSE 6 END,
+                t."OcorrenciaOrigemId", t."OcorrenciaDestinoId"
+            LIMIT @limite
+            """);
+        command.Parameters.AddWithValue("linha", codigoLinha);
+        command.Parameters.AddWithValue("sentido", sentidoId);
+        command.Parameters.AddWithValue("versao", padraoVersaoId);
+        command.Parameters.AddWithValue("limite", limite);
+        var resultado = new List<TrechoAgregadoLeitura>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            resultado.Add(new TrechoAgregadoLeitura(
+                reader.GetGuid(0), reader.GetGuid(1),
+                reader.IsDBNull(2) ? null : reader.GetGuid(2),
+                reader.IsDBNull(3) ? null : reader.GetGuid(3),
+                reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                reader.IsDBNull(5) ? null : reader.GetInt32(5),
+                reader.IsDBNull(6) ? null : reader.GetDouble(6),
+                reader.IsDBNull(7) ? null : reader.GetDouble(7),
+                reader.IsDBNull(8) ? null : reader.GetDouble(8),
+                reader.IsDBNull(9) ? null : reader.GetDouble(9),
+                reader.IsDBNull(10) ? null : reader.GetDouble(10),
+                reader.GetString(11), reader.GetString(12),
+                reader.GetInt64(13), reader.GetDouble(14), reader.GetDouble(15)));
         return resultado;
     }
 
