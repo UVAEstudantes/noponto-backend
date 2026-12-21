@@ -421,6 +421,16 @@ public sealed partial class AdminEstruturaService
         IReadOnlyList<Guid> ocorrenciasAnteriores, IReadOnlyList<Guid> ocorrenciasNovas,
         string justificativa, string? ator, string acaoAuditoria, CancellationToken ct)
     {
+        // Marca a versao valida/publicada e grava ANTES de ela virar a
+        // atual: o trigger TR_PadroesVersoes_Imutavel bloqueia UPDATE
+        // em versao que ja e a atual do padrao (so aceita carimbar
+        // PublicadoEmUtc), entao trocar VersaoAtualId primeiro e
+        // depois mudar ResultadoValidacao de PENDENTE para VALIDA
+        // estoura a trigger e derruba a transacao inteira.
+        if (versao.ResultadoValidacao == ResultadosValidacaoPadrao.Pendente)
+            versao.ResultadoValidacao = ResultadosValidacaoPadrao.Valida;
+        versao.PublicadoEmUtc ??= DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
         var afetados = await db.Database.ExecuteSqlInterpolatedAsync($"""
             UPDATE "PadroesOperacionais" SET "VersaoAtualId" = {versao.Id}
             WHERE "Id" = {padrao.Id}
@@ -430,9 +440,6 @@ public sealed partial class AdminEstruturaService
             throw Erro(409,
                 "A versão atual do padrão mudou desde a leitura; recarregue e tente de novo.",
                 "versao_desatualizada");
-        if (versao.ResultadoValidacao == ResultadosValidacaoPadrao.Pendente)
-            versao.ResultadoValidacao = ResultadosValidacaoPadrao.Valida;
-        versao.PublicadoEmUtc ??= DateTimeOffset.UtcNow;
         await GravarOverridesAsync(padrao.Id, ocorrenciasAnteriores, ocorrenciasNovas,
             justificativa, ator, ct);
         RegistrarAuditoriaVersao(padrao, linhaId, versao, versaoEsperadaId, acaoAuditoria,
