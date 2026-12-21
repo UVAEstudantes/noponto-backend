@@ -450,4 +450,51 @@ public sealed class TarifasPostgresTests(TarifasPostgresFixture fixture)
             Service(db).ExcluirFormaAsync(Guid.NewGuid()));
         Assert.Equal(404, inexistente.Status);
     }
+
+    [Fact]
+    public async Task VinculoEmLoteIdempotenteESemEscritaParcial()
+    {
+        var a = await EscopoAsync(); var b = await EscopoAsync();
+        await using var db = fixture.Db(); var s = Service(db);
+        var jae = await s.CriarFormaAsync("Jaé lote " + Guid.NewGuid());
+        var pix = await s.CriarFormaAsync("Pix lote " + Guid.NewGuid());
+        // Uma linha ja tem uma das formas: entra como jaEstavam.
+        await s.VincularAsync(null, a.Linha, jae.Id, false);
+
+        // Duplicados no corpo deduplicados: 2 linhas x 2 formas = 4 pares.
+        var vinculo = await s.VincularLoteAsync(
+            [a.Linha, b.Linha, a.Linha], [jae.Id, pix.Id, pix.Id], true);
+        Assert.Equal(new VinculoLoteResposta(2, 3, 1), vinculo);
+        Assert.Equal(4, await db.FormasPagamentoVinculos.CountAsync(x =>
+            x.LinhaId == a.Linha || x.LinhaId == b.Linha));
+
+        // Repetir o mesmo lote nao cria nada.
+        Assert.Equal(new VinculoLoteResposta(2, 0, 4),
+            await s.VincularLoteAsync([a.Linha, b.Linha], [jae.Id, pix.Id], true));
+        Assert.Equal(4, await db.FormasPagamentoVinculos.CountAsync(x =>
+            x.LinhaId == a.Linha || x.LinhaId == b.Linha));
+
+        // Linha inexistente no meio: 404 e nenhum vinculo novo, nem das
+        // linhas validas do mesmo lote.
+        var c = await EscopoAsync();
+        var linhaInexistente = await Assert.ThrowsAsync<TarifasException>(() =>
+            s.VincularLoteAsync([c.Linha, Guid.NewGuid()], [jae.Id], true));
+        Assert.Equal(404, linhaInexistente.Status);
+        Assert.False(await db.FormasPagamentoVinculos.AnyAsync(x => x.LinhaId == c.Linha));
+
+        // Forma inexistente: idem, sem tocar nos vinculos existentes.
+        var formaInexistente = await Assert.ThrowsAsync<TarifasException>(() =>
+            s.VincularLoteAsync([a.Linha], [pix.Id, Guid.NewGuid()], false));
+        Assert.Equal(404, formaInexistente.Status);
+        Assert.Equal(4, await db.FormasPagamentoVinculos.CountAsync(x =>
+            x.LinhaId == a.Linha || x.LinhaId == b.Linha));
+
+        // Desvincular uma forma das duas linhas; repetir e idempotente.
+        Assert.Equal(new VinculoLoteResposta(2, 2, 0),
+            await s.VincularLoteAsync([a.Linha, b.Linha], [pix.Id], false));
+        Assert.Equal(new VinculoLoteResposta(2, 0, 2),
+            await s.VincularLoteAsync([a.Linha, b.Linha], [pix.Id], false));
+        Assert.Equal(2, await db.FormasPagamentoVinculos.CountAsync(x =>
+            (x.LinhaId == a.Linha || x.LinhaId == b.Linha) && x.FormaPagamentoId == jae.Id));
+    }
 }

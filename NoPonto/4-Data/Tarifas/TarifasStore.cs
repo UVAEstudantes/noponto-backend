@@ -32,4 +32,16 @@ public sealed class TarifasStore(TransporteDbContext db)
             INSERT INTO "FormasPagamentoVinculos" ("Id", "ModalId", "LinhaId", "FormaPagamentoId")
             VALUES ({Guid.NewGuid()}, {modalId}, {linhaId}, {formaId}) ON CONFLICT DO NOTHING
             """, ct);
+
+    // Produto cartesiano linhas x formas numa instrucao so, sem N+1:
+    // par que ja existe cai no ON CONFLICT DO NOTHING e nao conta como
+    // alterado, entao repetir o lote e idempotente mesmo com escrita
+    // concorrente do mesmo par.
+    public Task<int> VincularLoteAsync(Guid[] linhaIds, Guid[] formaIds, CancellationToken ct) =>
+        db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "FormasPagamentoVinculos" ("Id", "ModalId", "LinhaId", "FormaPagamentoId")
+            SELECT gen_random_uuid(), NULL, linha, forma
+            FROM unnest({linhaIds}) AS linha CROSS JOIN unnest({formaIds}) AS forma
+            ON CONFLICT DO NOTHING
+            """, ct);
 }

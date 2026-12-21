@@ -84,6 +84,7 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
         Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/formas-pagamento", OperationType.Post));
         Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/excecoes", OperationType.Get));
         Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/icones", OperationType.Get));
+        Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/linhas/formas-pagamento/lote", OperationType.Post));
         Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/linhas", OperationType.Get));
         Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/versoes/{versaoId}", OperationType.Get));
         Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/paradas/{paradaId}/localizacao", OperationType.Put));
