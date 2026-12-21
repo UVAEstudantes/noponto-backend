@@ -98,7 +98,7 @@ public sealed class TarifasPostgresTests(TarifasPostgresFixture fixture)
         Assert.False(await db.Tarifas.AnyAsync(x => x.LinhaId == fixture.LinhaPreservada));
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.False(db.Database.HasPendingModelChanges());
-        Assert.Equal(24, (await db.Database.GetAppliedMigrationsAsync()).Count());
+        Assert.Equal(33, (await db.Database.GetAppliedMigrationsAsync()).Count());
     }
 
     [Fact]

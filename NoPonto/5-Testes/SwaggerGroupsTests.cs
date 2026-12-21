@@ -32,6 +32,7 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
     [InlineData("AdminServidor", "admin", "Admin · Servidor")]
     [InlineData("AdminPainel", "admin", "Admin · Painel")]
     [InlineData("AdminTarifas", "admin", "Admin · Tarifas")]
+    [InlineData("AdminEstrutura", "admin", "Admin · Estrutura")]
     public void TagsCentralizadasIncluemFallbackSemMudarDocumento(string controller, string? document, string expected)
     {
         var api = new ApiDescription { GroupName = document,
@@ -81,11 +82,18 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
         Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas", OperationType.Get));
         Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/modais/{modalId}", OperationType.Put));
         Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/formas-pagamento", OperationType.Post));
+        Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/excecoes", OperationType.Get));
+        Assert.Equal("Admin · Tarifas", Tag(admin, "/admin/tarifas/icones", OperationType.Get));
+        Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/linhas", OperationType.Get));
+        Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/versoes/{versaoId}", OperationType.Get));
+        Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/paradas/{paradaId}/localizacao", OperationType.Put));
+        Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/padroes/{padraoOperacionalId}/versoes", OperationType.Post));
+        Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/auditoria", OperationType.Get));
         Assert.All(admin.Paths.Values.SelectMany(x => x.Operations.Values), op =>
             Assert.Contains(Assert.Single(op.Tags).Name,
                 new[] { "Administração", "Admin · ETA Shadow", "Admin · Login",
                     "Admin · Avisos", "Admin · Reportes", "Admin · Servidor",
-                    "Admin · Painel", "Admin · Tarifas" }));
+                    "Admin · Painel", "Admin · Tarifas", "Admin · Estrutura" }));
     }
 
     private static string Tag(OpenApiDocument doc, string path, OperationType method) =>
