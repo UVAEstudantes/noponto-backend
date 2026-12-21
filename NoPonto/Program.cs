@@ -626,6 +626,7 @@ if (etaShadowOptions.Enabled && !etaShadowOptions.Valid())
     etaShadowOptions.Enabled = false;
 }
 builder.Services.AddSingleton(etaShadowOptions);
+builder.Services.AddSingleton<TrechosEtaService>();
 builder.Services.AddSingleton<EtaShadowService>();
 // Memoria do veiculo em sombra: mesma regra do shadow, configuracao
 // invalida desliga a observacao, nunca a API. Desligada por padrao.

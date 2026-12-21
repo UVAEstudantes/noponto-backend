@@ -240,7 +240,8 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
                 stop.Ordem == 1 ? PapeisEstacaoEvento.Origin : PapeisEstacaoEvento.Intermediate,
                 stop.Ordem == 1 ? ModosProximosVeiculos.Departures : ModosProximosVeiculos.Arrivals,
                 PredictionValidUntilUtc: estimated.HasValue && physicalOptions?.Enabled == true && physicalOptions.Valid()
-                    ? position.TimestampGps.AddSeconds(physicalOptions.MaxAgeSeconds) : null));
+                    ? position.TimestampGps.AddSeconds(physicalOptions.MaxAgeSeconds) : null,
+                PosicaoNaRotaVeiculo: progress));
         }
         return events;
     }

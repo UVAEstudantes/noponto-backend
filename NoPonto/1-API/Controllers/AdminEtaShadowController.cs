@@ -13,7 +13,8 @@ namespace NoPonto.API.Controllers;
 [Produces("application/json")]
 public sealed class AdminEtaShadowController(EtaShadowService shadow,
     EtaShadowRepository repository,
-    MemoriaVeiculoShadowService? memoriaVeiculo = null) : ControllerBase
+    MemoriaVeiculoShadowService? memoriaVeiculo = null,
+    TrechosEtaService? trechos = null) : ControllerBase
 {
     /// <summary>Visao geral do shadow: estado, memoria, flush, disco e totais.</summary>
     /// <param name="linha">Filtra totais e resumos por linha, ex.: 838.</param>
@@ -28,6 +29,13 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
         var celulas = await repository.ListarAsync(ct, Limpar(linha));
         var armazenamento = await repository.ArmazenamentoAsync(ct);
         var estado = shadow.Estado();
+        var celulasCandidato = await repository.ListarAsync(ct, Limpar(linha),
+            metodo: "candidato_trechos");
+        var celulasVies = await repository.ListarAsync(ct, Limpar(linha),
+            metodo: "vies_longe");
+        var candidatoDia = await repository.ListarCandidatoDiaAsync(
+            DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-90)), ct, Limpar(linha));
+        var trechosArmazenamento = await repository.TrechosArmazenamentoAsync(ct);
         return Ok(new EtaShadowVisaoGeralDto(
             DateTimeOffset.UtcNow, Limpar(linha),
             estado.Ativo, estado.ParadoPorTeto, estado.Pendentes,
@@ -45,7 +53,10 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
             EtaShadowTotais.De(celulas),
             PorLinha(celulas), PorHorizonte(celulas),
             memoriaVeiculo is null ? null
-                : MemoriaVeiculoDto.De(memoriaVeiculo.Estado(DateTimeOffset.UtcNow))));
+                : MemoriaVeiculoDto.De(memoriaVeiculo.Estado(DateTimeOffset.UtcNow)),
+            CandidatoDto.De(shadow.Options, celulasCandidato, celulasVies, candidatoDia),
+            TrechosDto.De(shadow.Options, estado.ParadoPorTeto,
+                trechosArmazenamento, trechos?.Estado())));
     }
 
     /// <summary>Resumao em uma tela: coleta viva, erro, cobertura e identidade.</summary>
@@ -100,6 +111,7 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
     /// <param name="horizonte">0-2, 2-5, 5-10, 10-20, 20+, sem_previsao ou identidade.</param>
     /// <param name="tipoDia">util, sabado ou domingo.</param>
     /// <param name="faixa">madrugada, pico_manha, manha, tarde, pico_tarde ou noite.</param>
+    /// <param name="metodo">atual (padrao), candidato_trechos ou vies_longe.</param>
     /// <param name="ct">Cancelamento da requisicao.</param>
     [HttpGet("celulas")]
     [ProducesResponseType<EtaShadowCelulasDto>(200)]
@@ -107,10 +119,13 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
     [ProducesResponseType(503)]
     public async Task<ActionResult<EtaShadowCelulasDto>> Celulas(
         [FromQuery] string? linha, [FromQuery] string? horizonte,
-        [FromQuery] string? tipoDia, [FromQuery] string? faixa, CancellationToken ct)
+        [FromQuery] string? tipoDia, [FromQuery] string? faixa,
+        [FromQuery] string? metodo, CancellationToken ct)
     {
+        var metodoLimpo = Limpar(metodo) is "candidato_trechos" or "vies_longe"
+            ? Limpar(metodo)! : "atual";
         var celulas = await repository.ListarAsync(ct, Limpar(linha), Limpar(horizonte),
-            Limpar(tipoDia), Limpar(faixa));
+            Limpar(tipoDia), Limpar(faixa), metodoLimpo);
         return Ok(new EtaShadowCelulasDto(DateTimeOffset.UtcNow,
             new FiltrosDto(Limpar(linha), Limpar(horizonte), Limpar(tipoDia), Limpar(faixa)),
             celulas.Count, EtaShadowTotais.De(celulas),
@@ -245,6 +260,12 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
     private static string? Limpar(string? valor) =>
         string.IsNullOrWhiteSpace(valor) ? null : valor.Trim();
 
+    internal static IReadOnlyList<ResumoChaveDto> PorLinhaPublico(
+        IReadOnlyList<EtaShadowCelula> celulas) => PorLinha(celulas);
+
+    internal static IReadOnlyList<ResumoChaveDto> PorHorizontePublico(
+        IReadOnlyList<EtaShadowCelula> celulas) => PorHorizonte(celulas);
+
     private static IReadOnlyList<ResumoChaveDto> PorLinha(
         IReadOnlyList<EtaShadowCelula> celulas) => celulas
         .GroupBy(c => c.CodigoLinha)
@@ -279,7 +300,11 @@ public sealed record EtaShadowVisaoGeralDto(
     EtaShadowTotais Totais,
     IReadOnlyList<ResumoChaveDto> PorLinha, IReadOnlyList<ResumoChaveDto> PorHorizonte,
     // Memoria do veiculo em sombra: contadores do processo, aditivo.
-    MemoriaVeiculoDto? MemoriaVeiculo = null);
+    MemoriaVeiculoDto? MemoriaVeiculo = null,
+    // Candidato de ETA por trechos e tabela de trechos, aditivos. Sempre
+    // presentes, com habilitado=false enquanto as flags estiverem desligadas.
+    CandidatoDto? Candidato = null,
+    TrechosDto? Trechos = null);
 
 // Classificacao das perdas de identidade pela memoria em sombra. So
 // observa: nenhum contador aqui muda Radar, ETA ou a coleta.
@@ -471,3 +496,109 @@ public sealed record EtaShadowSerieDto(
     int Dias, bool ReguaHonesta,
     double[] BordasHistogramaPerdaIdentidadeSegundos,
     IReadOnlyList<SerieHoraDto> Pontos);
+
+// Candidato de ETA em sombra sobre a tabela de trechos, pontuado nas mesmas
+// previsoes do shadow atual. Cobertura e capturadas do candidato sobre as
+// do atual nas mesmas celulas de linha/horizonte; a serie por dia compara
+// atual, candidato e vies so nas previsoes que tiveram candidato.
+public sealed record CandidatoDto(
+    bool Habilitado, bool CapturaTrechosHabilitada, double VelocidadePadraoKmh,
+    int MinContagemTrecho, EtaShadowTotais Totais,
+    IReadOnlyList<ResumoChaveDto> PorHorizonte,
+    IReadOnlyList<ResumoChaveDto> PorLinha,
+    ViesDto Vies, IReadOnlyList<CandidatoDiaDto> PorDia)
+{
+    public static CandidatoDto De(EtaShadowOptions opcoes,
+        IReadOnlyList<EtaShadowCelula> candidato, IReadOnlyList<EtaShadowCelula> vies,
+        IReadOnlyList<EtaCandidatoDiaPonto> porDia) => new(
+        opcoes.CandidatoTrechos, opcoes.CapturaTrechos,
+        opcoes.TrechosVelocidadePadraoKmh, opcoes.TrechosMinContagem,
+        EtaShadowTotais.De(candidato),
+        AdminEtaShadowController.PorHorizontePublico(candidato),
+        AdminEtaShadowController.PorLinhaPublico(candidato),
+        new ViesDto(opcoes.ViesFatorHorizonteLongo, opcoes.ViesHorizonteMinimoMinutos,
+            EtaShadowTotais.De(vies),
+            AdminEtaShadowController.PorHorizontePublico(vies)),
+        CandidatoDiaDto.De(porDia));
+}
+
+// Adversaria barata: correcao simples de vies do ETA longe.
+public sealed record ViesDto(
+    double FatorHorizonteLongo, int HorizonteMinimoMinutos,
+    EtaShadowTotais Totais, IReadOnlyList<ResumoChaveDto> PorHorizonte);
+
+public sealed record CandidatoDiaMetodoDto(
+    long Capturadas, long Fechadas, long SemDesfecho,
+    double? ErroMedioMinutos, double? ErroAbsolutoMedioMinutos,
+    double? Acerto2MinPercentual, double? Acerto5MinPercentual,
+    long ComTabela, long Fallback, double? ComTabelaPercentual);
+
+public sealed record CandidatoDiaDto(
+    string Dia, CandidatoDiaMetodoDto Atual, CandidatoDiaMetodoDto Candidato,
+    CandidatoDiaMetodoDto Vies)
+{
+    public static IReadOnlyList<CandidatoDiaDto> De(
+        IReadOnlyList<EtaCandidatoDiaPonto> pontos) => pontos
+        .GroupBy(p => p.Dia).OrderBy(g => g.Key)
+        .Select(g => new CandidatoDiaDto(
+            g.Key.ToString("yyyy-MM-dd"),
+            Metodo(g.Where(p => p.Metodo == "atual")),
+            Metodo(g.Where(p => p.Metodo == "candidato_trechos")),
+            Metodo(g.Where(p => p.Metodo == "vies_longe"))))
+        .ToArray();
+
+    private static CandidatoDiaMetodoDto Metodo(IEnumerable<EtaCandidatoDiaPonto> pontos)
+    {
+        var lista = pontos.ToArray();
+        long Soma(Func<EtaCandidatoDiaPonto, long> campo) => lista.Sum(campo);
+        var fechadas = Soma(p => p.Fechadas);
+        var capturadas = Soma(p => p.Capturadas);
+        var comTabela = Soma(p => p.ComTabela);
+        static double? Minutos(double soma, long total) =>
+            total > 0 ? Math.Round(soma / total / 60.0, 2) : null;
+        static double? Percentual(long parte, long total) =>
+            total > 0 ? Math.Round(100.0 * parte / total, 2) : null;
+        return new CandidatoDiaMetodoDto(
+            capturadas, fechadas, Soma(p => p.SemDesfecho),
+            Minutos(lista.Sum(p => p.SomaErroSegundos), fechadas),
+            Minutos(lista.Sum(p => p.SomaErroAbsolutoSegundos), fechadas),
+            Percentual(Soma(p => p.Acerto2Min), fechadas),
+            Percentual(Soma(p => p.Acerto5Min), fechadas),
+            comTabela, Soma(p => p.Fallback),
+            Percentual(comTabela, capturadas));
+    }
+}
+
+// Tabela de trechos: cobertura, registros e tamanho contra o mesmo teto de
+// disco do shadow. ParadoPorTeto vale para a coleta inteira.
+public sealed record TrechosDto(
+    bool CapturaHabilitada, bool CandidatoHabilitado, bool ParadoPorTeto,
+    long Registros, long TrechosDistintos, long Observacoes, long LinhasComTrecho,
+    long TamanhoBytes, double TamanhoMb, int TetoMb, double PercentualTeto,
+    DateTimeOffset? UltimaAtualizacaoEm, int TrechosEmMemoria,
+    int MaxTrechosMemoria, int EstruturasEmMemoria,
+    long ObservadosDesdeInicio, long DescartadosDesdeInicio,
+    long DescartesOverflow, long EstimativasCandidatoDesdeInicio,
+    long EstimativasSemEstruturaDesdeInicio, DateTimeOffset? UltimaCargaEm)
+{
+    public static TrechosDto De(EtaShadowOptions opcoes, bool paradoPorTeto,
+        TrechosArmazenamento armazenamento, TrechosEtaEstado? estado) => new(
+        opcoes.CapturaTrechos, opcoes.CandidatoTrechos, paradoPorTeto,
+        armazenamento.Registros, armazenamento.TrechosDistintos,
+        armazenamento.Observacoes, armazenamento.LinhasComTrecho,
+        armazenamento.TamanhoBytes,
+        Math.Round(armazenamento.TamanhoBytes / 1024.0 / 1024.0, 3),
+        opcoes.OrcamentoMb,
+        opcoes.OrcamentoMb > 0
+            ? Math.Round(100.0 * armazenamento.TamanhoBytes
+                / (opcoes.OrcamentoMb * 1024.0 * 1024.0), 4) : 0,
+        armazenamento.UltimaAtualizacaoEm,
+        estado?.TrechosEmMemoria ?? 0, opcoes.MaxTrechosMemoria,
+        estado?.EstruturasEmMemoria ?? 0,
+        estado?.TrechosObservadosProcesso ?? 0,
+        estado?.TrechosDescartadosProcesso ?? 0,
+        estado?.DescartesOverflow ?? 0,
+        estado?.EstimativasCandidatoProcesso ?? 0,
+        estado?.EstimativasSemEstruturaProcesso ?? 0,
+        estado?.UltimaCargaEm);
+}

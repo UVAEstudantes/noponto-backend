@@ -1,0 +1,15 @@
+# Histórico por dia
+
+Um arquivo por dia, nome ordenável (`AAAA-MM-DD.md`). Registrar alteração
+nova no arquivo do dia em que ela aconteceu, acrescentando entrada sem
+sobrescrever as anteriores. Este índice resume cada dia em uma linha.
+
+- [2026-11-15](2026-11-15.md) — validade física explícita de ETA e base do histórico.
+- [2026-11-16](2026-11-16.md) — ETA rodoviário operacional mínimo, Radar 8 e Semi-Rotinas.
+- [2026-12-15](2026-12-15.md) — avisos e versão do app, reportes sem contato e endurecimento de segurança.
+- [2026-12-16](2026-12-16.md) — Radar Programado: aviso prévio, botão Antecipar e resiliência de sessão.
+- [2026-12-17](2026-12-17.md) — Radar Programado: confiança, remapeamento de padrão e limite dos reportes.
+- [2026-12-18](2026-12-18.md) — Radar Programado: log das recusas do Antecipar.
+- [2026-12-19](2026-12-19.md) — fontes descontinuadas fora, deploy mesclando o .env e fallback GTFS-RT/ITS.
+- [2026-12-20](2026-12-20.md) — shadow do ETA atual com coleta automática, série temporal e login do painel admin.
+- [2026-12-21](2026-12-21.md) — migration automática no deploy, área admin de estrutura/tarifas, régua honesta, memória do veículo em sombra e trechos/candidato do ETA.
