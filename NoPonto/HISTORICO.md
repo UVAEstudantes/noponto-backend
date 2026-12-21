@@ -425,3 +425,9 @@ Históricos anteriores foram centralizados no repositório `noponto-docs` durant
 - Correcao no mesmo padrao de linhas/excecoes: ordenacao sobre a entidade (`OrdenarParadas`) antes da projecao (`ProjetarParadas`) e da paginacao; total contado sobre a consulta filtrada, sem projecao. Contrato, filtros e ordenacoes do endpoint nao mudam. Sem migration.
 - Conferidos os demais endpoints novos de paradas: proximas usa SQL cru PostGIS, detalhe/impacto projeta sem ordenar sobre o DTO (impacto ordena em memoria) e mover pino nao ordena projecao; nenhum compartilha o padrao. Auditoria ja ordenava sobre a entidade.
 - Teste de traducao SQL novo para paradas (`nome` e `-codigo,nome`) exercitando os metodos reais do servico, na allowlist offline pela classe `AdminEstruturaTests`. Build Release aprovado; suite via testhost nao conecta neste ambiente, validar no CI offline.
+
+## 2026-12-21 - Deploy recusava estado editado a mao sem dizer onde
+
+- O deploy do merge do #155 falhou em 11s com `Release failed: AssertionError` seco. Causa: a ativacao manual da flag de mudanca operacional editou `ci-active.json` no servidor recriando o arquivo com permissao padrao (644), e `radar_private` exige arquivo de estado privado (600) antes de qualquer troca. A API antiga continuou no ar; destravar e `chmod 600` no arquivo e reexecutar o job, sem perder a flag.
+- Correcao de diagnostico: `radar_private` passa a nomear caminho e permissao atual na assercao, e o tratador principal imprime a mensagem de `AssertionError` (so mensagens proprias: caminho, nome de chave e modo, nunca conteudo nem saida de subprocesso).
+- Teste novo em `test_ci_release.py` cobrindo permissao aberta nomeando caminho/modo e 600 passando.

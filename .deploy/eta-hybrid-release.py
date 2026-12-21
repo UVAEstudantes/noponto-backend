@@ -127,10 +127,19 @@ def radar_assert_running(base, running):
     assert running['State']['Running'] and not running['State']['OOMKilled']
 
 def radar_private(path, directory=False):
-    assert path.is_absolute() and not path.is_symlink()
+    # Mensagens nomeiam caminho e permissao, nunca conteudo: arquivo de
+    # estado editado a mao costuma voltar com permissao padrao (644) e o
+    # deploy recusava com AssertionError seco, sem dizer onde.
+    assert path.is_absolute() and not path.is_symlink(), \
+        'Caminho de estado invalido (absoluto e sem symlink): ' + str(path)
     info = path.stat()
-    assert info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) & 0o077 == 0
-    assert path.is_dir() if directory else path.is_file()
+    assert info.st_uid == os.geteuid(), \
+        'Arquivo de estado de outro dono: ' + str(path)
+    assert stat.S_IMODE(info.st_mode) & 0o077 == 0, \
+        'Arquivo de estado sem permissao privada (esperado 600, atual %03o): %s' % (
+            stat.S_IMODE(info.st_mode), path)
+    assert path.is_dir() if directory else path.is_file(), \
+        'Arquivo de estado com tipo inesperado: ' + str(path)
 
 def radar_save(name, value):
     path = ROOT / name; temporary = path.with_suffix('.tmp')
@@ -479,4 +488,6 @@ if __name__ == '__main__':
     try: main()
     except Exception as error:
         # Never echo subprocess output: Compose/SQL/provider errors may include secrets.
-        print('Release failed:', type(error).__name__); raise SystemExit(1)
+        # AssertionError carries only our own messages (paths, key names, modes).
+        detail = str(error) if isinstance(error, AssertionError) and str(error) else ''
+        print('Release failed:', type(error).__name__, detail); raise SystemExit(1)

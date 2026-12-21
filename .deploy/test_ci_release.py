@@ -318,3 +318,15 @@ class DeployMigrationsTests(unittest.TestCase):
         self.assertNotIn('ci-active.json', files)
         self.assertEqual(metadata, json.loads(files['active.manual.json']))
         self.assertEqual('166', files['active.run'].decode().strip())
+
+class RadarPrivateTests(unittest.TestCase):
+    def test_permissao_aberta_nomeia_caminho_e_modo(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / 'ci-active.json'
+            path.write_text('{}'); path.chmod(0o644)
+            with self.assertRaises(AssertionError) as raised:
+                release.radar_private(path)
+            self.assertIn('ci-active.json', str(raised.exception))
+            self.assertIn('644', str(raised.exception))
+            path.chmod(0o600)
+            release.radar_private(path)
