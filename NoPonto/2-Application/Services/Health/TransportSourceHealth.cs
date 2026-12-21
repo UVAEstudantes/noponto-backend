@@ -6,7 +6,8 @@ namespace NoPonto.Application.Health;
 internal enum TransportFeed { Sppo, Brt, Its, GtfsRt, Trem }
 
 // Fixed cardinality, immutable snapshots and no timers, IO, identifiers or payload retention.
-public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthStatusOptions> options)
+public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthStatusOptions> options,
+    IOptions<GpsSourcesOptions>? gpsSources = null)
 {
     private readonly object _gate = new();
     private readonly DateTimeOffset _startedAt = clock.GetUtcNow();
@@ -70,13 +71,17 @@ public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthSta
         var o = options.Value;
         var sppo = Evaluate(samples[0], o.Sppo);
         var brt = Evaluate(samples[1], o.Brt);
-        var its = Evaluate(samples[2], o.Sppo);
-        var gtfs = Evaluate(samples[3], o.Sppo);
+        // No fallback completo, quem espera nao coleta: idade da ultima
+        // tentativa e standby, nao queda. Na hibrida os dois provedores
+        // coletam e continuam sujeitos a polling_stalled.
+        var standby = StandbyFeed(gpsSources?.Value);
+        var its = Evaluate(samples[2], o.Sppo, standby: standby == TransportFeed.Its);
+        var gtfs = Evaluate(samples[3], o.Sppo, standby: standby == TransportFeed.GtfsRt);
         var trem = Evaluate(samples[4], o.Sppo, continuous: false);
         // A complete empty support feed is still available, even if the operational union has no positions.
         if (sppo.Status == "unavailable" && sppo.Reason == "collection_failed"
             && sppo.LastError is "primary_unavailable" or "support_unavailable"
-            && (its.Status == "healthy" || gtfs.Status == "healthy"))
+            && (its.Status is "healthy" or "standby" || gtfs.Status is "healthy" or "standby"))
             sppo = sppo with { Status = "degraded", Reason = sppo.LastError };
         // Keep known GTFS degradation visible while its positions still participate in the union.
         if (sppo.Status == "healthy" && sppo.ActiveSource is "gtfs_rt" or "hybrid"
@@ -84,7 +89,7 @@ public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthSta
             sppo = sppo with { Status = "degraded", Reason = "provider_degraded" };
         return new(Aggregate(sppo.Status, brt.Status, trem.Status), now, new(sppo, brt, trem), new(its, gtfs));
 
-        SourceHealthResponse Evaluate(Sample sample, SourceHealthLimits limits, bool continuous = true)
+        SourceHealthResponse Evaluate(Sample sample, SourceHealthLimits limits, bool continuous = true, bool standby = false)
         {
             double? Age(DateTimeOffset? value) => value is { } at ? Math.Round(Math.Max(0, (now - at).TotalSeconds), 1) : null;
             var age = Age(sample.Success);
@@ -93,19 +98,32 @@ public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthSta
             var warmup = (now - _startedAt).TotalSeconds < o.WarmupSeconds;
             string status; string? reason;
             if (sample.Attempt is null) { status = "unknown"; reason = warmup ? "warming_up" : "no_telemetry"; }
-            else if (continuous && sample.Success is null && warmup) { status = "unknown"; reason = "warming_up"; }
-            else if (continuous && attemptAge >= limits.UnavailableAfterSeconds)
+            else if (continuous && !standby && sample.Success is null && warmup) { status = "unknown"; reason = "warming_up"; }
+            else if (continuous && !standby && attemptAge >= limits.UnavailableAfterSeconds)
             { status = "unavailable"; reason = "polling_stalled"; }
-            else if (sample.Failures >= o.ConsecutiveFailures && (!continuous || age is null || age >= limits.DegradedAfterSeconds))
+            else if (sample.Failures >= o.ConsecutiveFailures
+                && (standby || !continuous || age is null || age >= limits.DegradedAfterSeconds))
             { status = "unavailable"; reason = "collection_failed"; }
             else if (sample.Failures > 0) { status = "degraded"; reason = sample.Error; }
-            else if (continuous && age >= limits.DegradedAfterSeconds) { status = "degraded"; reason = "collection_delayed"; }
-            else if (continuous && dataAge >= limits.DegradedAfterSeconds) { status = "degraded"; reason = "stale_data"; }
+            else if (continuous && !standby && age >= limits.DegradedAfterSeconds) { status = "degraded"; reason = "collection_delayed"; }
+            else if (continuous && !standby && dataAge >= limits.DegradedAfterSeconds) { status = "degraded"; reason = "stale_data"; }
             else if (sample.Warning is not null) { status = "degraded"; reason = sample.Warning; }
+            else if (standby && sample.Success is not null && attemptAge >= limits.DegradedAfterSeconds)
+            { status = "standby"; reason = "fallback_standby"; }
             else { status = "healthy"; reason = null; }
             return new(status, sample.Success, age, sample.Data, dataAge, sample.Attempt,
                 sample.Failures, sample.ErrorAt, sample.Error, reason, sample.ActiveSource);
         }
+    }
+
+    private static TransportFeed? StandbyFeed(GpsSourcesOptions? sources)
+    {
+        if (sources is null || sources.BusSupportMode != GpsBusSupportMode.FullFallback) return null;
+        if (string.Equals(sources.BusFallbackSource, GpsSourceNames.ItsCurrent, StringComparison.OrdinalIgnoreCase))
+            return TransportFeed.Its;
+        if (string.Equals(sources.BusFallbackSource, GpsSourceNames.GtfsRealtimeBus, StringComparison.OrdinalIgnoreCase))
+            return TransportFeed.GtfsRt;
+        return null;
     }
 
     private static string Aggregate(string a, string b, string trem) =>
