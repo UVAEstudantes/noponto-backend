@@ -484,6 +484,11 @@ class DeployTests(unittest.TestCase):
         self.assertIn('Backup pre-migration estourou o timeout de %d s', fonte)
         self.assertIn('os.killpg(processo.pid, signal.SIGKILL)', fonte)
         self.assertIn('pkill -9 pg_dump', fonte)
+        # Destino no HD separado quando existir, com volta ao caminho
+        # antigo para quem nao tem o disco.
+        self.assertIn('/mnt/backup/noponto-deploy-backups', fonte)
+        self.assertIn('NOPONTO_DEPLOY_BACKUP_DIR', fonte)
+        self.assertIn("STATE / 'backups'", fonte)
 
 
 if __name__ == '__main__':

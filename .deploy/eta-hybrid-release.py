@@ -326,9 +326,32 @@ BACKUP_SEM_DADOS = (
     'EtaShadowSerieHora',
 )
 
+def _diretorio_backup():
+    # Destino: NOPONTO_DEPLOY_BACKUP_DIR se definido; senao o HD separado
+    # em /mnt/backup quando montado e gravavel (os backups ja ocupavam
+    # 9,9 GB no disco raiz); senao a pasta de estado de sempre. Quem nao
+    # tem o disco nao quebra: cai para o caminho antigo.
+    configurado = os.environ.get('NOPONTO_DEPLOY_BACKUP_DIR', '').strip()
+    candidatos = []
+    if configurado:
+        candidatos.append(pathlib.Path(configurado))
+    if pathlib.Path('/mnt/backup').is_dir():
+        candidatos.append(pathlib.Path('/mnt/backup/noponto-deploy-backups'))
+    candidatos.append(STATE / 'backups')
+    for candidato in candidatos:
+        try:
+            candidato.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if os.access(candidato, os.W_OK):
+                return candidato
+        except OSError:
+            continue
+    raise AssertionError(
+        'Backup pre-migration sem diretorio gravavel; '
+        'deploy abortado antes da migration.')
+
 def _backup_banco(commit):
-    backups = STATE / 'backups'
-    backups.mkdir(mode=0o700, exist_ok=True)
+    backups = _diretorio_backup()
+    log('Backup pre-migration: destino ' + str(backups))
     stamp = time.strftime('%Y%m%d-%H%M%S', time.gmtime())
     target = backups / ('pre-migration-' + stamp + '-' + commit[:12] + '.dump')
     temporary = target.with_suffix('.dump.tmp')
