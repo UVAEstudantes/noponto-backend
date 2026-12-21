@@ -272,6 +272,7 @@ builder.Services.AddOptions<NoPonto.Application.Health.HealthStatusOptions>()
 builder.Services.AddSingleton<NoPonto.Application.Health.TransportSourceHealth>();
 builder.Services.AddSingleton<NoPonto.Application.Health.FontesHistoricoService>();
 builder.Services.AddHostedService<NoPonto.Application.Services.BackgroundServices.FontesHistoricoWorker>();
+builder.Services.AddHostedService<NoPonto.Application.Services.BackgroundServices.TestePadraoExpiracaoWorker>();
 builder.Services.AddSingleton<NoPonto.Application.Health.BackendReadiness>();
 builder.Services.AddHealthChecks()
     .AddCheck<NoPonto.Data.Health.PostgresReadinessCheck>("postgres", tags: ["ready"])

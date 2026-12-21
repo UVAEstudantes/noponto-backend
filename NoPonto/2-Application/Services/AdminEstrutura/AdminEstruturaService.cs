@@ -28,8 +28,11 @@ public sealed class AdminEstruturaException(int status, string mensagem, string?
 // veiculo em viagem segue na versao antiga pela histerese existente.
 // Mover o pino da parada e a unica edicao no lugar, porque nao afeta
 // fracao nem matching.
-public sealed partial class AdminEstruturaService(TransporteDbContext db)
+public sealed partial class AdminEstruturaService(
+    TransporteDbContext db, TimeProvider? clock = null)
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
     private static AdminEstruturaException Erro(int status, string mensagem, string? codigo = null) =>
         new(status, mensagem, codigo);
 
@@ -155,6 +158,9 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
     public async Task<LinhaDetalheEstruturaAdminResposta> BuscarLinhaAsync(
         Guid linhaId, CancellationToken ct = default)
     {
+        // Teste vencido sem confirmacao volta para a anterior antes
+        // da leitura, sem depender do worker periodico.
+        await ExpirarTestesVencidosAsync(_clock.GetUtcNow(), linhaId: linhaId, ct: ct);
         var linha = await db.Linhas.AsNoTracking().Where(x => x.Id == linhaId)
             .Select(x => new { x.Id, x.Codigo, x.Nome, x.ModalId, Modal = x.Modal.Nome, x.TipoRota, x.Consorcio })
             .SingleOrDefaultAsync(ct)
@@ -165,7 +171,9 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
             .Select(x => new { x.Id, x.Nome }).ToListAsync(ct);
         var padroesBrutos = await db.PadroesOperacionais.AsNoTracking()
             .Where(x => x.Sentido.LinhaId == linhaId)
-            .Select(x => new { x.Id, x.SentidoId, x.Chave, x.TipoServico, x.NomePublico, x.VersaoAtualId })
+            .Select(x => new { x.Id, x.SentidoId, x.Chave, x.TipoServico, x.NomePublico,
+                x.VersaoAtualId, x.TesteVersaoId, x.TesteVersaoAnteriorId,
+                x.TesteIniciadoEmUtc, x.TesteExpiraEmUtc })
             .ToListAsync(ct);
         var padraoIds = padroesBrutos.Select(x => x.Id).ToArray();
         var versaoAtualIds = padroesBrutos.Where(x => x.VersaoAtualId.HasValue)
@@ -198,7 +206,11 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
                         x.VersaoAtualId.HasValue
                             ? qtdParadas.GetValueOrDefault(x.VersaoAtualId.Value) : 0,
                         qtdVersoes.GetValueOrDefault(x.Id),
-                        atual?.PublicadoEmUtc, atual?.MetodoConstrucao);
+                        atual?.PublicadoEmUtc, atual?.MetodoConstrucao)
+                    {
+                        Teste = MontarTeste(x.TesteVersaoId, x.TesteVersaoAnteriorId,
+                            x.TesteIniciadoEmUtc, x.TesteExpiraEmUtc)
+                    };
                 }).ToArray());
 
         var tarifas = await db.Tarifas.AsNoTracking()
@@ -230,6 +242,10 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
     public async Task<PadraoDetalheEstruturaAdminResposta> BuscarPadraoAsync(
         Guid padraoOperacionalId, CancellationToken ct = default)
     {
+        // Teste vencido sem confirmacao volta para a anterior antes
+        // da leitura, sem depender do worker periodico.
+        await ExpirarTestesVencidosAsync(_clock.GetUtcNow(),
+            padraoOperacionalId: padraoOperacionalId, ct: ct);
         var cabecalho = await db.PadroesOperacionais.AsNoTracking()
             .Where(x => x.Id == padraoOperacionalId)
             .Select(x => new
@@ -238,7 +254,8 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
                 LinhaId = x.Sentido.LinhaId, CodigoLinha = x.Sentido.Linha.Codigo,
                 NomeLinha = x.Sentido.Linha.Nome, x.Sentido.Linha.ModalId,
                 Modal = x.Sentido.Linha.Modal.Nome, x.Chave, x.TipoServico,
-                x.NomePublico, x.VersaoAtualId
+                x.NomePublico, x.VersaoAtualId, x.TesteVersaoId,
+                x.TesteVersaoAnteriorId, x.TesteIniciadoEmUtc, x.TesteExpiraEmUtc
             }).SingleOrDefaultAsync(ct)
             ?? throw Erro(404, "Padrão operacional não encontrado.", "padrao_nao_encontrado");
         var versoes = await db.PadroesVersoes.AsNoTracking()
@@ -255,7 +272,11 @@ public sealed partial class AdminEstruturaService(TransporteDbContext db)
             cabecalho.Id, cabecalho.SentidoId, cabecalho.Sentido,
             cabecalho.LinhaId, cabecalho.CodigoLinha, cabecalho.NomeLinha,
             cabecalho.ModalId, cabecalho.Modal, cabecalho.Chave, cabecalho.TipoServico,
-            cabecalho.NomePublico, cabecalho.VersaoAtualId, versoes);
+            cabecalho.NomePublico, cabecalho.VersaoAtualId, versoes)
+        {
+            Teste = MontarTeste(cabecalho.TesteVersaoId, cabecalho.TesteVersaoAnteriorId,
+                cabecalho.TesteIniciadoEmUtc, cabecalho.TesteExpiraEmUtc)
+        };
     }
 
     public async Task<VersaoDetalheEstruturaAdminResposta> BuscarVersaoAsync(

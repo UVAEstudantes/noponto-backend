@@ -84,6 +84,9 @@ public sealed class AdminEstruturaTests
     [InlineData("PUT", "/admin/estrutura/paradas/00000000-0000-0000-0000-000000000000/localizacao")]
     [InlineData("POST", "/admin/estrutura/padroes/00000000-0000-0000-0000-000000000000/versoes")]
     [InlineData("POST", "/admin/estrutura/padroes/00000000-0000-0000-0000-000000000000/versoes/00000000-0000-0000-0000-000000000000/publicar")]
+    [InlineData("POST", "/admin/estrutura/padroes/00000000-0000-0000-0000-000000000000/versoes/00000000-0000-0000-0000-000000000000/ativar-teste")]
+    [InlineData("POST", "/admin/estrutura/padroes/00000000-0000-0000-0000-000000000000/teste/confirmar")]
+    [InlineData("POST", "/admin/estrutura/padroes/00000000-0000-0000-0000-000000000000/teste/recusar")]
     [InlineData("GET", "/admin/estrutura/auditoria")]
     [InlineData("GET", "/admin/tarifas/excecoes")]
     [InlineData("GET", "/admin/tarifas/icones")]
@@ -283,6 +286,121 @@ public sealed class AdminEstruturaTests
                 .Skip(0).Take(50)).ToQueryString();
         Assert.Contains("ORDER BY", sql);
         Assert.Contains("LIMIT", sql);
+    }
+
+    [Fact]
+    public void DuracaoDoTestePadraoELimites()
+    {
+        Assert.Equal(10, AdminEstruturaService.ValidarDuracaoTeste(null));
+        Assert.Equal(1, AdminEstruturaService.ValidarDuracaoTeste(1));
+        Assert.Equal(60, AdminEstruturaService.ValidarDuracaoTeste(60));
+        foreach (var invalida in new[] { 0, -5, 61 })
+        {
+            var erro = Assert.Throws<AdminEstruturaException>(() =>
+                AdminEstruturaService.ValidarDuracaoTeste(invalida));
+            Assert.Equal(400, erro.Status);
+            Assert.Equal("duracao_invalida", erro.Codigo);
+        }
+    }
+
+    [Fact]
+    public void TesteMontadoSoComEstadoCompleto()
+    {
+        var versao = Guid.NewGuid(); var anterior = Guid.NewGuid();
+        var inicio = DateTimeOffset.UtcNow;
+        Assert.Null(AdminEstruturaService.MontarTeste(null, null, null, null));
+        var teste = AdminEstruturaService.MontarTeste(
+            versao, anterior, inicio, inicio.AddMinutes(10));
+        Assert.Equal(versao, teste!.VersaoId);
+        Assert.Equal(anterior, teste.VersaoAnteriorId);
+        Assert.Equal(inicio.AddMinutes(10), teste.ExpiraEmUtc);
+        // Sem versao anterior (padrao nao tinha atual) tambem monta.
+        Assert.Null(AdminEstruturaService.MontarTeste(
+            versao, null, inicio, inicio.AddMinutes(10))!.VersaoAnteriorId);
+    }
+
+    [Fact]
+    public void EncerrarTesteSoReverteSeAtualAindaEAVersaoEmTeste()
+    {
+        var teste = Guid.NewGuid(); var outra = Guid.NewGuid();
+        Assert.True(AdminEstruturaService.DeveReverterTeste(teste, teste));
+        // Atual trocada por outro caminho durante o teste: preserva.
+        Assert.False(AdminEstruturaService.DeveReverterTeste(outra, teste));
+        Assert.False(AdminEstruturaService.DeveReverterTeste(null, teste));
+    }
+
+    // Contrato do detalhe do padrao: campo teste presente, nulo fora
+    // de teste e com versao/prazo durante o teste.
+    [Fact]
+    public void DetalheDoPadraoSerializaCampoTeste()
+    {
+        var versao = Guid.NewGuid();
+        var detalhe = new PadraoDetalheEstruturaAdminResposta(
+            Guid.NewGuid(), Guid.NewGuid(), "Ida", Guid.NewGuid(), "838", "Linha",
+            Guid.NewGuid(), "Ônibus", "principal", "REGULAR", null, versao, []);
+        var opcoes = new System.Text.Json.JsonSerializerOptions(
+            System.Text.Json.JsonSerializerDefaults.Web);
+        using var semTeste = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(detalhe, opcoes));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null,
+            semTeste.RootElement.GetProperty("teste").ValueKind);
+
+        var inicio = DateTimeOffset.UtcNow;
+        var emTeste = detalhe with
+        {
+            Teste = new TestePadraoAdminResposta(
+                versao, Guid.NewGuid(), inicio, inicio.AddMinutes(10))
+        };
+        using var comTeste = System.Text.Json.JsonDocument.Parse(
+            System.Text.Json.JsonSerializer.Serialize(emTeste, opcoes));
+        var teste = comTeste.RootElement.GetProperty("teste");
+        Assert.Equal(versao, teste.GetProperty("versaoId").GetGuid());
+        Assert.True(teste.TryGetProperty("versaoAnteriorId", out _));
+        Assert.True(teste.TryGetProperty("iniciadoEmUtc", out _));
+        Assert.True(teste.TryGetProperty("expiraEmUtc", out _));
+    }
+
+    // Escritas de teste invalidas recusam antes de conectar.
+    [Fact]
+    public async Task TesteInvalidoRecusadoAntesDoBanco()
+    {
+        await using var db = Db();
+        var service = new AdminEstruturaService(db);
+        var duracao = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.AtivarTesteVersaoAsync(Guid.NewGuid(), Guid.NewGuid(),
+                new AtivarTesteVersaoPadraoAdminRequest
+                { Justificativa = "testar traçado", DuracaoMinutos = 61 }, "sessao"));
+        Assert.Equal("duracao_invalida", duracao.Codigo);
+        var semJustificativa = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.ConfirmarTesteAsync(Guid.NewGuid(),
+                new DecisaoTestePadraoAdminRequest(), "sessao"));
+        Assert.Equal("justificativa_obrigatoria", semJustificativa.Codigo);
+        var recusar = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.RecusarTesteAsync(Guid.NewGuid(),
+                new DecisaoTestePadraoAdminRequest { Justificativa = "  " }, "sessao"));
+        Assert.Equal(400, recusar.Status);
+    }
+
+    // A varredura de testes vencidos traduz para SQL filtrando pelo
+    // prazo, sem carregar a tabela de padroes.
+    [Fact]
+    public void ConsultaDeTestesVencidosTraduzParaSql()
+    {
+        using var db = Db();
+        var service = new AdminEstruturaService(db);
+        var sql = service.ConsultaTestesVencidos(DateTimeOffset.UtcNow)
+            .Take(50).ToQueryString();
+        Assert.Contains("TesteExpiraEmUtc", sql);
+        Assert.Contains("LIMIT", sql);
+    }
+
+    // Modelo e snapshot andam juntos: coluna nova sem migration
+    // gerada reprova aqui, nao no deploy.
+    [Fact]
+    public void ModeloSemMudancaPendenteDeMigration()
+    {
+        using var db = Db();
+        Assert.False(db.Database.HasPendingModelChanges());
     }
 
     // Mesmo cuidado nas excecoes de tarifa: valor e atualizadoEmUtc

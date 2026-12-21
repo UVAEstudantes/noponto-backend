@@ -69,6 +69,16 @@ public sealed class PadraoOperacional : BaseEntity
 {
     public Guid SentidoId { get; set; }
     public Guid? VersaoAtualId { get; set; }
+    // Ativacao em teste de uma versao: enquanto o teste vigora,
+    // VersaoAtualId aponta para TesteVersaoId e o prazo fica gravado
+    // aqui, para a expiracao sobreviver a restart da API. Confirmar
+    // limpa os quatro campos mantendo a versao; recusar ou expirar
+    // volta VersaoAtualId para TesteVersaoAnteriorId (que pode ser
+    // nulo, quando nao havia versao atual antes do teste).
+    public Guid? TesteVersaoId { get; set; }
+    public Guid? TesteVersaoAnteriorId { get; set; }
+    public DateTimeOffset? TesteIniciadoEmUtc { get; set; }
+    public DateTimeOffset? TesteExpiraEmUtc { get; set; }
     public string Chave { get; set; } = null!;
     public string TipoServico { get; set; } = null!;
     public string? NomePublico { get; set; }

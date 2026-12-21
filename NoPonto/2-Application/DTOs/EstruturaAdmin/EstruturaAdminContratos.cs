@@ -24,7 +24,17 @@ public sealed record PadraoEstruturaAdminResposta(
     Guid PadraoOperacionalId, string Chave, string TipoServico, string? NomePublico,
     Guid? VersaoAtualId, int? NumeroVersaoAtual, string? Topologia,
     double? ComprimentoMetros, int QtdParadas, int QtdVersoes,
-    DateTimeOffset? PublicadoEmUtc, string? MetodoConstrucao);
+    DateTimeOffset? PublicadoEmUtc, string? MetodoConstrucao)
+{
+    // Ativacao em teste vigente, quando houver; nulo fora de teste.
+    public TestePadraoAdminResposta? Teste { get; init; }
+}
+
+// Ativacao em teste de uma versao do padrao: a versao em teste e a
+// atual ate confirmar, recusar ou o prazo expirar sozinho.
+public sealed record TestePadraoAdminResposta(
+    Guid VersaoId, Guid? VersaoAnteriorId,
+    DateTimeOffset IniciadoEmUtc, DateTimeOffset ExpiraEmUtc);
 
 public sealed record SentidoEstruturaAdminResposta(
     Guid SentidoId, string Nome, IReadOnlyList<PadraoEstruturaAdminResposta> Padroes);
@@ -53,7 +63,12 @@ public sealed record PadraoDetalheEstruturaAdminResposta(
     Guid LinhaId, string CodigoLinha, string NomeLinha,
     Guid ModalId, string Modal, string Chave, string TipoServico,
     string? NomePublico, Guid? VersaoAtualId,
-    IReadOnlyList<VersaoResumoEstruturaAdminResposta> Versoes);
+    IReadOnlyList<VersaoResumoEstruturaAdminResposta> Versoes)
+{
+    // Ativacao em teste vigente, quando houver; nulo fora de teste.
+    // As escritas de teste devolvem este mesmo detalhe.
+    public TestePadraoAdminResposta? Teste { get; init; }
+}
 
 // Geometria GeoJSON: type sempre "LineString" e coordinates como
 // pares [longitude, latitude] com 7 casas decimais.
@@ -148,6 +163,22 @@ public sealed record PublicarVersaoPadraoAdminResposta(
     Guid PadraoOperacionalId, Guid VersaoAtualId, int Numero,
     Guid? VersaoAnteriorId, DiffOcorrenciasAdminResposta Diff,
     IReadOnlyList<string> Avisos);
+
+// Ativa uma versao em teste por tempo limitado (padrao 10 minutos,
+// de 1 a 60). versaoEsperadaId e o CAS sobre a versao atual. Sem
+// confirmacao no prazo, a atual volta sozinha para a anterior.
+public sealed class AtivarTesteVersaoPadraoAdminRequest
+{
+    public Guid? VersaoEsperadaId { get; set; }
+    public string? Justificativa { get; set; }
+    public int? DuracaoMinutos { get; set; }
+}
+
+// Confirmar ou recusar o teste vigente do padrao.
+public sealed class DecisaoTestePadraoAdminRequest
+{
+    public string? Justificativa { get; set; }
+}
 
 public sealed record AuditoriaEstruturaAdminResposta(
     Guid Id, DateTimeOffset CriadoEmUtc, string Ator, string Acao,
