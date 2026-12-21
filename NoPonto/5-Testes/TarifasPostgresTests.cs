@@ -418,4 +418,36 @@ public sealed class TarifasPostgresTests(TarifasPostgresFixture fixture)
         var created = await formas.Criar(new() { Nome = "Fixture " + Guid.NewGuid() }, default);
         Assert.IsType<Microsoft.AspNetCore.Mvc.CreatedResult>(created.Result);
     }
+
+    [Fact]
+    public async Task FachadaAdminBuscaLinhasEExcluiFormaComESemVinculos()
+    {
+        var codigo = "BUSCA" + Guid.NewGuid().ToString("N")[..8];
+        var scope = await EscopoAsync(codigo); await using var db = fixture.Db();
+        var admin = new AdminTarifasController(Service(db));
+
+        var busca = await admin.BuscarLinhas(codigo[..8], default);
+        var encontradas = Assert.IsAssignableFrom<IReadOnlyList<LinhaBuscaAdminResposta>>(
+            Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(busca.Result).Value);
+        var linha = Assert.Single(encontradas, x => x.Id == scope.Linha);
+        Assert.Equal(codigo, linha.Codigo);
+        Assert.Equal(scope.Modal, linha.ModalId);
+        Assert.Equal("Ônibus", linha.ModalNome);
+
+        var comVinculos = await Service(db).CriarFormaAsync("Excluir " + Guid.NewGuid(), "wallet", "#112233");
+        await Service(db).VincularAsync(scope.Modal, null, comVinculos.Id, false);
+        await Service(db).VincularAsync(null, scope.Linha, comVinculos.Id, false);
+        var exclusao = await admin.ExcluirForma(comVinculos.Id, default);
+        var corpo = Assert.IsType<ExclusaoFormaPagamentoResposta>(
+            Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(exclusao.Result).Value);
+        Assert.Equal(2, corpo.VinculosRemovidos);
+        Assert.False(await db.FormasPagamento.AnyAsync(x => x.Id == comVinculos.Id));
+        Assert.False(await db.FormasPagamentoVinculos.AnyAsync(x => x.FormaPagamentoId == comVinculos.Id));
+
+        var semVinculos = await Service(db).CriarFormaAsync("Excluir livre " + Guid.NewGuid());
+        Assert.Equal(0, await Service(db).ExcluirFormaAsync(semVinculos.Id));
+        var inexistente = await Assert.ThrowsAsync<TarifasException>(() =>
+            Service(db).ExcluirFormaAsync(Guid.NewGuid()));
+        Assert.Equal(404, inexistente.Status);
+    }
 }
