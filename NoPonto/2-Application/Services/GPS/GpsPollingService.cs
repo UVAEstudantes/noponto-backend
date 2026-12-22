@@ -24,6 +24,7 @@ public sealed class GpsPollingService : BackgroundService
         new(StringComparer.OrdinalIgnoreCase);
     private readonly GpsEtaClient _etaClient;
     private readonly IStatusGpsSource _brtSource;
+    private readonly IStatusGpsSource? _vltSource;
     private readonly TransportSourceHealth? _health;
     private readonly bool _gtfsRealtimeSelected;
     private readonly bool _gtfsBusSelected;
@@ -75,7 +76,7 @@ public sealed class GpsPollingService : BackgroundService
         IOptions<PhysicalEtaOptions>? physicalEtaOptions = null,
         HistoricalEtaShadow? historicalEtaShadow = null, AdaptiveEtaShadowWorker? adaptiveShadow = null,
         TransportSourceHealth? health = null, EtaShadowService? etaShadow = null,
-        MemoriaVeiculoShadowService? memoriaVeiculo = null)
+        MemoriaVeiculoShadowService? memoriaVeiculo = null, VltItsGpsSource? vltSource = null)
     {
         _snapshotSppo = snapshotSppo;
         _cache = cache;
@@ -112,6 +113,7 @@ public sealed class GpsPollingService : BackgroundService
         _memoriaVeiculo = memoriaVeiculo;
         _adaptiveShadow = adaptiveShadow;
         _health = health;
+        _vltSource = vltSource;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -275,7 +277,8 @@ public sealed class GpsPollingService : BackgroundService
 
         inicioEtapa = System.Diagnostics.Stopwatch.GetTimestamp();
         if (loteSppo is not null) _snapshotSppo.Trace?.Record("polling", loteSppo.Posicoes, loteSppo.Geracao);
-        var posicoes = (loteSppo?.Posicoes ?? []).Concat(resultadoBrt.Posicoes).ToList();
+        var posicoesVlt = await ObterVltAsync(ct);
+        var posicoes = (loteSppo?.Posicoes ?? []).Concat(resultadoBrt.Posicoes).Concat(posicoesVlt).ToList();
         performance.Entrada = posicoes.Count;
 
         if (posicoes.Count == 0)
@@ -1018,6 +1021,19 @@ public sealed class GpsPollingService : BackgroundService
         => _brtGate.ObterAsync(_brtSource is GtfsRealtimeGpsSource
                 ? TimeSpan.Zero : TimeSpan.FromSeconds(opcoes.IntervaloBrtSegundos),
             BuscarResultadoBrtAsync, ct, timestampAtual);
+
+    // VLT é fail-open: falha dele nunca derruba o ciclo de ônibus/BRT.
+    private async Task<IReadOnlyList<PosicaoVeiculoDto>> ObterVltAsync(CancellationToken ct)
+    {
+        if (_vltSource is null) return [];
+        try
+        {
+            var leitura = await _vltSource.GetResultAsync(ct);
+            return leitura.Observations.Select(x => GpsObservationMapper.ToPosition(x, "VLT")).ToArray();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) { _logger.LogWarning(ex, "Leitura VLT falhou; ciclo segue sem VLT."); return []; }
+    }
 
     private async Task<ResultadoFonteGps> BuscarResultadoBrtAsync(CancellationToken ct)
     {

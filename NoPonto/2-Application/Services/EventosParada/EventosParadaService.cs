@@ -231,9 +231,9 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
                 }
             }
             DateTimeOffset? estimated = seconds is null ? null : now.AddSeconds(seconds.Value);
-            var routeType = string.Equals(stop.TipoRota, "brt", StringComparison.OrdinalIgnoreCase) ? "brt" : "onibus";
+            var routeType = stop.TipoRota?.ToLowerInvariant() is "brt" or "vlt" ? stop.TipoRota.ToLowerInvariant() : "onibus";
             events.Add(new($"road:{position.Ordem}:{stop.Id:D}", stop.Ordem == 1 ? TiposEventoParada.Departure : TiposEventoParada.Arrival,
-                stop.LinhaId, stop.CodigoLinha, "onibus", routeType, stop.SentidoId, stop.PadraoOperacionalId,
+                stop.LinhaId, stop.CodigoLinha, routeType, routeType, stop.SentidoId, stop.PadraoOperacionalId,
                 stop.PadraoVersaoId, stop.ParadaId, stop.Id, position.Ordem, null, null, position.Ordem, null,
                 null, estimated, seconds is null ? null : (long?)Math.Round(seconds.Value), source,
                 quality, position.TimestampGps, true, remaining,

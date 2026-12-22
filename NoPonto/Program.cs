@@ -124,6 +124,7 @@ NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Conf
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
 builder.Services.AddScoped<NoPonto.Application.AdminEstrutura.AdminEstruturaService>();
+builder.Services.AddScoped<NoPonto.Application.EstruturaCurada.EstruturaCuradaImportService>();
 builder.Services.AddOptions<NoPonto.Application.Pois.PoisOptions>()
     .Bind(builder.Configuration.GetSection("Pois"));
 builder.Services.AddScoped<NoPonto.Application.Pois.PoisPublicosService>();
@@ -356,6 +357,8 @@ builder.Services.AddOptions<ItsCurrentOptions>()
     .ValidateOnStart();
 builder.Services.AddSingleton<ItsCurrentGpsSource>();
 builder.Services.AddSingleton<IGpsSource>(sp => sp.GetRequiredService<ItsCurrentGpsSource>());
+builder.Services.AddSingleton<VltItsGpsSource>();
+builder.Services.AddSingleton<IGpsSource>(sp => sp.GetRequiredService<VltItsGpsSource>());
 builder.Services.AddSingleton<IGpsSource>(sp => sp.GetRequiredService<DatarioGpsSource>());
 builder.Services.AddSingleton<IGpsSourceResolver, GpsSourceResolver>();
 
