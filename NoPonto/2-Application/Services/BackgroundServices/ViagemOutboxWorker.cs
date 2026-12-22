@@ -12,7 +12,8 @@ namespace NoPonto.Application.Services.BackgroundServices;
 public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEventoRepository historico,
     ILogger<ViagemOutboxWorker> logger, IOptions<ViagemOutboxOptions>? configured = null,
     EtaV2Metrics? etaV2Metrics = null, OutboxCleanupMetrics? cleanupMetrics = null,
-    EtaShadowService? etaShadow = null) : BackgroundService
+    EtaShadowService? etaShadow = null,
+    FrequenciaService? frequencia = null) : BackgroundService
 {
     internal const string OldestProcessedSql = """
         SELECT "ProcessadoEmUtc" FROM "OutboxViagens"
@@ -135,6 +136,7 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
             await transaction.CommitAsync(ct);
             etaV2Metrics?.Realize(result.PrevisoesEtaFechadas);
             try { etaShadow?.Fechar(events); } catch { }
+            try { frequencia?.ObservarPassagens(events); } catch { }
             Interlocked.Add(ref _processed, items.Count);
             Interlocked.Add(ref _eventInserts, result.EventosInseridos);
             Interlocked.Add(ref _historyInserts, result.PassagensInseridas);
@@ -165,6 +167,7 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
             EventoViagemValidator.Validar(evento);
             await historico.PersistirAsync(evento, ct);
             try { etaShadow?.Fechar([evento]); } catch { }
+            try { frequencia?.ObservarPassagens([evento]); } catch { }
             await MarcarProcessadoAsync(item.EventId, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }

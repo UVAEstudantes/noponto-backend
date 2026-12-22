@@ -13,6 +13,7 @@ internal static class SwaggerGroups
             return controller switch
             {
                 "AdminEtaShadow" => ["Admin · ETA Shadow"],
+                "AdminFrequencia" => ["Admin · Frequência"],
                 "AdminLogin" => ["Admin · Login"],
                 "AdminAvisos" => ["Admin · Avisos"],
                 "AdminReportes" => ["Admin · Reportes"],
@@ -33,6 +34,7 @@ internal static class SwaggerGroups
             "RailVehicles" or "TrensRjRefresh" => ["Trens"],
             "Tarifas" or "FormasPagamento" => ["Tarifas e Pagamentos"],
             "PoisPublicos" => ["Pontos de Interesse"],
+            "Frequencia" => ["Frequência"],
             _ => ["Sistema e Compatibilidade"]
         };
     }
