@@ -36,6 +36,8 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
     [InlineData("AdminAuditoriaTracado", "admin", "Admin · Estrutura")]
     [InlineData("AdminPoisCuradoria", "admin", "Admin · POIs")]
     [InlineData("PoisPublicos", null, "Pontos de Interesse")]
+    [InlineData("Frequencia", null, "Frequência")]
+    [InlineData("AdminFrequencia", "admin", "Admin · Frequência")]
     public void TagsCentralizadasIncluemFallbackSemMudarDocumento(string controller, string? document, string expected)
     {
         var api = new ApiDescription { GroupName = document,
@@ -65,11 +67,13 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
         Assert.Equal("Trens", Tag(doc, "/paradas/{paradaId}/trens/refresh", OperationType.Post));
         Assert.Equal("Sistema e Compatibilidade", Tag(doc, "/", OperationType.Get));
         var expected = new[] { "Catálogo", "Paradas e Estações", "Veículos", "Trens", "Radar",
-            "Tarifas e Pagamentos", "Pontos de Interesse", "Sistema e Compatibilidade" }.Order().ToArray();
+            "Tarifas e Pagamentos", "Pontos de Interesse", "Frequência",
+            "Sistema e Compatibilidade" }.Order().ToArray();
         Assert.All(doc.Tags, tag => Assert.Contains(tag.Name, expected));
         Assert.Equal(expected, doc.Paths.Values.SelectMany(x => x.Operations.Values).SelectMany(x => x.Tags)
             .Select(x => x.Name).Distinct().Order().ToArray());
         Assert.Equal("Pontos de Interesse", Tag(doc, "/pois/por-padrao-versao/{padraoVersaoId}", OperationType.Get));
+        Assert.Equal("Frequência", Tag(doc, "/frequencia/por-padrao-versao/{padraoVersaoId}", OperationType.Get));
         var admin = after["admin"];
         Assert.Equal("Admin · ETA Shadow", Tag(admin, "/admin/eta-shadow", OperationType.Get));
         Assert.Equal("Admin · ETA Shadow", Tag(admin, "/admin/eta-shadow/resumo", OperationType.Get));
@@ -99,7 +103,9 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
             Assert.Contains(Assert.Single(op.Tags).Name,
                 new[] { "Administração", "Admin · ETA Shadow", "Admin · Login",
                     "Admin · Avisos", "Admin · Reportes", "Admin · Servidor",
-                    "Admin · Painel", "Admin · Tarifas", "Admin · Estrutura", "Admin · POIs" }));
+                    "Admin · Painel", "Admin · Tarifas", "Admin · Estrutura", "Admin · POIs",
+                    "Admin · Frequência" }));
+        Assert.Equal("Admin · Frequência", Tag(admin, "/admin/frequencia", OperationType.Get));
     }
 
     private static string Tag(OpenApiDocument doc, string path, OperationType method) =>
