@@ -67,7 +67,7 @@ public sealed class AuditoriaTracadoPoisTests
     [Fact]
     public void RecalculoPoiParadaUsaPreFiltroGeometryEConfirmacaoGeography()
     {
-        var sql = AdminEstruturaService.SqlRecalculoLigacoesPoiParada();
+        var sql = LigacoesPoiParada.Sql();
         Assert.Contains(
             "s.\"Localizacao\" && ST_Expand(", sql);
         Assert.Contains(
@@ -99,7 +99,7 @@ public sealed class AuditoriaTracadoPoisTests
         foreach (var categoria in CategoriasPoi.Todas)
         {
             var raioGraus = categoria.RaioMetros
-                / AdminEstruturaService.MetrosPorGrauPreFiltroPoi;
+                / LigacoesPoiParada.MetrosPorGrauPreFiltro;
             Assert.True(raioGraus * metrosPorGrauLongitude
                 >= categoria.RaioMetros);
             Assert.True(raioGraus * metrosPorGrauLatitude
