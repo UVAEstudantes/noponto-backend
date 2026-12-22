@@ -643,6 +643,20 @@ if (memoriaVeiculoOptions.Enabled && !memoriaVeiculoOptions.Valid())
 builder.Services.AddSingleton(memoriaVeiculoOptions);
 builder.Services.AddSingleton<MemoriaVeiculoShadowService>();
 builder.Services.AddSingleton<EtaShadowRepository>();
+// Frequencia observada em sombra: coleta ligada por padrao, so agregado
+// de passagens/intervalos; configuracao invalida desliga a coleta, nunca
+// a API. Desligar e Frequencia:Enabled=false.
+var frequenciaOptions = builder.Configuration.GetSection("Frequencia").Get<FrequenciaOptions>() ?? new();
+if (frequenciaOptions.Enabled && !frequenciaOptions.Valid())
+{
+    Console.Error.WriteLine("Frequencia disabled: invalid limits/configuration.");
+    frequenciaOptions.ConfiguracaoInvalida = true;
+    frequenciaOptions.Enabled = false;
+}
+builder.Services.AddSingleton(frequenciaOptions);
+builder.Services.AddSingleton<FrequenciaService>();
+builder.Services.AddSingleton<FrequenciaRepository>();
+builder.Services.AddHostedService<FrequenciaWorker>();
 builder.Services.AddHostedService<EtaShadowWorker>();
 builder.Services.AddHostedService<EtaShadowColetaWorker>();
 builder.Services.AddHostedService<ViagemOutboxWorker>();
