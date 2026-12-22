@@ -144,6 +144,232 @@ namespace NoPonto.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NoPonto.Domain.Entities.AuditoriaTracadoExecucao", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ConteudoHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Criterio")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("Fonte")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<DateTimeOffset>("GeradoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ImportadoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Relatorio")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConteudoHash")
+                        .IsUnique();
+
+                    b.HasIndex("ImportadoEmUtc");
+
+                    b.ToTable("AuditoriaTracadoExecucoes", (string)null);
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.AuditoriaTracadoProblema", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("AceitoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AceitoPor")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<DateTimeOffset>("AtualizadoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("CaminhoRuaMetros")
+                        .HasColumnType("double precision");
+
+                    b.Property<Point>("Centro")
+                        .IsRequired()
+                        .HasColumnType("geometry(Point,4326)");
+
+                    b.Property<string>("Classe")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasDefaultValue("FORA_DA_RUA");
+
+                    b.Property<DateTimeOffset>("CriadoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("DesvioDaRotaMetros")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("DistanciaMaximaMetros")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("DistanciaMediaMetros")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("ExcessoMetros")
+                        .HasColumnType("double precision");
+
+                    b.Property<Guid>("ExecucaoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double>("ExtensaoMetros")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("FimMetros")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("FracaoTransicao")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("FracaoViaInterna")
+                        .HasColumnType("double precision");
+
+                    b.Property<LineString>("GeometriaRuaSugerida")
+                        .HasColumnType("geometry(LineString,4326)");
+
+                    b.Property<LineString>("GeometriaTrecho")
+                        .HasColumnType("geometry(LineString,4326)");
+
+                    b.Property<string>("Gravidade")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Hash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<double>("InicioMetros")
+                        .HasColumnType("double precision");
+
+                    b.Property<bool>("JaForaDoDetalhe")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("JustificativaAceite")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("LocalChave")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("");
+
+                    b.Property<int>("NivelGravidade")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("PadraoVersaoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ParadaAnteriorId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ParadaAnteriorNome")
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)");
+
+                    b.Property<int?>("ParadaAnteriorOrdem")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("ParadaSeguinteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ParadaSeguinteNome")
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)");
+
+                    b.Property<int?>("ParadaSeguinteOrdem")
+                        .HasColumnType("integer");
+
+                    b.Property<Point>("PiorPonto")
+                        .IsRequired()
+                        .HasColumnType("geometry(Point,4326)");
+
+                    b.Property<bool>("ProvavelTransicaoTerminal")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ProvavelTunel")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("ProvavelViaInterna")
+                        .HasColumnType("boolean");
+
+                    b.Property<double?>("RazaoCaminhoMalha")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("RuaMaisProxima")
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)");
+
+                    b.Property<double>("Score")
+                        .HasColumnType("double precision");
+
+                    b.Property<bool>("SemRotaAteTeto")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("TipoRuaMaisProxima")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Centro");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("Centro"), "GIST");
+
+                    b.HasIndex("ExecucaoId");
+
+                    b.HasIndex("Classe", "Status");
+
+                    b.HasIndex("LocalChave", "Status");
+
+                    b.HasIndex("PadraoVersaoId", "Hash")
+                        .IsUnique();
+
+                    b.HasIndex("Status", "NivelGravidade", "Score");
+
+                    b.ToTable("AuditoriaTracadoProblemas", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_Classe", "\"Classe\" IN ('FORA_DA_RUA','CORTE_PROVAVEL','SEM_CONEXAO_NA_MALHA')");
+
+                            t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_FracaoViaInterna", "\"FracaoViaInterna\" >= 0 AND \"FracaoViaInterna\" <= 1");
+
+                            t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_Gravidade", "\"Gravidade\" IN ('FORTE','MEDIO','DETALHE')");
+
+                            t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_Medidas", "\"DistanciaMaximaMetros\" >= 0 AND \"DistanciaMediaMetros\" >= 0 AND \"ExtensaoMetros\" >= 0 AND \"InicioMetros\" >= 0 AND \"FimMetros\" >= \"InicioMetros\"");
+
+                            t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_Status", "\"Status\" IN ('ABERTO','ACEITO')");
+                        });
+                });
+
             modelBuilder.Entity("NoPonto.Domain.Entities.Aviso", b =>
                 {
                     b.Property<Guid>("Id")
@@ -478,6 +704,65 @@ namespace NoPonto.Migrations
                     b.ToTable("ImportacoesEstruturais", null, t =>
                         {
                             t.HasCheckConstraint("CK_ImportacoesEstruturais_Status", "\"Status\" IN ('EM_PROCESSAMENTO','CONCLUIDA','FALHOU')");
+                        });
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ImportacaoLoteAdmin", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("AplicadoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("AplicadoPor")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("ConteudoHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("CriadoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CriadoPor")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("Payload")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Relatorio")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Tipo")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Status", "CriadoEmUtc");
+
+                    b.HasIndex("Tipo", "ConteudoHash")
+                        .IsUnique();
+
+                    b.ToTable("ImportacoesLoteAdmin", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ImportacoesLoteAdmin_Status", "\"Status\" IN ('PENDENTE','APLICADO','DESCARTADO')");
+
+                            t.HasCheckConstraint("CK_ImportacoesLoteAdmin_Tipo", "\"Tipo\" IN ('AUDITORIA_TRACADO','SEMAFOROS','POIS')");
                         });
                 });
 
@@ -1078,6 +1363,12 @@ namespace NoPonto.Migrations
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("Destaque")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("EditadoManualmente")
+                        .HasColumnType("boolean");
+
                     b.Property<Point>("Localizacao")
                         .IsRequired()
                         .HasColumnType("geometry(Point,4326)");
@@ -1086,8 +1377,40 @@ namespace NoPonto.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("Origem")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("OSM");
+
+                    b.Property<string>("OsmCategoria")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<long?>("OsmId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("OsmNome")
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)");
+
+                    b.Property<string>("OsmTipo")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<int>("Prioridade")
                         .HasColumnType("integer");
+
+                    b.Property<string>("StatusCuradoria")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("ATIVO");
+
+                    b.Property<DateTimeOffset?>("UltimaVezVistoOsmEmUtc")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -1098,7 +1421,20 @@ namespace NoPonto.Migrations
 
                     NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("Localizacao"), "GIST");
 
-                    b.ToTable("Pois");
+                    b.HasIndex("OsmTipo", "OsmId")
+                        .IsUnique()
+                        .HasFilter("\"OsmTipo\" IS NOT NULL AND \"OsmId\" IS NOT NULL");
+
+                    b.HasIndex("StatusCuradoria", "Categoria");
+
+                    b.ToTable("Pois", t =>
+                        {
+                            t.HasCheckConstraint("CK_Pois_Origem", "\"Origem\" IN ('OSM','MANUAL')");
+
+                            t.HasCheckConstraint("CK_Pois_Osm", "(\"OsmTipo\" IS NULL AND \"OsmId\" IS NULL) OR (\"OsmTipo\" IN ('node','way','relation') AND \"OsmId\" > 0)");
+
+                            t.HasCheckConstraint("CK_Pois_StatusCuradoria", "\"StatusCuradoria\" IN ('ATIVO','OCULTO','SUMIDO_OSM')");
+                        });
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.PoiParada", b =>
@@ -1112,6 +1448,9 @@ namespace NoPonto.Migrations
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("DistanciaAPeMetros")
+                        .HasColumnType("double precision");
 
                     b.Property<double>("DistanciaMetros")
                         .HasColumnType("double precision");
@@ -1134,7 +1473,10 @@ namespace NoPonto.Migrations
                     b.HasIndex("ParadaId", "PoiId")
                         .IsUnique();
 
-                    b.ToTable("PoiParadas");
+                    b.ToTable("PoiParadas", t =>
+                        {
+                            t.HasCheckConstraint("CK_PoiParadas_Distancias", "\"DistanciaMetros\" >= 0 AND (\"DistanciaAPeMetros\" IS NULL OR \"DistanciaAPeMetros\" >= 0)");
+                        });
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.PosicaoVeiculo", b =>
@@ -1925,6 +2267,40 @@ namespace NoPonto.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NoPonto.Domain.Entities.SemaforoTrecho", b =>
+                {
+                    b.Property<Guid>("PadraoVersaoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OcorrenciaOrigemId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("OcorrenciaDestinoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AtualizadoEmUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Fonte")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<int>("Quantidade")
+                        .HasColumnType("integer");
+
+                    b.HasKey("PadraoVersaoId", "OcorrenciaOrigemId", "OcorrenciaDestinoId");
+
+                    b.HasIndex("OcorrenciaDestinoId");
+
+                    b.HasIndex("OcorrenciaOrigemId");
+
+                    b.ToTable("SemaforosTrecho", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_SemaforosTrecho_Quantidade", "\"Quantidade\" >= 0");
+                        });
+                });
+
             modelBuilder.Entity("NoPonto.Domain.Entities.Sentido", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2216,6 +2592,25 @@ namespace NoPonto.Migrations
                     b.HasIndex("LinhaId");
 
                     b.ToTable("Veiculos");
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.AuditoriaTracadoProblema", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.AuditoriaTracadoExecucao", "Execucao")
+                        .WithMany("Problemas")
+                        .HasForeignKey("ExecucaoId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("NoPonto.Domain.Entities.PadraoVersao", "PadraoVersao")
+                        .WithMany()
+                        .HasForeignKey("PadraoVersaoId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Execucao");
+
+                    b.Navigation("PadraoVersao");
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.FormaPagamentoVinculo", b =>
@@ -2639,6 +3034,33 @@ namespace NoPonto.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("NoPonto.Domain.Entities.SemaforoTrecho", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.OcorrenciaParadaPadrao", "OcorrenciaDestino")
+                        .WithMany()
+                        .HasForeignKey("OcorrenciaDestinoId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NoPonto.Domain.Entities.OcorrenciaParadaPadrao", "OcorrenciaOrigem")
+                        .WithMany()
+                        .HasForeignKey("OcorrenciaOrigemId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("NoPonto.Domain.Entities.PadraoVersao", "PadraoVersao")
+                        .WithMany()
+                        .HasForeignKey("PadraoVersaoId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("OcorrenciaDestino");
+
+                    b.Navigation("OcorrenciaOrigem");
+
+                    b.Navigation("PadraoVersao");
+                });
+
             modelBuilder.Entity("NoPonto.Domain.Entities.Sentido", b =>
                 {
                     b.HasOne("NoPonto.Domain.Entities.Linha", "Linha")
@@ -2708,6 +3130,11 @@ namespace NoPonto.Migrations
                         .IsRequired();
 
                     b.Navigation("Linha");
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.AuditoriaTracadoExecucao", b =>
+                {
+                    b.Navigation("Problemas");
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.FonteEstrutural", b =>

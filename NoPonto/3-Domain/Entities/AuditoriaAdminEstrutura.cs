@@ -43,4 +43,9 @@ public static class AcoesAuditoriaAdminEstrutura
     public const string VersaoTesteConfirmada = "VERSAO_TESTE_CONFIRMADA";
     public const string VersaoTesteRecusada = "VERSAO_TESTE_RECUSADA";
     public const string VersaoTesteExpirada = "VERSAO_TESTE_EXPIRADA";
+    public const string ProblemaTracadoAceito = "PROBLEMA_TRACADO_ACEITO";
+    public const string ProblemaTracadoReaberto = "PROBLEMA_TRACADO_REABERTO";
+    public const string ImportacaoLoteAplicada = "IMPORTACAO_LOTE_APLICADA";
+    public const string PoiEditado = "POI_EDITADO";
+    public const string PoiCriadoManual = "POI_CRIADO_MANUAL";
 }

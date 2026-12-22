@@ -1,0 +1,318 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using NoPonto.API.Controllers;
+using NoPonto.API.Middlewares;
+using NoPonto.Application.AdminEstrutura;
+using NoPonto.Application.DTOs.Compartilhado;
+using NoPonto.Application.DTOs.EstruturaAdmin;
+using NoPonto.Application.DTOs.PoisPublicos;
+using NoPonto.Application.Pois;
+using NoPonto.Data.Repositories;
+using NoPonto.Domain.Entities;
+using Xunit;
+
+namespace NoPonto.Tests;
+
+// Auditoria de tracado, semaforos por trecho, POI atras de flag e
+// importacao em lote, sem banco: categorias fechadas, hash estavel,
+// leitura de campos do lote, ordenacao traduzindo para SQL em todas
+// as chaves, rotas admin exigindo chave e flag desligada recusando.
+public sealed class AuditoriaTracadoPoisTests
+{
+    private static TransporteDbContext Db() => new(new DbContextOptionsBuilder<TransporteDbContext>()
+        .UseNpgsql("Host=localhost;Database=not-opened", x => x.UseNetTopologySuite()).Options);
+
+    [Theory]
+    [InlineData("GET", "/admin/estrutura/auditoria-tracado/resumo")]
+    [InlineData("GET", "/admin/estrutura/auditoria-tracado/problemas")]
+    [InlineData("GET", "/admin/estrutura/auditoria-tracado/locais")]
+    [InlineData("POST", "/admin/estrutura/auditoria-tracado/problemas/00000000-0000-0000-0000-000000000000/aceitar")]
+    [InlineData("POST", "/admin/estrutura/importacoes")]
+    [InlineData("POST", "/admin/estrutura/importacoes/00000000-0000-0000-0000-000000000000/aplicar")]
+    [InlineData("GET", "/admin/pois")]
+    [InlineData("PUT", "/admin/pois/00000000-0000-0000-0000-000000000000")]
+    public void RotasNovasExigemChaveAdmin(string metodo, string rota) =>
+        Assert.True(RotasAdministrativas.ExigeChaveAdmin(metodo, rota));
+
+    [Fact]
+    public void LeituraPublicaDePoiNaoExigeChaveAdmin() =>
+        Assert.False(RotasAdministrativas.ExigeChaveAdmin(
+            "GET", "/pois/por-padrao-versao/00000000-0000-0000-0000-000000000000"));
+
+    [Fact]
+    public void CategoriasFechadasComRaioPorTipo()
+    {
+        Assert.Equal(800, CategoriasPoi.Buscar("shopping")!.RaioMetros);
+        Assert.Equal(800, CategoriasPoi.Buscar("hospital")!.RaioMetros);
+        Assert.Equal(300, CategoriasPoi.Buscar("farmacia")!.RaioMetros);
+        Assert.Equal(300, CategoriasPoi.Buscar("supermercado")!.RaioMetros);
+        Assert.Equal(1, CategoriasPoi.Buscar("universidade")!.Prioridade);
+        Assert.Equal(2, CategoriasPoi.Buscar("clinica_upa")!.Prioridade);
+        // Ruido fora da lista: nao entra nem por importacao.
+        Assert.Null(CategoriasPoi.Buscar("posto_combustivel"));
+        Assert.Null(CategoriasPoi.Buscar("conveniencia"));
+        Assert.Null(CategoriasPoi.Buscar("loja"));
+        Assert.Null(CategoriasPoi.Buscar(null));
+    }
+
+    [Fact]
+    public void GravidadeDoLoteNormalizaENivelOrdena()
+    {
+        Assert.Equal("FORTE", GravidadesProblemaTracado.Normalizar("forte"));
+        Assert.Equal("MEDIO", GravidadesProblemaTracado.Normalizar("medio"));
+        Assert.Equal("DETALHE", GravidadesProblemaTracado.Normalizar(" DETALHE "));
+        Assert.Null(GravidadesProblemaTracado.Normalizar("grave"));
+        Assert.True(GravidadesProblemaTracado.Nivel("FORTE")
+            > GravidadesProblemaTracado.Nivel("MEDIO"));
+        Assert.True(GravidadesProblemaTracado.Nivel("MEDIO")
+            > GravidadesProblemaTracado.Nivel("DETALHE"));
+    }
+
+    [Fact]
+    public void HashDoProblemaEstavelESensivelAoTrecho()
+    {
+        var versao = Guid.NewGuid();
+        var hash = AdminEstruturaService.HashProblemaTracado(
+            versao, 24080, 25030, -23.014921, -43.526883);
+        // Mesma medicao com ruido de poucos metros cai no mesmo hash,
+        // para o aceite sobreviver a reimportacao.
+        Assert.Equal(hash, AdminEstruturaService.HashProblemaTracado(
+            versao, 24083, 25027, -23.0149214, -43.5268826));
+        Assert.NotEqual(hash, AdminEstruturaService.HashProblemaTracado(
+            versao, 1000, 1900, -23.014921, -43.526883));
+        Assert.NotEqual(hash, AdminEstruturaService.HashProblemaTracado(
+            Guid.NewGuid(), 24080, 25030, -23.014921, -43.526883));
+        Assert.Equal(64, hash.Length);
+    }
+
+    [Fact]
+    public void ClasseComplementarNormalizaEJaForaViraMarca()
+    {
+        Assert.Equal((ClassesProblemaTracado.CorteProvavel, false),
+            ClassesProblemaTracado.Normalizar("corte-provavel"));
+        Assert.Equal((ClassesProblemaTracado.SemConexaoNaMalha, false),
+            ClassesProblemaTracado.Normalizar("sem-conexao-na-malha"));
+        Assert.Equal((ClassesProblemaTracado.ForaDaRua, true),
+            ClassesProblemaTracado.Normalizar("ja-fora-do-detalhe"));
+        Assert.Equal((ClassesProblemaTracado.ForaDaRua, false),
+            ClassesProblemaTracado.Normalizar(null));
+        Assert.Null(ClassesProblemaTracado.Normalizar("outra"));
+    }
+
+    [Fact]
+    public void LocalAgrupaCentrosProximosESeparaDistantes()
+    {
+        // SV866 e SN884 no Magarca caem no mesmo local; Grota Funda nao.
+        var magarca = ClassesProblemaTracado.LocalChaveDe(-22.968412, -43.621391);
+        Assert.Equal(magarca,
+            ClassesProblemaTracado.LocalChaveDe(-22.968231, -43.621513));
+        Assert.NotEqual(magarca,
+            ClassesProblemaTracado.LocalChaveDe(-23.0155, -43.5227));
+    }
+
+    [Fact]
+    public void GravidadeDerivadaDoCorteColadoNaRua()
+    {
+        // SV866 no Magarca: 7,1 m da rua, razao 3,19, excesso 219 m.
+        Assert.Equal("FORTE", AdminEstruturaService.GravidadeDerivada(
+            ClassesProblemaTracado.CorteProvavel, 7.1, 3.194, 219.4));
+        Assert.Equal("MEDIO", AdminEstruturaService.GravidadeDerivada(
+            ClassesProblemaTracado.SemConexaoNaMalha, 10, 3.2, 220));
+        Assert.Equal("DETALHE", AdminEstruturaService.GravidadeDerivada(
+            ClassesProblemaTracado.CorteProvavel, 8, 1.33, 33));
+        Assert.Equal("FORTE", AdminEstruturaService.GravidadeDerivada(
+            ClassesProblemaTracado.ForaDaRua, 105.7, null, null));
+    }
+
+    [Fact]
+    public void CamposDoLoteLeemGrafiaDaVarredura()
+    {
+        using var documento = JsonDocument.Parse("""
+            {
+              "linha": "884", "sentido": "Sepetiba", "ordemDe": 1, "ordemAte": 2,
+              "semaforos": 9, "centroLat": -22.9, "centroLon": -43.6,
+              "provavelViaInterna": true, "osmId": 12345678901,
+              "padraoVersaoId": "6a5bff70-b3c4-43ee-9db6-cc4064e854c5"
+            }
+            """);
+        var item = documento.RootElement;
+        Assert.Equal("884", AdminEstruturaService.TextoDoItem(item, "linha", "codigoLinha"));
+        Assert.Equal(9, AdminEstruturaService.NumeroDoItem(item, "quantidade", "semaforos"));
+        Assert.Equal(-22.9, AdminEstruturaService.NumeroDoItem(item, "centroLatitude", "centroLat"));
+        Assert.True(AdminEstruturaService.BooleanoDoItem(item, "provavelViaInterna"));
+        Assert.Equal(12345678901d, AdminEstruturaService.NumeroDoItem(item, "osmId"));
+        Assert.Equal(Guid.Parse("6a5bff70-b3c4-43ee-9db6-cc4064e854c5"),
+            AdminEstruturaService.GuidDoItem(item, "padraoVersaoId"));
+        Assert.Null(AdminEstruturaService.NumeroDoItem(item, "inexistente"));
+    }
+
+    [Fact]
+    public void GeometriaDoLoteExigeLineStringValida()
+    {
+        using var valido = JsonDocument.Parse("""
+            {"geometriaTrecho": {"type": "LineString",
+             "coordinates": [[-43.5, -23.0], [-43.51, -23.01]]}}
+            """);
+        var linha = AdminEstruturaService.LinhaDoItem(valido.RootElement, "geometriaTrecho");
+        Assert.NotNull(linha);
+        Assert.Equal(4326, linha!.SRID);
+        Assert.Equal(2, linha.Coordinates.Length);
+
+        using var invalido = JsonDocument.Parse("""
+            {"geometriaTrecho": {"type": "Point", "coordinates": [-43.5, -23.0]}}
+            """);
+        Assert.Null(AdminEstruturaService.LinhaDoItem(
+            invalido.RootElement, "geometriaTrecho"));
+        Assert.Null(AdminEstruturaService.LinhaDoItem(
+            invalido.RootElement, "geometriaRuaSugerida"));
+    }
+
+    // Ordenar sobre a entidade antes de projetar, em todas as chaves
+    // da allowlist: a aba Paradas quebrou em producao por ordenar
+    // sobre o DTO, entao cada chave nova prova traducao para SQL.
+    [Theory]
+    [InlineData("-gravidade,-score")]
+    [InlineData("gravidade")]
+    [InlineData("-extensao")]
+    [InlineData("-distanciaMaxima,linha")]
+    [InlineData("-razao,-excesso")]
+    [InlineData("linha,-atualizadoEmUtc")]
+    public void ConsultaDeProblemasTraduzParaSql(string ordenar)
+    {
+        using var db = Db();
+        var service = new AdminEstruturaService(db);
+        var campos = ConsultaAdmin.ParseOrdenacao(ordenar,
+            ["gravidade", "score", "extensao", "distanciaMaxima", "razao", "excesso",
+             "linha", "atualizadoEmUtc"],
+            "-gravidade,-score");
+        var sql = service.ProjetarProblemasTracado(
+            service.OrdenarProblemasTracado(
+                service.FiltrarProblemasTracado("tunel", "forte", "aberto",
+                    null, null, false, true, "corte-provavel", null, false), campos)
+                .Skip(0).Take(50)).ToQueryString();
+        Assert.Contains("ORDER BY", sql);
+        Assert.Contains("LIMIT", sql);
+    }
+
+    [Theory]
+    [InlineData("prioridade,nome")]
+    [InlineData("-atualizadoEmUtc")]
+    [InlineData("categoria,-nome")]
+    public void ConsultaDePoisAdminTraduzParaSql(string ordenar)
+    {
+        using var db = Db();
+        var service = new AdminEstruturaService(db);
+        var campos = ConsultaAdmin.ParseOrdenacao(ordenar,
+            ["nome", "categoria", "prioridade", "atualizadoEmUtc"], "prioridade,nome");
+        var sql = service.ProjetarPoisAdmin(
+            service.OrdenarPoisAdmin(
+                service.FiltrarPoisAdmin("mercado", "supermercado", "ativo", "osm", null),
+                campos).Skip(0).Take(50)).ToQueryString();
+        Assert.Contains("ORDER BY", sql);
+        Assert.Contains("LIMIT", sql);
+    }
+
+    [Fact]
+    public void ConsultaPublicaDePoiTraduzParaSql()
+    {
+        using var db = Db();
+        var service = new PoisPublicosService(db,
+            Options.Create(new PoisOptions { Enabled = true }));
+        var sql = service.ConsultaPorPadraoVersao(Guid.NewGuid(), "shopping")
+            .Take(300).ToQueryString();
+        Assert.Contains("ORDER BY", sql);
+        Assert.Contains("PoiParadas", sql);
+    }
+
+    [Fact]
+    public async Task PoiPublicoDesligadoResponde404SemBanco()
+    {
+        using var db = Db();
+        var service = new PoisPublicosService(db);
+        Assert.False(service.Habilitado);
+        var erro = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.PorPadraoVersaoAsync(Guid.NewGuid(), null, null));
+        Assert.Equal(404, erro.Status);
+        Assert.Equal("pois_desligados", erro.Codigo);
+    }
+
+    [Fact]
+    public async Task PoiPublicoCategoriaForaDaListaRecusada()
+    {
+        using var db = Db();
+        var service = new PoisPublicosService(db,
+            Options.Create(new PoisOptions { Enabled = true }));
+        var erro = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.PorPadraoVersaoAsync(Guid.NewGuid(), "posto_combustivel", null));
+        Assert.Equal(400, erro.Status);
+    }
+
+    [Fact]
+    public async Task LoteTipoInvalidoRecusadoAntesDoBanco()
+    {
+        using var db = Db();
+        var service = new AdminEstruturaService(db);
+        using var documento = JsonDocument.Parse("""{"problemas": []}""");
+        var erro = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.CriarLoteImportacaoAsync(new NovoLoteImportacaoAdminRequest
+            {
+                Tipo = "OUTRO",
+                Payload = documento.RootElement.Clone()
+            }, "chave"));
+        Assert.Equal(400, erro.Status);
+        Assert.Equal("tipo_lote_invalido", erro.Codigo);
+    }
+
+    [Fact]
+    public async Task DecisaoSemJustificativaRecusadaAntesDoBanco()
+    {
+        using var db = Db();
+        var service = new AdminEstruturaService(db);
+        var erro = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.AceitarProblemaTracadoAsync(Guid.NewGuid(),
+                new DecisaoProblemaTracadoAdminRequest { Justificativa = " " }, "chave"));
+        Assert.Equal(400, erro.Status);
+    }
+
+    [Fact]
+    public async Task PoiManualInvalidoRecusadoAntesDoBanco()
+    {
+        using var db = Db();
+        var service = new AdminEstruturaService(db);
+        var erro = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.CriarPoiManualAdminAsync(new NovoPoiManualAdminRequest
+            {
+                Nome = "Posto da esquina",
+                Categoria = "posto_combustivel",
+                Latitude = -22.9,
+                Longitude = -43.6
+            }, "chave"));
+        Assert.Equal(400, erro.Status);
+        Assert.Equal("categoria_invalida", erro.Codigo);
+    }
+
+    [Fact]
+    public void SemaforosViajamNaCelulaDoMapaDeTrechos()
+    {
+        var celula = new TrechoAgregadoLeitura(
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+            12, 13, 1000, 1380, 0.25, 0.345, 4000,
+            "util", "pico_manha", 4, 400, 40800) { Semaforos = 3 };
+        var dto = TrechoMapaDto.De(celula);
+        Assert.Equal(3, dto.Semaforos);
+        var json = JsonSerializer.Serialize(dto,
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        Assert.Contains("\"semaforos\":3", json);
+        // Sem contagem importada e nulo, nao zero.
+        var semContagem = TrechoMapaDto.De(celula with { Semaforos = null });
+        Assert.Null(semContagem.Semaforos);
+    }
+
+    [Fact]
+    public void ModeloSemMudancaPendenteDeMigration()
+    {
+        using var db = Db();
+        Assert.False(db.Database.HasPendingModelChanges());
+    }
+}

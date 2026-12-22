@@ -44,6 +44,10 @@ public class TransporteDbContext : DbContext
     public DbSet<OcorrenciaParadaPadrao> OcorrenciasParadasPadroes => Set<OcorrenciaParadaPadrao>();
     public DbSet<OverrideOcorrenciaPadrao> OverridesOcorrenciasPadroes => Set<OverrideOcorrenciaPadrao>();
     public DbSet<AuditoriaAdminEstrutura> AuditoriaAdminEstrutura => Set<AuditoriaAdminEstrutura>();
+    public DbSet<AuditoriaTracadoExecucao> AuditoriaTracadoExecucoes => Set<AuditoriaTracadoExecucao>();
+    public DbSet<AuditoriaTracadoProblema> AuditoriaTracadoProblemas => Set<AuditoriaTracadoProblema>();
+    public DbSet<SemaforoTrecho> SemaforosTrecho => Set<SemaforoTrecho>();
+    public DbSet<ImportacaoLoteAdmin> ImportacoesLoteAdmin => Set<ImportacaoLoteAdmin>();
     public DbSet<RailScheduleVersion> RailScheduleVersions => Set<RailScheduleVersion>();
     public DbSet<RailSchedulePattern> RailSchedulePatterns => Set<RailSchedulePattern>();
     public DbSet<RailScheduledRun> RailScheduledRuns => Set<RailScheduledRun>();
@@ -59,6 +63,7 @@ public class TransporteDbContext : DbContext
         ConfigurarEstruturaTransporteV21(modelBuilder);
         ConfigurarRailSchedule(modelBuilder);
         ConfigurarAuditoriaAdminEstrutura(modelBuilder);
+        ConfigurarAuditoriaTracadoEPois(modelBuilder);
 
         modelBuilder.Entity<PositionCorrectionShadowOrigin>(e =>
         {
@@ -470,6 +475,139 @@ public class TransporteDbContext : DbContext
             e.HasIndex(x => x.LinhaId);
             e.HasIndex(x => x.PadraoOperacionalId);
             e.HasIndex(x => x.ParadaId);
+        });
+    }
+
+
+    // Auditoria de tracado, semaforos por trecho, lote de importacao
+    // em staging e colunas de origem/curadoria do POI. Tudo aditivo:
+    // tabela nova ou coluna nova com padrao, sem tocar no existente.
+    private static void ConfigurarAuditoriaTracadoEPois(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<AuditoriaTracadoExecucao>(e =>
+        {
+            e.ToTable("AuditoriaTracadoExecucoes");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Fonte).HasMaxLength(160).IsRequired();
+            e.Property(x => x.Criterio).HasMaxLength(1000).IsRequired();
+            e.Property(x => x.ConteudoHash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Relatorio).HasColumnType("jsonb").IsRequired();
+            e.HasIndex(x => x.ConteudoHash).IsUnique();
+            e.HasIndex(x => x.ImportadoEmUtc);
+        });
+
+        modelBuilder.Entity<AuditoriaTracadoProblema>(e =>
+        {
+            e.ToTable("AuditoriaTracadoProblemas", t =>
+            {
+                t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_Gravidade",
+                    "\"Gravidade\" IN ('FORTE','MEDIO','DETALHE')");
+                t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_Status",
+                    "\"Status\" IN ('ABERTO','ACEITO')");
+                t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_Classe",
+                    "\"Classe\" IN ('FORA_DA_RUA','CORTE_PROVAVEL','SEM_CONEXAO_NA_MALHA')");
+                t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_Medidas",
+                    "\"DistanciaMaximaMetros\" >= 0 AND \"DistanciaMediaMetros\" >= 0 " +
+                    "AND \"ExtensaoMetros\" >= 0 AND \"InicioMetros\" >= 0 " +
+                    "AND \"FimMetros\" >= \"InicioMetros\"");
+                t.HasCheckConstraint("CK_AuditoriaTracadoProblemas_FracaoViaInterna",
+                    "\"FracaoViaInterna\" >= 0 AND \"FracaoViaInterna\" <= 1");
+            });
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Hash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Gravidade).HasMaxLength(16).IsRequired();
+            e.Property(x => x.Classe).HasMaxLength(24).IsRequired()
+                .HasDefaultValue("FORA_DA_RUA");
+            e.Property(x => x.LocalChave).HasMaxLength(32).IsRequired()
+                .HasDefaultValue("");
+            e.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            e.Property(x => x.Centro).HasColumnType("geometry(Point,4326)").IsRequired();
+            e.Property(x => x.PiorPonto).HasColumnType("geometry(Point,4326)").IsRequired();
+            e.Property(x => x.GeometriaTrecho).HasColumnType("geometry(LineString,4326)");
+            e.Property(x => x.GeometriaRuaSugerida).HasColumnType("geometry(LineString,4326)");
+            e.Property(x => x.RuaMaisProxima).HasMaxLength(240);
+            e.Property(x => x.TipoRuaMaisProxima).HasMaxLength(60);
+            e.Property(x => x.ParadaAnteriorNome).HasMaxLength(240);
+            e.Property(x => x.ParadaSeguinteNome).HasMaxLength(240);
+            e.Property(x => x.AceitoPor).HasMaxLength(10);
+            e.Property(x => x.JustificativaAceite).HasMaxLength(1000);
+            e.HasIndex(x => new { x.PadraoVersaoId, x.Hash }).IsUnique();
+            e.HasIndex(x => new { x.Status, x.NivelGravidade, x.Score });
+            e.HasIndex(x => new { x.LocalChave, x.Status });
+            e.HasIndex(x => new { x.Classe, x.Status });
+            e.HasIndex(x => x.ExecucaoId);
+            e.HasIndex(x => x.Centro).HasMethod("GIST");
+            e.HasOne(x => x.Execucao).WithMany(x => x.Problemas)
+                .HasForeignKey(x => x.ExecucaoId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.PadraoVersao).WithMany()
+                .HasForeignKey(x => x.PadraoVersaoId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<SemaforoTrecho>(e =>
+        {
+            e.ToTable("SemaforosTrecho", t => t.HasCheckConstraint(
+                "CK_SemaforosTrecho_Quantidade", "\"Quantidade\" >= 0"));
+            e.HasKey(x => new { x.PadraoVersaoId, x.OcorrenciaOrigemId, x.OcorrenciaDestinoId });
+            e.Property(x => x.Fonte).HasMaxLength(160).IsRequired();
+            e.HasOne(x => x.PadraoVersao).WithMany()
+                .HasForeignKey(x => x.PadraoVersaoId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.OcorrenciaOrigem).WithMany()
+                .HasForeignKey(x => x.OcorrenciaOrigemId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.OcorrenciaDestino).WithMany()
+                .HasForeignKey(x => x.OcorrenciaDestinoId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ImportacaoLoteAdmin>(e =>
+        {
+            e.ToTable("ImportacoesLoteAdmin", t =>
+            {
+                t.HasCheckConstraint("CK_ImportacoesLoteAdmin_Tipo",
+                    "\"Tipo\" IN ('AUDITORIA_TRACADO','SEMAFOROS','POIS')");
+                t.HasCheckConstraint("CK_ImportacoesLoteAdmin_Status",
+                    "\"Status\" IN ('PENDENTE','APLICADO','DESCARTADO')");
+            });
+            e.HasKey(x => x.Id);
+            e.Property(x => x.Tipo).HasMaxLength(24).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            e.Property(x => x.ConteudoHash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Payload).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.Relatorio).HasColumnType("jsonb").IsRequired();
+            e.Property(x => x.CriadoPor).HasMaxLength(10).IsRequired();
+            e.Property(x => x.AplicadoPor).HasMaxLength(10);
+            e.HasIndex(x => new { x.Tipo, x.ConteudoHash }).IsUnique();
+            e.HasIndex(x => new { x.Status, x.CriadoEmUtc });
+        });
+
+        modelBuilder.Entity<Poi>(e =>
+        {
+            e.ToTable(t =>
+            {
+                t.HasCheckConstraint("CK_Pois_Origem", "\"Origem\" IN ('OSM','MANUAL')");
+                t.HasCheckConstraint("CK_Pois_StatusCuradoria",
+                    "\"StatusCuradoria\" IN ('ATIVO','OCULTO','SUMIDO_OSM')");
+                t.HasCheckConstraint("CK_Pois_Osm",
+                    "(\"OsmTipo\" IS NULL AND \"OsmId\" IS NULL) OR " +
+                    "(\"OsmTipo\" IN ('node','way','relation') AND \"OsmId\" > 0)");
+            });
+            // Nome e Categoria ja existiam como text: sem mudar o tipo
+            // da coluna, o limite de tamanho vale na escrita do servico.
+            e.Property(x => x.Origem).HasMaxLength(16).IsRequired().HasDefaultValue("OSM");
+            e.Property(x => x.OsmTipo).HasMaxLength(16);
+            e.Property(x => x.OsmNome).HasMaxLength(240);
+            e.Property(x => x.OsmCategoria).HasMaxLength(40);
+            e.Property(x => x.StatusCuradoria).HasMaxLength(16).IsRequired()
+                .HasDefaultValue("ATIVO");
+            // Dedupe da fonte: mesmo elemento OSM nunca vira dois POIs.
+            e.HasIndex(x => new { x.OsmTipo, x.OsmId }).IsUnique()
+                .HasFilter("\"OsmTipo\" IS NOT NULL AND \"OsmId\" IS NOT NULL");
+            e.HasIndex(x => new { x.StatusCuradoria, x.Categoria });
+        });
+
+        modelBuilder.Entity<PoiParada>(e =>
+        {
+            e.ToTable(t => t.HasCheckConstraint("CK_PoiParadas_Distancias",
+                "\"DistanciaMetros\" >= 0 AND " +
+                "(\"DistanciaAPeMetros\" IS NULL OR \"DistanciaAPeMetros\" >= 0)"));
         });
     }
 
