@@ -13,4 +13,4 @@ sobrescrever as anteriores. Este índice resume cada dia em uma linha.
 - [2026-12-19](2026-12-19.md) — fontes descontinuadas fora, deploy mesclando o .env e fallback GTFS-RT/ITS.
 - [2026-12-20](2026-12-20.md) — shadow do ETA atual com coleta automática, série temporal e login do painel admin.
 - [2026-12-21](2026-12-21.md) — migration automática no deploy, área admin de estrutura/tarifas, régua honesta, memória do veículo em sombra e trechos/candidato do ETA.
-- [2026-12-22](2026-12-22.md) — data do lote de importação normalizada para UTC e trecho do problema derivado do desenho da versão.
+- [2026-12-22](2026-12-22.md) — data do lote de importação normalizada para UTC, trecho do problema derivado do desenho da versão e recálculo POI-parada com pré-filtro geometry.
