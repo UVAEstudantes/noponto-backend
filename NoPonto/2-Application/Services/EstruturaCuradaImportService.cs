@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NetTopologySuite.Geometries;
+using NoPonto.Application.Pois;
 using NoPonto.Domain.Entities;
 
 namespace NoPonto.Application.EstruturaCurada;
@@ -10,7 +11,7 @@ namespace NoPonto.Application.EstruturaCurada;
 // Snapshot curado de VLT e metrô: rede pequena, muda raramente e a fonte
 // oficial não traz ordem por sentido. Importação idempotente por IDs
 // determinísticos, no mesmo molde da estrutura do trem.
-public sealed record EstruturaCuradaReport(int Modais, int Linhas, int Paradas, int Padroes, int Ocorrencias);
+public sealed record EstruturaCuradaReport(int Modais, int Linhas, int Paradas, int Padroes, int Ocorrencias, int LigacoesPoiParada);
 
 public sealed class EstruturaCuradaImportService(TransporteDbContext db)
 {
@@ -104,8 +105,12 @@ public sealed class EstruturaCuradaImportService(TransporteDbContext db)
             else { tarifa.Valor = m.Tarifa; tarifa.Fonte = FonteTarifa; tarifa.AtualizadoEmUtc = now.UtcDateTime; }
         }
         await db.SaveChangesAsync(ct);
+        // Parada nova ou movida precisa religar os POIs na mesma
+        // transacao: sem isso a estacao importada fica fora da tela
+        // da linha ate o proximo lote de POIs ou edicao no painel.
+        var ligacoesPoiParada = await LigacoesPoiParada.RecalcularAsync(db, ct);
         await tx.CommitAsync(ct);
-        return new(snap.Modais.Count, linhas, paradasTotal, padroes, ocorrencias);
+        return new(snap.Modais.Count, linhas, paradasTotal, padroes, ocorrencias, ligacoesPoiParada);
     }
 
     private static double Comprimento(Coordinate[] c) => c.Zip(c.Skip(1), (a, b) => Haversine(a, b)).Sum();

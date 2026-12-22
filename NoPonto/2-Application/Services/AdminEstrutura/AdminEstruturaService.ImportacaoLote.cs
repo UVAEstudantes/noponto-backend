@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NetTopologySuite.Geometries;
 using NoPonto.Application.DTOs.EstruturaAdmin;
+using NoPonto.Application.Pois;
 using NoPonto.Domain.Entities;
 
 namespace NoPonto.Application.AdminEstrutura;
@@ -682,7 +683,7 @@ public sealed partial class AdminEstruturaService
         }
 
         await db.SaveChangesAsync(ct);
-        var ligacoes = await RecalcularLigacoesPoiParadaAsync(ct);
+        var ligacoes = await LigacoesPoiParada.RecalcularAsync(db, ct);
         return new
         {
             tipo = TiposImportacaoLoteAdmin.Pois,
@@ -695,74 +696,6 @@ public sealed partial class AdminEstruturaService
             loteCompleto,
             ligacoesParada = ligacoes
         };
-    }
-
-    // Ligacao POI -> paradas proximas pelo raio da categoria, em
-    // PostGIS. Recalcula a tabela inteira no lote e versao nova de
-    // padrao nao exige religar, porque a leitura casa pela
-    // ocorrencia da parada na versao pedida.
-    //
-    // O cast ::geography nos dois lados do join derrotava os
-    // indices GiST de geometry de Pois.Localizacao e
-    // Paradas.Localizacao: cada POI era comparado com todas as
-    // paradas em distancia esferoide e o aplicar do lote estourava
-    // o timeout do proxy. Agora um pre-filtro em geometry (graus)
-    // usa o GiST das paradas para achar as candidatas de cada POI
-    // e so nelas roda a confirmacao exata em geography, com o
-    // mesmo ST_DWithin de antes: o resultado nao muda.
-    //
-    // Margem do pre-filtro: 1 grau de longitude vale
-    // 111320*cos(latitude) metros, cerca de 102500 m no Rio
-    // (latitude -22,9), e 1 grau de latitude vale cerca de
-    // 110600 m. Dividir o raio por 90000 gera um raio em graus
-    // maior que o necessario nos dois eixos, com folga de sobra
-    // para latitude ate uns 35 graus: nenhuma parada dentro do
-    // raio em metros fica fora do pre-filtro.
-    internal const double MetrosPorGrauPreFiltroPoi = 90_000;
-
-    internal static string SqlRecalculoLigacoesPoiParada()
-    {
-        var raios = string.Join("\n", CategoriasPoi.Todas.Select(x =>
-            $"WHEN '{x.Categoria}' THEN {x.RaioMetros.ToString(CultureInfo.InvariantCulture)}"));
-        var metrosPorGrau = MetrosPorGrauPreFiltroPoi
-            .ToString(CultureInfo.InvariantCulture);
-        // SQL montado so com as constantes de categoria/raio acima,
-        // sem nenhum valor vindo do lote ou da requisicao.
-        return $"""
-            DELETE FROM "PoiParadas";
-            INSERT INTO "PoiParadas"
-                ("Id", "PoiId", "ParadaId", "DistanciaMetros", "DistanciaAPeMetros",
-                 "CreatedAt", "UpdatedAt", "Ativo")
-            SELECT gen_random_uuid(), p."Id", s."Id",
-                   ST_Distance(p."Localizacao"::geography, s."Localizacao"::geography),
-                   NULL, now(), now(), true
-            FROM (
-                SELECT "Id", "Localizacao",
-                       CASE "Categoria" {raios} ELSE 300 END AS "RaioMetros"
-                FROM "Pois"
-                WHERE "StatusCuradoria" <> 'OCULTO' AND "Ativo"
-            ) p
-            JOIN LATERAL (
-                SELECT s."Id", s."Localizacao"
-                FROM "Paradas" s
-                WHERE s."Ativo"
-                  AND s."Localizacao" && ST_Expand(
-                        p."Localizacao", p."RaioMetros" / {metrosPorGrau}.0)
-                  AND ST_DWithin(p."Localizacao", s."Localizacao",
-                        p."RaioMetros" / {metrosPorGrau}.0)
-                  AND ST_DWithin(p."Localizacao"::geography,
-                        s."Localizacao"::geography, p."RaioMetros")
-            ) s ON true;
-            """;
-    }
-
-    private async Task<int> RecalcularLigacoesPoiParadaAsync(CancellationToken ct)
-    {
-#pragma warning disable EF1002
-        await db.Database.ExecuteSqlRawAsync(
-            SqlRecalculoLigacoesPoiParada(), ct);
-#pragma warning restore EF1002
-        return await db.PoiParadas.CountAsync(ct);
     }
 
     // ---------- Leitura de campos do payload ----------

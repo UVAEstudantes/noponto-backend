@@ -3,6 +3,7 @@ using NetTopologySuite.Geometries;
 using Npgsql;
 using NoPonto.Application.AdminEstrutura;
 using NoPonto.Application.DTOs.EstruturaAdmin;
+using NoPonto.Application.EstruturaCurada;
 using NoPonto.Application.Tarifas;
 using NoPonto.Data.Tarifas;
 using NoPonto.Domain.Entities;
@@ -486,5 +487,44 @@ public sealed class AdminEstruturaPostgresTests(AdminEstruturaPostgresFixture fi
         var detalhe = await service.BuscarPadraoAsync(cenario.PadraoId);
         Assert.Equal(outraId, detalhe.VersaoAtualId);
         Assert.Null(detalhe.Teste);
+    }
+
+    // Regressao: a importacao curada criava as 71 paradas de
+    // VLT/metro sem nenhuma ligacao PoiParada, porque o recalculo
+    // so rodava no lote de POIs e na edicao do painel. POI perto de
+    // estacao importada tem que sair ligado do proprio ImportAsync.
+    [Fact]
+    public async Task ImportacaoCuradaLigaPoiPertoDaEstacaoImportada()
+    {
+        await using (var escrita = fixture.Db())
+        {
+            escrita.Pois.Add(new Poi
+            {
+                Id = Guid.NewGuid(), Nome = "Mercado da estacao",
+                Categoria = "supermercado", Prioridade = 2,
+                // Cerca de 50 m a leste da Antonio Carlos do VLT,
+                // dentro do raio de 300 m da categoria.
+                Localizacao = new Point(-43.1716, -22.9113) { SRID = 4326 }
+            });
+            await escrita.SaveChangesAsync();
+        }
+
+        await using var db = fixture.Db();
+        var relatorio = await new EstruturaCuradaImportService(db).ImportAsync();
+        Assert.Equal(71, relatorio.Paradas);
+        Assert.True(relatorio.LigacoesPoiParada > 0);
+
+        await using var leitura = fixture.Db();
+        var estacao = await leitura.Paradas.AsNoTracking()
+            .SingleAsync(x => x.Codigo == "VLT:antonio-carlos");
+        var ligacao = await leitura.PoiParadas.AsNoTracking()
+            .SingleAsync(x => x.ParadaId == estacao.Id);
+        Assert.InRange(ligacao.DistanciaMetros, 1, 300);
+
+        var admin = new AdminEstruturaService(leitura);
+        var pois = await admin.ListarPoisAdminAsync(
+            "Mercado", null, null, null, null, 1, 10, null);
+        var poi = Assert.Single(pois.Itens);
+        Assert.True(poi.QtdParadasLigadas >= 1);
     }
 }

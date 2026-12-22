@@ -3,6 +3,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NoPonto.Application.DTOs.Compartilhado;
 using NoPonto.Application.DTOs.PoisPublicos;
+using NoPonto.Application.Pois;
 using NoPonto.Domain.Entities;
 
 namespace NoPonto.Application.AdminEstrutura;
@@ -196,7 +197,7 @@ public sealed partial class AdminEstruturaService
         });
         await db.SaveChangesAsync(ct);
         if (mudouPosicaoOuCategoria)
-            await RecalcularLigacoesPoiParadaAsync(ct);
+            await LigacoesPoiParada.RecalcularAsync(db, ct);
         await transacao.CommitAsync(ct);
         return await BuscarPoiAdminAsync(poiId, ct);
     }
@@ -245,7 +246,7 @@ public sealed partial class AdminEstruturaService
             Justificativa = "POI manual cadastrado pelo painel admin."
         });
         await db.SaveChangesAsync(ct);
-        await RecalcularLigacoesPoiParadaAsync(ct);
+        await LigacoesPoiParada.RecalcularAsync(db, ct);
         await transacao.CommitAsync(ct);
         return await BuscarPoiAdminAsync(poi.Id, ct);
     }
