@@ -10,12 +10,14 @@ public static class GpsSourceNames
     public const string GtfsRealtimeBus = "GTFSRT_BUS";
     public const string GtfsRealtimeBrt = "GTFSRT_BRT";
     public const string BrtCurrent = "BRT_CURRENT";
+    public const string VltIts = "ITS_VLT";
 }
 
 public static class GpsModalNames
 {
     public const string Bus = "BUS";
     public const string Brt = "BRT";
+    public const string Vlt = "VLT";
 }
 
 public sealed record GpsQuality(
@@ -90,6 +92,8 @@ public sealed class GpsSourcesOptions
     public int BusFallbackProbeIntervalSeconds { get; init; } = 60;
     public int BusFallbackTimeoutSeconds { get; init; } = 20;
     public string BrtPrimarySource { get; init; } = GpsSourceNames.GtfsRealtimeBrt;
+    public string VltPrimarySource { get; init; } = GpsSourceNames.VltIts;
+    public bool VltEnabled { get; init; } = true;
     public string[] BusShadowSources { get; init; } = [];
     public string[] BrtShadowSources { get; init; } = [];
 }
@@ -173,6 +177,7 @@ public sealed class GpsSourceResolver : IGpsSourceResolver, IDisposable
     {
         GpsModalNames.Bus => _options.BusPrimarySource,
         GpsModalNames.Brt => _options.BrtPrimarySource,
+        GpsModalNames.Vlt => _options.VltPrimarySource,
         _ => throw new InvalidOperationException($"Modal GPS desconhecido: '{modal}'.")
     };
 
@@ -180,6 +185,7 @@ public sealed class GpsSourceResolver : IGpsSourceResolver, IDisposable
     {
         GpsModalNames.Bus => _options.BusShadowSources,
         GpsModalNames.Brt => _options.BrtShadowSources,
+        GpsModalNames.Vlt => [],
         _ => throw new InvalidOperationException($"Modal GPS desconhecido: '{modal}'.")
     };
 
@@ -213,7 +219,7 @@ internal static class GpsObservationMapper
         Ordem = observation.VehicleId,
         // Public DTO tag denotes the source family, not Linhas.TipoRota's commercial service.
         // Keep legacy source mapping unchanged; the new BRT adapter must not inherit "onibus".
-        TipoRota = observation.Source == "GTFSRT_BRT" ? "brt" : "onibus",
+        TipoRota = observation.Source == "GTFSRT_BRT" ? "brt" : observation.Source == GpsSourceNames.VltIts ? "vlt" : "onibus",
         CodigoLinha = observation.ServiceCode ?? observation.RouteId ?? string.Empty,
         Latitude = observation.Latitude,
         Longitude = observation.Longitude,

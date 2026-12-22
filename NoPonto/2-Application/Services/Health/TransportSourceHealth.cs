@@ -3,7 +3,7 @@ using NoPonto.Application.GPS;
 
 namespace NoPonto.Application.Health;
 
-internal enum TransportFeed { Sppo, Brt, Its, GtfsRt, Trem }
+internal enum TransportFeed { Sppo, Brt, Its, GtfsRt, Trem, Vlt }
 
 // Fixed cardinality, immutable snapshots and no timers, IO, identifiers or payload retention.
 public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthStatusOptions> options,
@@ -11,7 +11,7 @@ public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthSta
 {
     private readonly object _gate = new();
     private readonly DateTimeOffset _startedAt = clock.GetUtcNow();
-    private readonly Sample[] _samples = [new(), new(), new(), new(), new()];
+    private readonly Sample[] _samples = [new(), new(), new(), new(), new(), new()];
     private sealed record Sample(DateTimeOffset? Attempt = null, DateTimeOffset? Success = null,
         DateTimeOffset? Data = null, int Failures = 0, DateTimeOffset? ErrorAt = null,
         string? Error = null, string? Warning = null, string? ActiveSource = null);
@@ -78,6 +78,7 @@ public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthSta
         var its = Evaluate(samples[2], o.Sppo, standby: standby == TransportFeed.Its);
         var gtfs = Evaluate(samples[3], o.Sppo, standby: standby == TransportFeed.GtfsRt);
         var trem = Evaluate(samples[4], o.Sppo, continuous: false);
+        var vlt = Evaluate(samples[5], o.Brt);
         // A complete empty support feed is still available, even if the operational union has no positions.
         if (sppo.Status == "unavailable" && sppo.Reason == "collection_failed"
             && sppo.LastError is "primary_unavailable" or "support_unavailable"
@@ -87,7 +88,7 @@ public sealed class TransportSourceHealth(TimeProvider clock, IOptions<HealthSta
         if (sppo.Status == "healthy" && sppo.ActiveSource is "gtfs_rt" or "hybrid"
             && gtfs.Status is "degraded" or "unavailable")
             sppo = sppo with { Status = "degraded", Reason = "provider_degraded" };
-        return new(Aggregate(sppo.Status, brt.Status, trem.Status), now, new(sppo, brt, trem), new(its, gtfs));
+        return new(Aggregate(sppo.Status, brt.Status, trem.Status), now, new(sppo, brt, trem, vlt), new(its, gtfs));
 
         SourceHealthResponse Evaluate(Sample sample, SourceHealthLimits limits, bool continuous = true, bool standby = false)
         {

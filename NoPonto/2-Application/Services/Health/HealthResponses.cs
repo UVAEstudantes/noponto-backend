@@ -15,7 +15,7 @@ public sealed record TransportHealthResponse(string Status, DateTimeOffset Check
     TransportSourcesResponse Sources, TransportProvidersResponse Providers);
 
 /// <summary>Operational bus, BRT and train provider states.</summary>
-public sealed record TransportSourcesResponse(SourceHealthResponse Sppo, SourceHealthResponse Brt, SourceHealthResponse Trem);
+public sealed record TransportSourcesResponse(SourceHealthResponse Sppo, SourceHealthResponse Brt, SourceHealthResponse Trem, SourceHealthResponse? Vlt = null);
 
 /// <summary>Acquisition states of ITS and GTFS-RT BUS, when observed.</summary>
 public sealed record TransportProvidersResponse(SourceHealthResponse Its, SourceHealthResponse GtfsRt);
