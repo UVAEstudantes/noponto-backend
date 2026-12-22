@@ -773,11 +773,15 @@ public sealed partial class AdminEstruturaService
         return null;
     }
 
+    // Data do lote pode vir com offset local (varredura offline em
+    // -03:00); o Postgres so aceita DateTimeOffset em UTC nas colunas
+    // timestamp with time zone, entao normaliza na leitura.
     internal static DateTimeOffset? DataDoItem(JsonElement item, params string[] campos)
     {
         var texto = TextoDoItem(item, campos);
         return DateTimeOffset.TryParse(texto, CultureInfo.InvariantCulture,
-            DateTimeStyles.AssumeUniversal, out var data) ? data : null;
+            DateTimeStyles.AssumeUniversal, out var data)
+            ? data.ToUniversalTime() : null;
     }
 
     // Geometria GeoJSON opcional do lote: LineString de pares
