@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using NetTopologySuite.Geometries;
 using NoPonto.API.Controllers;
 using NoPonto.API.Middlewares;
 using NoPonto.Application.AdminEstrutura;
@@ -179,6 +180,95 @@ public sealed class AuditoriaTracadoPoisTests
             invalido.RootElement, "geometriaTrecho"));
         Assert.Null(AdminEstruturaService.LinhaDoItem(
             invalido.RootElement, "geometriaRuaSugerida"));
+    }
+
+    // Desenho reto para leste com vertice a cada ~100 m, 1 km no
+    // total: base do recorte que o detalhe deriva quando o lote nao
+    // traz geometria do trecho.
+    private static LineString LinhaRetaUmKm()
+    {
+        var passoLon = 100 / (111_320 * Math.Cos(-23 * Math.PI / 180));
+        return new LineString(Enumerable.Range(0, 11)
+            .Select(i => new Coordinate(-43.5 + i * passoLon, -23.0)).ToArray())
+        { SRID = 4326 };
+    }
+
+    private static double Comprimento(LineString linha) =>
+        linha.Coordinates.Zip(linha.Coordinates.Skip(1), (a, b) =>
+            AdminEstruturaService.DistanciaMetros(a.Y, a.X, b.Y, b.X)).Sum();
+
+    [Fact]
+    public void RecorteDoTrechoTemMargemEBordasInterpoladas()
+    {
+        var desenho = LinhaRetaUmKm();
+        var recorte = AdminEstruturaService.RecortarGeometriaTrecho(
+            desenho, Comprimento(desenho), 300, 500, -23.0, -43.5);
+        Assert.NotNull(recorte);
+        // 200 m de problema + 60 m de contexto de cada lado.
+        Assert.Equal(320, Comprimento(recorte!), 0);
+        // Borda interpolada + vertices de 300/400/500 + borda final.
+        Assert.Equal(5, recorte!.Coordinates.Length);
+        Assert.True(recorte.Coordinates[0].X > desenho.Coordinates[2].X
+            && recorte.Coordinates[0].X < desenho.Coordinates[3].X);
+        Assert.True(recorte.Coordinates[^1].X > desenho.Coordinates[5].X
+            && recorte.Coordinates[^1].X < desenho.Coordinates[6].X);
+    }
+
+    [Fact]
+    public void RecorteDoTrechoNaoPassaDasPontas()
+    {
+        var desenho = LinhaRetaUmKm();
+        var recorte = AdminEstruturaService.RecortarGeometriaTrecho(
+            desenho, Comprimento(desenho), 30, 970, -23.0, -43.5);
+        Assert.NotNull(recorte);
+        Assert.Equal(desenho.Coordinates[0].X, recorte!.Coordinates[0].X, 9);
+        Assert.Equal(desenho.Coordinates[^1].X, recorte.Coordinates[^1].X, 9);
+        Assert.Equal(Comprimento(desenho), Comprimento(recorte), 0);
+    }
+
+    [Fact]
+    public void RecorteSemInicioFimValidosUsaJanelaDoPiorPonto()
+    {
+        var desenho = LinhaRetaUmKm();
+        var meio = desenho.Coordinates[5];
+        foreach (var (inicio, fim) in new[]
+                 { (double.NaN, double.NaN), (600d, 400d), (5000d, 5100d) })
+        {
+            var recorte = AdminEstruturaService.RecortarGeometriaTrecho(
+                desenho, Comprimento(desenho), inicio, fim,
+                meio.Y + 0.0002, meio.X);
+            Assert.NotNull(recorte);
+            // Janela de 150 m para cada lado do pior ponto projetado.
+            Assert.Equal(300, Comprimento(recorte!), 0);
+            Assert.True(recorte!.Coordinates[0].X < meio.X
+                && recorte.Coordinates[^1].X > meio.X);
+        }
+    }
+
+    [Fact]
+    public void RecorteEscalaPeloComprimentoGravado()
+    {
+        var desenho = LinhaRetaUmKm();
+        // Comprimento gravado o dobro do desenho: inicio/fim na escala
+        // gravada caem na metade na geometria.
+        var recorte = AdminEstruturaService.RecortarGeometriaTrecho(
+            desenho, Comprimento(desenho) * 2, 600, 1000, -23.0, -43.5);
+        Assert.NotNull(recorte);
+        Assert.Equal(320, Comprimento(recorte!), 0);
+    }
+
+    [Fact]
+    public void RecorteDeGeometriaInvalidaRetornaNull()
+    {
+        Assert.Null(AdminEstruturaService.RecortarGeometriaTrecho(
+            null, 1000, 0, 100, -23.0, -43.5));
+        Assert.Null(AdminEstruturaService.RecortarGeometriaTrecho(
+            new LineString([new Coordinate(-43.5, -23.0)]),
+            1000, 0, 100, -23.0, -43.5));
+        Assert.Null(AdminEstruturaService.RecortarGeometriaTrecho(
+            new LineString([new Coordinate(-43.5, -23.0),
+                new Coordinate(-43.5, -23.0)]),
+            1000, 0, 100, -23.0, -43.5));
     }
 
     // Ordenar sobre a entidade antes de projetar, em todas as chaves
