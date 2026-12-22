@@ -14,6 +14,9 @@ public sealed record EstruturaCuradaReport(int Modais, int Linhas, int Paradas, 
 
 public sealed class EstruturaCuradaImportService(TransporteDbContext db)
 {
+    // Tarifa do snapshot e curadoria manual; o banco so aceita as
+    // fontes MANUAL e ARCGIS_SPPO (CK_Tarifas_Fonte).
+    internal const string FonteTarifa = "MANUAL";
     private sealed record Snapshot(string Versao, List<ModalSnap> Modais);
     private sealed record ModalSnap(string Modal, string TipoRota, string CodigoPrefixo, string Consorcio, decimal Tarifa, List<LinhaSnap> Linhas, List<ParadaSnap> Paradas);
     private sealed record LinhaSnap(string Codigo, string Nome, List<SentidoSnap> Sentidos);
@@ -97,8 +100,8 @@ public sealed class EstruturaCuradaImportService(TransporteDbContext db)
 
             // Tarifa base do modal, sem gerar exceção por linha.
             var tarifa = await db.Tarifas.SingleOrDefaultAsync(x => x.ModalId == modal.Id && x.LinhaId == null, ct);
-            if (tarifa is null) db.Tarifas.Add(new() { Id = Id("tarifa", m.Modal), ModalId = modal.Id, Valor = m.Tarifa, Fonte = "CURADO", CriadoEmUtc = now.UtcDateTime, AtualizadoEmUtc = now.UtcDateTime });
-            else { tarifa.Valor = m.Tarifa; tarifa.AtualizadoEmUtc = now.UtcDateTime; }
+            if (tarifa is null) db.Tarifas.Add(new() { Id = Id("tarifa", m.Modal), ModalId = modal.Id, Valor = m.Tarifa, Fonte = FonteTarifa, CriadoEmUtc = now.UtcDateTime, AtualizadoEmUtc = now.UtcDateTime });
+            else { tarifa.Valor = m.Tarifa; tarifa.Fonte = FonteTarifa; tarifa.AtualizadoEmUtc = now.UtcDateTime; }
         }
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
