@@ -716,6 +716,10 @@ public sealed record TrechoMapaDto(
     double TempoMedioSegundos, double? DesvioPadraoSegundos,
     double? DistanciaMetros, double? VelocidadeMediaKmh)
 {
+    // Semaforos da malha OSM no trecho, pista para explicar trecho
+    // lento. Nulo quando o lote de semaforos nao cobre a versao.
+    public int? Semaforos { get; init; }
+
     public static TrechoMapaDto De(TrechoAgregadoLeitura celula)
     {
         var media = celula.SomaSegundos / celula.Contagem;
@@ -732,7 +736,10 @@ public sealed record TrechoMapaDto(
             Math.Round(media, 2), Math.Round(Math.Sqrt(variancia), 2),
             distancia.HasValue ? Math.Round(distancia.Value, 1) : null,
             distancia is > 0 && media > 0
-                ? Math.Round(distancia.Value / media * 3.6, 2) : null);
+                ? Math.Round(distancia.Value / media * 3.6, 2) : null)
+        {
+            Semaforos = celula.Semaforos
+        };
     }
 
     // Mesma regra do candidato: diferenca da distancia acumulada, com a

@@ -19,7 +19,8 @@ internal static class SwaggerGroups
                 "AdminServidor" => ["Admin · Servidor"],
                 "AdminPainel" => ["Admin · Painel"],
                 "AdminTarifas" => ["Admin · Tarifas"],
-                "AdminEstrutura" => ["Admin · Estrutura"],
+                "AdminEstrutura" or "AdminAuditoriaTracado" => ["Admin · Estrutura"],
+                "AdminPoisCuradoria" => ["Admin · POIs"],
                 _ => ["Administração"]
             };
         }
@@ -31,6 +32,7 @@ internal static class SwaggerGroups
             "Veiculos" or "UnifiedLocation" => ["Veículos"],
             "RailVehicles" or "TrensRjRefresh" => ["Trens"],
             "Tarifas" or "FormasPagamento" => ["Tarifas e Pagamentos"],
+            "PoisPublicos" => ["Pontos de Interesse"],
             _ => ["Sistema e Compatibilidade"]
         };
     }

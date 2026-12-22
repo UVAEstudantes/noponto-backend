@@ -124,6 +124,9 @@ NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Conf
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
 builder.Services.AddScoped<NoPonto.Application.AdminEstrutura.AdminEstruturaService>();
+builder.Services.AddOptions<NoPonto.Application.Pois.PoisOptions>()
+    .Bind(builder.Configuration.GetSection("Pois"));
+builder.Services.AddScoped<NoPonto.Application.Pois.PoisPublicosService>();
 
 builder.Services.AddEndpointsApiExplorer();
 

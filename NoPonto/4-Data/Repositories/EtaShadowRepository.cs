@@ -29,7 +29,12 @@ public sealed record TrechoAgregadoLeitura(
     double? PosicaoTracadoOrigem, double? PosicaoTracadoDestino,
     double? ComprimentoPadraoMetros,
     string TipoDia, string Faixa,
-    long Contagem, double SomaSegundos, double SomaQuadradosSegundos);
+    long Contagem, double SomaSegundos, double SomaQuadradosSegundos)
+{
+    // Semaforos da malha OSM no trecho, quando o lote de semaforos ja
+    // foi importado para a versao. Nulo e "sem contagem", nao zero.
+    public int? Semaforos { get; init; }
+}
 
 public sealed class EtaShadowRepository(NpgsqlDataSource source)
 {
@@ -403,8 +408,12 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 o."DistanciaAcumuladaMetros", d."DistanciaAcumuladaMetros",
                 o."PosicaoTracado", d."PosicaoTracado", v."ComprimentoMetros",
                 t."TipoDia", t."Faixa", t."Contagem", t."SomaSegundos",
-                t."SomaQuadradosSegundos"
+                t."SomaQuadradosSegundos", sf."Quantidade"
             FROM "EtaTrechosAgregados" t
+            LEFT JOIN "SemaforosTrecho" sf
+                ON sf."PadraoVersaoId" = t."PadraoVersaoId"
+               AND sf."OcorrenciaOrigemId" = t."OcorrenciaOrigemId"
+               AND sf."OcorrenciaDestinoId" = t."OcorrenciaDestinoId"
             LEFT JOIN "OcorrenciasParadasPadroes" o
                 ON o."Id" = t."OcorrenciaOrigemId"
                AND o."PadraoVersaoId" = t."PadraoVersaoId"
@@ -447,7 +456,10 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                 reader.IsDBNull(9) ? null : reader.GetDouble(9),
                 reader.IsDBNull(10) ? null : reader.GetDouble(10),
                 reader.GetString(11), reader.GetString(12),
-                reader.GetInt64(13), reader.GetDouble(14), reader.GetDouble(15)));
+                reader.GetInt64(13), reader.GetDouble(14), reader.GetDouble(15))
+            {
+                Semaforos = reader.IsDBNull(16) ? null : reader.GetInt32(16)
+            });
         return resultado;
     }
 
