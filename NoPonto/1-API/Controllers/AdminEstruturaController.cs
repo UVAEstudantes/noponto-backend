@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using NoPonto.Application.AdminEstrutura;
+using NoPonto.Application.EstruturaCurada;
 using NoPonto.Application.DTOs.Compartilhado;
 using NoPonto.Application.DTOs.EstruturaAdmin;
 
@@ -34,13 +35,18 @@ public sealed class AdminEstruturaErrorFilter : ExceptionFilterAttribute
 [ProducesResponseType(typeof(ProblemDetails), 404)]
 [ProducesResponseType(typeof(ProblemDetails), 409)]
 [ProducesResponseType(503)]
-public sealed class AdminEstruturaController(AdminEstruturaService service) : ControllerBase
+public sealed class AdminEstruturaController(AdminEstruturaService service, EstruturaCuradaImportService? estruturaCurada = null) : ControllerBase
 {
     // Via de acesso gravada pelo ChaveAdminMiddleware: sessao do painel
     // ou chave de admin. Sem middleware (teste direto), vale chave.
     private string Ator =>
         HttpContext.Items.TryGetValue("AdminAtor", out var ator) && ator is string texto
             ? texto : "chave";
+
+    /// <summary>Importa a estrutura curada de VLT e metrô (idempotente).</summary>
+    [HttpPost("importar-vlt-metro")]
+    public async Task<ActionResult<EstruturaCuradaReport>> ImportarVltMetro(CancellationToken ct)
+        => estruturaCurada is null ? StatusCode(503) : Ok(await estruturaCurada.ImportAsync(ct));
 
     /// <summary>Modais com a quantidade de linhas de cada um.</summary>
     [HttpGet("modais")]
