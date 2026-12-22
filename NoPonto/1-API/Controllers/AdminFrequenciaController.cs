@@ -14,8 +14,10 @@ public sealed class AdminFrequenciaController(FrequenciaService frequencia,
     FrequenciaRepository repository) : ControllerBase
 {
     /// <summary>
-    /// Estado da coleta, armazenamento e cobertura por padrao (maiores
-    /// passagens primeiro). Filtro opcional por linha, ex.: 838.
+    /// Estado da coleta, armazenamento, cobertura por padrao (maiores
+    /// passagens primeiro) e amostra por tipo de dia x hora para o
+    /// grafico do painel. Filtro opcional por linha, ex.: 838, valendo
+    /// para cobertura e por hora.
     /// </summary>
     [HttpGet]
     [ProducesResponseType(typeof(AdminFrequenciaResposta), 200)]
@@ -31,12 +33,15 @@ public sealed class AdminFrequenciaController(FrequenciaService frequencia,
                 mensagem = "limite deve estar entre 1 e 500."
             });
         var filtro = string.IsNullOrWhiteSpace(linha) ? null : linha.Trim();
+        var estado = frequencia.Estado();
         var armazenamento = await repository.ArmazenamentoAsync(ct);
+        var porHora = await repository.PorHoraAsync(
+            filtro, estado.MinAmostraIntervalos, ct);
         // Um a mais para saber se a lista truncou no limite.
         var cobertura = await repository.CoberturaAsync(filtro, limite + 1, ct);
         return Ok(new AdminFrequenciaResposta(
             DateTimeOffset.UtcNow, filtro,
-            AdminFrequenciaEstadoDto.De(frequencia.Estado()),
+            AdminFrequenciaEstadoDto.De(estado),
             new AdminFrequenciaArmazenamentoDto(
                 armazenamento.TamanhoBytes, armazenamento.Celulas,
                 armazenamento.Padroes, armazenamento.Linhas,
@@ -45,7 +50,9 @@ public sealed class AdminFrequenciaController(FrequenciaService frequencia,
                 armazenamento.UltimaAtualizacaoEmUtc),
             cobertura.Count > limite,
             cobertura.Take(limite)
-                .Select(AdminFrequenciaCoberturaDto.De).ToArray()));
+                .Select(AdminFrequenciaCoberturaDto.De).ToArray(),
+            porHora.Select(h => AdminFrequenciaPorHoraDto.De(
+                h, estado.MinAmostraIntervalos)).ToArray()));
     }
 }
 
@@ -54,7 +61,8 @@ public sealed record AdminFrequenciaResposta(
     AdminFrequenciaEstadoDto Coleta,
     AdminFrequenciaArmazenamentoDto Armazenamento,
     bool CoberturaTruncada,
-    IReadOnlyList<AdminFrequenciaCoberturaDto> Cobertura);
+    IReadOnlyList<AdminFrequenciaCoberturaDto> Cobertura,
+    IReadOnlyList<AdminFrequenciaPorHoraDto> PorHora);
 
 public sealed record AdminFrequenciaEstadoDto(
     bool Ativo, bool Habilitado, bool ConfiguracaoValida, bool ParadoPorTeto,
@@ -95,4 +103,33 @@ public sealed record AdminFrequenciaCoberturaDto(
         new(c.CodigoLinha, c.SentidoId, c.PadraoVersaoId, c.Passagens,
             c.Intervalos, c.CelulasComIntervalo, c.DiasObservadosMax,
             c.PrimeiraObservacaoEmUtc, c.UltimaAtualizacaoEmUtc);
+}
+
+// Faixa tipo de dia x hora do recorte (linha filtrada ou total). Mediana
+// e p25/p75 sao do recorte somado, nao de um padrao: so saem quando a
+// faixa fecha a amostra minima, senao vem null e o painel mostra so a
+// amostra. Celulas prontas contam quantos padroes da faixa ja fecharam a
+// amostra minima naquela hora.
+public sealed record AdminFrequenciaPorHoraDto(
+    string TipoDia, int Hora,
+    long Passagens, long Intervalos, long Padroes, long Linhas,
+    long Celulas, long CelulasComAmostraMinima,
+    double? IntervaloMedianoMinutos,
+    double? IntervaloP25Minutos,
+    double? IntervaloP75Minutos)
+{
+    public static AdminFrequenciaPorHoraDto De(
+        FrequenciaPorHora h, int minAmostraIntervalos)
+    {
+        var comAmostra = h.Intervalos >= minAmostraIntervalos;
+        double? Minutos(double percentil) => comAmostra
+            ? FrequenciaAgregado.PercentilSegundos(
+                h.HistogramaIntervalos, percentil) is { } segundos
+                ? Math.Round(segundos / 60, 1) : null
+            : null;
+        return new AdminFrequenciaPorHoraDto(
+            h.TipoDia, h.Hora, h.Passagens, h.Intervalos, h.Padroes,
+            h.Linhas, h.Celulas, h.CelulasComAmostraMinima,
+            Minutos(0.5), Minutos(0.25), Minutos(0.75));
+    }
 }

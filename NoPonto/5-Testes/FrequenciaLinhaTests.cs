@@ -242,6 +242,33 @@ public sealed class FrequenciaLinhaTests
     }
 
     [Fact]
+    public void PorHoraAdminSoMostraMedianaComAmostraMinima()
+    {
+        var histograma = FrequenciaAgregado.HistogramaVazio();
+        histograma[FrequenciaAgregado.BinDe(600)] = 20;
+        var faixa = new FrequenciaPorHora(
+            "util", 9, Passagens: 21, Intervalos: 20, Padroes: 2,
+            Linhas: 1, Celulas: 2, CelulasComAmostraMinima: 2, histograma);
+        var dto = AdminFrequenciaPorHoraDto.De(faixa, minAmostraIntervalos: 5);
+        Assert.Equal("util", dto.TipoDia);
+        Assert.Equal(9, dto.Hora);
+        Assert.Equal(2, dto.CelulasComAmostraMinima);
+        Assert.NotNull(dto.IntervaloMedianoMinutos);
+        Assert.InRange(dto.IntervaloMedianoMinutos.Value, 8, 10);
+        Assert.NotNull(dto.IntervaloP25Minutos);
+        Assert.NotNull(dto.IntervaloP75Minutos);
+
+        // Mesma faixa sem fechar a amostra minima: mediana some, a
+        // contagem de amostra continua para o grafico mostrar o buraco.
+        var medindo = AdminFrequenciaPorHoraDto.De(
+            faixa with { Intervalos = 3 }, minAmostraIntervalos: 5);
+        Assert.Equal(3, medindo.Intervalos);
+        Assert.Null(medindo.IntervaloMedianoMinutos);
+        Assert.Null(medindo.IntervaloP25Minutos);
+        Assert.Null(medindo.IntervaloP75Minutos);
+    }
+
+    [Fact]
     public void OpcoesInvalidasNaoAtivam()
     {
         var opcoes = new FrequenciaOptions { FlushSegundos = 1 };

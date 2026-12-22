@@ -23,6 +23,16 @@ public sealed record FrequenciaCoberturaPadrao(
     DateTimeOffset? PrimeiraObservacaoEmUtc,
     DateTimeOffset? UltimaAtualizacaoEmUtc);
 
+// Amostra somada de uma faixa tipo de dia x hora, no recorte pedido ao
+// painel (todas as linhas ou uma linha): alimenta o grafico de amostra e
+// prontidao por hora. O histograma somado permite mediana/p25/p75 do
+// recorte sem guardar intervalo individual.
+public sealed record FrequenciaPorHora(
+    string TipoDia, int Hora,
+    long Passagens, long Intervalos, long Padroes, long Linhas,
+    long Celulas, long CelulasComAmostraMinima,
+    long[] HistogramaIntervalos);
+
 // Identidade estrutural de uma versao de padrao, para a leitura publica
 // responder linha/sentido mesmo antes da primeira passagem medida.
 public sealed record FrequenciaPadraoIdentidade(
@@ -160,6 +170,44 @@ public sealed class FrequenciaRepository(NpgsqlDataSource source)
                 reader.GetInt32(6),
                 reader.IsDBNull(7) ? null : reader.GetFieldValue<DateTimeOffset>(7),
                 reader.IsDBNull(8) ? null : reader.GetFieldValue<DateTimeOffset>(8)));
+        return resultado;
+    }
+
+    // No maximo 72 linhas (3 tipos de dia x 24 horas). O filtro de linha e
+    // o mesmo da cobertura: com linha, o grafico e daquela linha; sem, e o
+    // total gravado. Celula pronta e a que ja fechou a amostra minima de
+    // intervalos configurada na coleta.
+    public async Task<IReadOnlyList<FrequenciaPorHora>> PorHoraAsync(
+        string? codigoLinha, int minAmostraIntervalos, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT "TipoDia", "Hora",
+                sum("Passagens")::bigint, sum("Intervalos")::bigint,
+                count(DISTINCT "PadraoVersaoId"),
+                count(DISTINCT "CodigoLinha"),
+                count(*),
+                count(*) FILTER (WHERE "Intervalos" >= @minAmostra),
+                ARRAY[coalesce(sum("HistogramaIntervalos"[1]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[2]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[3]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[4]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[5]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[6]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[7]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[8]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[9]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[10]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[11]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[12]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[13]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[14]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[15]), 0)::bigint, coalesce(sum("HistogramaIntervalos"[16]), 0)::bigint]
+            FROM "FrequenciaAgregados"
+            WHERE (@linha IS NULL OR upper("CodigoLinha") = upper(@linha))
+            GROUP BY "TipoDia", "Hora"
+            ORDER BY CASE "TipoDia" WHEN 'util' THEN 0 WHEN 'sabado' THEN 1
+                WHEN 'domingo' THEN 2 ELSE 3 END, "Hora"
+            """);
+        command.Parameters.Add(new NpgsqlParameter("linha", NpgsqlDbType.Varchar)
+        {
+            Value = (object?)codigoLinha ?? DBNull.Value
+        });
+        command.Parameters.AddWithValue("minAmostra", minAmostraIntervalos);
+        var resultado = new List<FrequenciaPorHora>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            resultado.Add(new FrequenciaPorHora(
+                reader.GetString(0), reader.GetInt32(1),
+                reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4),
+                reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7),
+                FrequenciaAgregado.NormalizarHistograma(
+                    reader.GetFieldValue<long[]>(8))));
         return resultado;
     }
 
