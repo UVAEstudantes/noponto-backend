@@ -262,8 +262,10 @@ public sealed class AuditoriaTracadoPoisTests
     {
         Assert.Null(AdminEstruturaService.RecortarGeometriaTrecho(
             null, 1000, 0, 100, -23.0, -43.5));
+        // LineString de um ponto nem constroi no NetTopologySuite;
+        // o vazio e a forma invalida que chega ate o recorte.
         Assert.Null(AdminEstruturaService.RecortarGeometriaTrecho(
-            new LineString([new Coordinate(-43.5, -23.0)]),
+            new LineString([]),
             1000, 0, 100, -23.0, -43.5));
         Assert.Null(AdminEstruturaService.RecortarGeometriaTrecho(
             new LineString([new Coordinate(-43.5, -23.0),
