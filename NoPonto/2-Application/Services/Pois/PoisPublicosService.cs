@@ -26,13 +26,30 @@ public sealed class PoisPublicosService(
 
     public bool Habilitado => _options.Enabled;
 
-    public async Task<PoisPorPadraoVersaoResposta> PorPadraoVersaoAsync(
+    public Task<PoisPorPadraoVersaoResposta> PorPadraoVersaoAsync(
         Guid padraoVersaoId, string? categoria, int? limite,
         CancellationToken ct = default)
     {
         if (!_options.Enabled)
             throw new AdminEstruturaException(404, "POIs não habilitados.", "pois_desligados");
-        var teto = Math.Clamp(_options.TetoPorVersao, 1, 1000);
+        return PorPadraoVersaoInternoAsync(
+            padraoVersaoId, categoria, limite, admin: false, ct);
+    }
+
+    // Leitura do painel admin para revisar os POIs de uma linha antes de
+    // ligar a flag publica: nao depende de Pois:Enabled e inclui o
+    // oculto (marcado pelo status), fora so o sumido da fonte.
+    public Task<PoisPorPadraoVersaoResposta> PorPadraoVersaoAdminAsync(
+        Guid padraoVersaoId, string? categoria, int? limite,
+        CancellationToken ct = default) =>
+        PorPadraoVersaoInternoAsync(
+            padraoVersaoId, categoria, limite, admin: true, ct);
+
+    private async Task<PoisPorPadraoVersaoResposta> PorPadraoVersaoInternoAsync(
+        Guid padraoVersaoId, string? categoria, int? limite, bool admin,
+        CancellationToken ct)
+    {
+        var teto = admin ? 1000 : Math.Clamp(_options.TetoPorVersao, 1, 1000);
         var tamanho = limite ?? teto;
         if (tamanho is < 1 or > 1000)
             throw new AdminEstruturaException(400,
@@ -49,7 +66,7 @@ public sealed class PoisPublicosService(
             throw new AdminEstruturaException(404,
                 "Versão do padrão não encontrada.", "versao_nao_encontrada");
 
-        var query = ConsultaPorPadraoVersao(padraoVersaoId, filtroCategoria);
+        var query = ConsultaPorPadraoVersao(padraoVersaoId, filtroCategoria, admin);
         var total = await query.CountAsync(ct);
         var itens = await query.Take(tamanho).ToListAsync(ct);
         return new PoisPorPadraoVersaoResposta(
@@ -68,15 +85,17 @@ public sealed class PoisPublicosService(
     // ocorrencia de menor distancia, para a tela nao repetir o POI.
     // A ordenacao final e a ordem da parada no itinerario.
     internal IQueryable<PoiPorPadraoVersaoResposta> ConsultaPorPadraoVersao(
-        Guid padraoVersaoId, string? categoria)
+        Guid padraoVersaoId, string? categoria, bool admin = false)
     {
         var ligacoes = db.OcorrenciasParadasPadroes.AsNoTracking()
             .Where(o => o.PadraoVersaoId == padraoVersaoId)
             .Join(db.PoiParadas.AsNoTracking(),
                 o => o.ParadaId, p => p.ParadaId,
                 (o, p) => new { Ocorrencia = o, Ligacao = p })
-            .Where(x => x.Ligacao.Poi.StatusCuradoria == StatusCuradoriaPoi.Ativo
-                && x.Ligacao.Poi.Ativo);
+            .Where(x => x.Ligacao.Poi.Ativo
+                && (admin
+                    ? x.Ligacao.Poi.StatusCuradoria != StatusCuradoriaPoi.SumidoOsm
+                    : x.Ligacao.Poi.StatusCuradoria == StatusCuradoriaPoi.Ativo));
         if (categoria is not null)
             ligacoes = ligacoes.Where(x => x.Ligacao.Poi.Categoria == categoria);
         return ligacoes
@@ -96,6 +115,6 @@ public sealed class PoisPublicosService(
                 x.Ocorrencia.Id, x.Ocorrencia.Ordem, x.Ocorrencia.ParadaId,
                 x.Ocorrencia.Parada.Nome,
                 x.Ligacao.DistanciaMetros, x.Ligacao.DistanciaAPeMetros,
-                "aproximada"));
+                "aproximada", x.Ligacao.Poi.StatusCuradoria));
     }
 }

@@ -13,7 +13,7 @@ public sealed record PoiPorPadraoVersaoResposta(
     double Latitude, double Longitude,
     Guid OcorrenciaId, int OrdemParada, Guid ParadaId, string NomeParada,
     double DistanciaAproximadaMetros, double? DistanciaAPeMetros,
-    string DistanciaTipo);
+    string DistanciaTipo, string StatusCuradoria);
 
 public sealed record PoisPorPadraoVersaoResposta(
     Guid PadraoVersaoId, int Total, bool Truncado,
