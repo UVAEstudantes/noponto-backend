@@ -148,6 +148,19 @@ public sealed class AuditoriaTracadoPoisTests
     }
 
     [Fact]
+    public void DataDoLoteComOffsetLocalNormalizaParaUtc()
+    {
+        using var documento = JsonDocument.Parse("""
+            {"geradoEm": "2026-12-22T01:52:08-03:00"}
+            """);
+        var data = AdminEstruturaService.DataDoItem(
+            documento.RootElement, "geradoEm");
+        Assert.Equal(
+            new DateTimeOffset(2026, 12, 22, 4, 52, 8, TimeSpan.Zero), data);
+        Assert.Equal(TimeSpan.Zero, data!.Value.Offset);
+    }
+
+    [Fact]
     public void GeometriaDoLoteExigeLineStringValida()
     {
         using var valido = JsonDocument.Parse("""
