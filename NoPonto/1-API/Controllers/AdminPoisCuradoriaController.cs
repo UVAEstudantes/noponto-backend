@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Mvc;
 using NoPonto.Application.AdminEstrutura;
 using NoPonto.Application.DTOs.Compartilhado;
 using NoPonto.Application.DTOs.PoisPublicos;
+using NoPonto.Application.Pois;
 
 namespace NoPonto.API.Controllers;
 
@@ -17,7 +18,8 @@ namespace NoPonto.API.Controllers;
 [ProducesResponseType(typeof(ProblemDetails), 400)]
 [ProducesResponseType(typeof(ProblemDetails), 401)]
 [ProducesResponseType(typeof(ProblemDetails), 404)]
-public sealed class AdminPoisCuradoriaController(AdminEstruturaService service)
+public sealed class AdminPoisCuradoriaController(
+    AdminEstruturaService service, PoisPublicosService poisPorLinha)
     : ControllerBase
 {
     private string Ator =>
@@ -46,6 +48,20 @@ public sealed class AdminPoisCuradoriaController(AdminEstruturaService service)
         [FromQuery] string? ordenar, CancellationToken ct) =>
         Ok(await service.ListarPoisAdminAsync(busca, categoria, statusCuradoria,
             origem, destaque, page, pageSize, ordenar, ct));
+
+    /// <summary>
+    /// POIs ligados às paradas de uma versão do padrão (a linha num
+    /// sentido), para revisar no mapa do painel antes de ligar a flag
+    /// pública. Inclui o oculto marcado pelo status; cada POI vem uma
+    /// vez, na parada mais perto, com a distância aproximada.
+    /// </summary>
+    [HttpGet("por-padrao-versao/{padraoVersaoId:guid}")]
+    [ProducesResponseType(typeof(PoisPorPadraoVersaoResposta), 200)]
+    public async Task<ActionResult<PoisPorPadraoVersaoResposta>> PorPadraoVersao(
+        Guid padraoVersaoId, [FromQuery] string? categoria,
+        [FromQuery] int? limite, CancellationToken ct) =>
+        Ok(await poisPorLinha.PorPadraoVersaoAdminAsync(
+            padraoVersaoId, categoria, limite, ct));
 
     /// <summary>POI com origem, espelho da fonte e paradas ligadas.</summary>
     [HttpGet("{poiId:guid}")]

@@ -33,6 +33,7 @@ public sealed class AuditoriaTracadoPoisTests
     [InlineData("POST", "/admin/estrutura/importacoes/00000000-0000-0000-0000-000000000000/aplicar")]
     [InlineData("GET", "/admin/pois")]
     [InlineData("PUT", "/admin/pois/00000000-0000-0000-0000-000000000000")]
+    [InlineData("GET", "/admin/pois/por-padrao-versao/00000000-0000-0000-0000-000000000000")]
     public void RotasNovasExigemChaveAdmin(string metodo, string rota) =>
         Assert.True(RotasAdministrativas.ExigeChaveAdmin(metodo, rota));
 
@@ -377,6 +378,32 @@ public sealed class AuditoriaTracadoPoisTests
             .Take(300).ToQueryString();
         Assert.Contains("ORDER BY", sql);
         Assert.Contains("PoiParadas", sql);
+    }
+
+    [Fact]
+    public void ConsultaAdminDePoiPorLinhaTraduzParaSql()
+    {
+        using var db = Db();
+        var service = new PoisPublicosService(db);
+        var sql = service.ConsultaPorPadraoVersao(Guid.NewGuid(), null, admin: true)
+            .Take(1000).ToQueryString();
+        Assert.Contains("ORDER BY", sql);
+        Assert.Contains("SUMIDO_OSM", sql);
+    }
+
+    [Fact]
+    public async Task PoiAdminPorLinhaNaoDependeDaFlagPublica()
+    {
+        using var db = Db();
+        var service = new PoisPublicosService(db);
+        Assert.False(service.Habilitado);
+        // Categoria fora da lista recusa antes do banco; se a flag
+        // barrasse a leitura admin, o erro seria pois_desligados.
+        var erro = await Assert.ThrowsAsync<AdminEstruturaException>(() =>
+            service.PorPadraoVersaoAdminAsync(
+                Guid.NewGuid(), "posto_combustivel", null));
+        Assert.Equal(400, erro.Status);
+        Assert.Equal("categoria_invalida", erro.Codigo);
     }
 
     [Fact]
