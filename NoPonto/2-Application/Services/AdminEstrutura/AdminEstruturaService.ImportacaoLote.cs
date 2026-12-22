@@ -304,6 +304,7 @@ public sealed partial class AdminEstruturaService
         var porChave = existentes.ToDictionary(x => (x.PadraoVersaoId, x.Hash));
 
         int criados = 0, atualizados = 0, ignorados = 0;
+        int semGeometriaTrecho = 0, semGeometriaRuaSugerida = 0;
         foreach (var item in itens)
         {
             var versaoId = GuidDoItem(item, "padraoVersaoId");
@@ -375,8 +376,13 @@ public sealed partial class AdminEstruturaService
             problema.PiorPonto = Ponto(
                 NumeroDoItem(item, "piorLongitude", "piorLon") ?? centroLon.Value,
                 NumeroDoItem(item, "piorLatitude", "piorLat") ?? centroLat.Value);
+            // Item sem geometria nao e erro: o detalhe deriva o trecho
+            // do desenho da versao. O relatorio conta quantos vieram
+            // sem, para a varredura nao passar despercebida de novo.
             problema.GeometriaTrecho = LinhaDoItem(item, "geometriaTrecho");
+            if (problema.GeometriaTrecho is null) semGeometriaTrecho++;
             problema.GeometriaRuaSugerida = LinhaDoItem(item, "geometriaRuaSugerida");
+            if (problema.GeometriaRuaSugerida is null) semGeometriaRuaSugerida++;
             problema.RuaMaisProxima = CortarOuNulo(
                 TextoDoItem(item, "ruaMaisProxima") ?? ViasDaRotaDoItem(item), 240);
             problema.TipoRuaMaisProxima =
@@ -398,7 +404,9 @@ public sealed partial class AdminEstruturaService
             totalItens = itens.Count,
             criados,
             atualizados,
-            ignorados
+            ignorados,
+            semGeometriaTrecho,
+            semGeometriaRuaSugerida
         };
         execucao.Relatorio = JsonSerializer.Serialize(relatorio);
         return relatorio;

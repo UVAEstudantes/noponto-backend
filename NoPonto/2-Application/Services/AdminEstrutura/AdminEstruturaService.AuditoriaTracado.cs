@@ -266,13 +266,139 @@ public sealed partial class AdminEstruturaService
                 "problema_tracado_nao_encontrado");
         var geometrias = await db.AuditoriaTracadoProblemas.AsNoTracking()
             .Where(x => x.Id == problemaId)
-            .Select(x => new { x.GeometriaTrecho, x.GeometriaRuaSugerida })
+            .Select(x => new
+            {
+                x.GeometriaTrecho,
+                x.GeometriaRuaSugerida,
+                GeometriaPadrao = x.PadraoVersao.Geometria,
+                x.PadraoVersao.ComprimentoMetros
+            })
             .SingleAsync(ct);
+        // Lote da varredura nao traz geometria do trecho: sem derivar
+        // do desenho da versao auditada, o mapa do painel so mostra o
+        // pino do pior ponto. A rua sugerida continua null quando nao
+        // importada, sem inventar caminho.
+        var trecho = geometrias.GeometriaTrecho ?? RecortarGeometriaTrecho(
+            geometrias.GeometriaPadrao, geometrias.ComprimentoMetros,
+            item.InicioMetros, item.FimMetros,
+            item.PiorLatitude, item.PiorLongitude);
         return ArredondarProblema(item) with
         {
-            GeometriaTrecho = GeoJson(geometrias.GeometriaTrecho),
+            GeometriaTrecho = GeoJson(trecho),
             GeometriaRuaSugerida = GeoJson(geometrias.GeometriaRuaSugerida)
         };
+    }
+
+    // Contexto ao redor do trecho para o mapa nao abrir colado nas
+    // bordas do problema.
+    internal const double MargemContextoTrechoMetros = 60;
+    // Janela de reserva quando inicio/fim nao servem: metade para
+    // cada lado do pior ponto projetado no desenho.
+    internal const double MeiaJanelaReservaTrechoMetros = 150;
+
+    // Recorta o desenho da versao entre inicio e fim (metros ao longo
+    // do padrao), com margem de contexto sem passar das pontas e
+    // ponto interpolado em cada borda. Inicio/fim invalidos caem na
+    // janela ao redor da referencia (pior ponto). O comprimento pela
+    // geometria (haversine) manda na escala: se o ComprimentoMetros
+    // gravado diverge, inicio/fim entram proporcionais a ele.
+    internal static LineString? RecortarGeometriaTrecho(
+        LineString? geometria, double comprimentoMetros,
+        double inicioMetros, double fimMetros,
+        double referenciaLatitude, double referenciaLongitude)
+    {
+        var coordenadas = geometria?.Coordinates;
+        if (coordenadas is null || coordenadas.Length < 2) return null;
+        var acumulada = new double[coordenadas.Length];
+        for (var i = 1; i < coordenadas.Length; i++)
+            acumulada[i] = acumulada[i - 1] + DistanciaMetros(
+                coordenadas[i - 1].Y, coordenadas[i - 1].X,
+                coordenadas[i].Y, coordenadas[i].X);
+        var total = acumulada[^1];
+        if (!double.IsFinite(total) || total <= 0) return null;
+
+        var escala = double.IsFinite(comprimentoMetros) && comprimentoMetros > 0
+            ? total / comprimentoMetros : 1;
+        double de, ate;
+        if (double.IsFinite(inicioMetros) && double.IsFinite(fimMetros)
+            && fimMetros >= inicioMetros && fimMetros > 0
+            && inicioMetros * escala < total)
+        {
+            de = Math.Max(0, inicioMetros * escala - MargemContextoTrechoMetros);
+            ate = Math.Min(total, fimMetros * escala + MargemContextoTrechoMetros);
+        }
+        else
+        {
+            var centro = DistanciaDoPontoMaisProximo(coordenadas, acumulada,
+                referenciaLatitude, referenciaLongitude);
+            de = Math.Max(0, centro - MeiaJanelaReservaTrechoMetros);
+            ate = Math.Min(total, centro + MeiaJanelaReservaTrechoMetros);
+        }
+        if (ate <= de) return null;
+
+        var pontos = new List<Coordinate> { PontoNaDistancia(coordenadas, acumulada, de) };
+        for (var i = 0; i < coordenadas.Length; i++)
+            if (acumulada[i] > de && acumulada[i] < ate)
+                pontos.Add(new Coordinate(coordenadas[i].X, coordenadas[i].Y));
+        pontos.Add(PontoNaDistancia(coordenadas, acumulada, ate));
+        // Borda caindo em cima de vertice duplica ponto: fora.
+        var limpos = new List<Coordinate>();
+        foreach (var ponto in pontos)
+            if (limpos.Count == 0
+                || DistanciaMetros(limpos[^1].Y, limpos[^1].X, ponto.Y, ponto.X) > 0.01)
+                limpos.Add(ponto);
+        return limpos.Count < 2 ? null
+            : new LineString(limpos.ToArray()) { SRID = 4326 };
+    }
+
+    private static Coordinate PontoNaDistancia(
+        Coordinate[] coordenadas, double[] acumulada, double distancia)
+    {
+        if (distancia <= 0)
+            return new Coordinate(coordenadas[0].X, coordenadas[0].Y);
+        if (distancia >= acumulada[^1])
+            return new Coordinate(coordenadas[^1].X, coordenadas[^1].Y);
+        var i = 1;
+        while (acumulada[i] < distancia) i++;
+        var trecho = acumulada[i] - acumulada[i - 1];
+        var fracao = trecho <= 0 ? 0 : (distancia - acumulada[i - 1]) / trecho;
+        return new Coordinate(
+            coordenadas[i - 1].X + (coordenadas[i].X - coordenadas[i - 1].X) * fracao,
+            coordenadas[i - 1].Y + (coordenadas[i].Y - coordenadas[i - 1].Y) * fracao);
+    }
+
+    // Distancia ao longo do desenho do ponto do desenho mais perto da
+    // referencia, em aproximacao local (longitude escalada pelo
+    // cosseno da latitude), suficiente para posicionar a janela.
+    private static double DistanciaDoPontoMaisProximo(
+        Coordinate[] coordenadas, double[] acumulada,
+        double latitude, double longitude)
+    {
+        var escalaLon = Math.Cos(latitude * Math.PI / 180);
+        var melhorDistancia = double.MaxValue;
+        var melhorAoLongo = 0d;
+        for (var i = 1; i < coordenadas.Length; i++)
+        {
+            var ax = (coordenadas[i - 1].X - longitude) * escalaLon;
+            var ay = coordenadas[i - 1].Y - latitude;
+            var bx = (coordenadas[i].X - longitude) * escalaLon;
+            var by = coordenadas[i].Y - latitude;
+            var dx = bx - ax;
+            var dy = by - ay;
+            var quadrado = dx * dx + dy * dy;
+            var fracao = quadrado <= 0 ? 0
+                : Math.Clamp(-(ax * dx + ay * dy) / quadrado, 0, 1);
+            var px = ax + dx * fracao;
+            var py = ay + dy * fracao;
+            var distancia = px * px + py * py;
+            if (distancia < melhorDistancia)
+            {
+                melhorDistancia = distancia;
+                melhorAoLongo = acumulada[i - 1]
+                    + (acumulada[i] - acumulada[i - 1]) * fracao;
+            }
+        }
+        return melhorAoLongo;
     }
 
     private static GeometriaGeoJsonAdmin? GeoJson(LineString? geometria) =>
