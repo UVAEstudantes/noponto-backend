@@ -57,6 +57,55 @@ public sealed class AuditoriaTracadoPoisTests
         Assert.Null(CategoriasPoi.Buscar(null));
     }
 
+    // Regressao do 504 ao aplicar lote de POIs: o recalculo ligava
+    // POI x parada so com ST_DWithin em geography, cast que derrota
+    // os indices GiST de geometry e comparava cada POI com todas
+    // as paradas. O SQL precisa do pre-filtro em geometry (&& com
+    // ST_Expand e ST_DWithin em graus, sem cast) antes da
+    // confirmacao exata em geography com o raio da categoria.
+    [Fact]
+    public void RecalculoPoiParadaUsaPreFiltroGeometryEConfirmacaoGeography()
+    {
+        var sql = AdminEstruturaService.SqlRecalculoLigacoesPoiParada();
+        Assert.Contains(
+            "s.\"Localizacao\" && ST_Expand(", sql);
+        Assert.Contains(
+            "ST_DWithin(p.\"Localizacao\", s.\"Localizacao\",", sql);
+        Assert.Contains(
+            "ST_DWithin(p.\"Localizacao\"::geography,", sql);
+        Assert.Contains("s.\"Localizacao\"::geography, p.\"RaioMetros\")", sql);
+        // Raio de cada categoria e filtros de sempre preservados.
+        foreach (var categoria in CategoriasPoi.Todas)
+            Assert.Contains(
+                $"WHEN '{categoria.Categoria}' THEN {categoria.RaioMetros}", sql);
+        Assert.Contains("ELSE 300 END", sql);
+        Assert.Contains("\"StatusCuradoria\" <> 'OCULTO'", sql);
+        Assert.Contains("DELETE FROM \"PoiParadas\";", sql);
+    }
+
+    // O pre-filtro em graus nao pode cortar parada dentro do raio:
+    // convertido de volta com os metros por grau reais da latitude
+    // (longitude e o eixo menor), ele cobre o raio de toda
+    // categoria no Rio e com folga ate latitude 35.
+    [Theory]
+    [InlineData(22.9)]
+    [InlineData(35.0)]
+    public void MargemDoPreFiltroPoiCobreORaioEmMetros(double latitude)
+    {
+        var metrosPorGrauLongitude =
+            111_320 * Math.Cos(latitude * Math.PI / 180);
+        var metrosPorGrauLatitude = 110_574;
+        foreach (var categoria in CategoriasPoi.Todas)
+        {
+            var raioGraus = categoria.RaioMetros
+                / AdminEstruturaService.MetrosPorGrauPreFiltroPoi;
+            Assert.True(raioGraus * metrosPorGrauLongitude
+                >= categoria.RaioMetros);
+            Assert.True(raioGraus * metrosPorGrauLatitude
+                >= categoria.RaioMetros);
+        }
+    }
+
     [Fact]
     public void GravidadeDoLoteNormalizaENivelOrdena()
     {
