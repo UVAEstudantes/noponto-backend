@@ -340,9 +340,117 @@
           "origemParadaCodigo": "BARCA:cocota"
         }
       ]
+    },
+    {
+      "codigo": "BARCA-MANGARATIBA-ILHA-GRANDE",
+      "duracaoMinutos": 110,
+      "sentidos": [
+        {
+          "destinoParadaCodigo": "BARCA:abraao",
+          "dias": {
+            "domingo": {
+              "faixas": [],
+              "horarios": [
+                "08:00"
+              ]
+            },
+            "sabado": {
+              "faixas": [],
+              "horarios": [
+                "08:00"
+              ]
+            },
+            "util": {
+              "faixas": [],
+              "horarios": [
+                "08:00"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:mangaratiba"
+        },
+        {
+          "destinoParadaCodigo": "BARCA:mangaratiba",
+          "dias": {
+            "domingo": {
+              "faixas": [],
+              "horarios": [
+                "17:30"
+              ]
+            },
+            "sabado": {
+              "faixas": [],
+              "horarios": [
+                "17:30"
+              ]
+            },
+            "util": {
+              "faixas": [],
+              "horarios": [
+                "17:30"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:abraao"
+        }
+      ]
+    },
+    {
+      "codigo": "BARCA-ANGRA-ILHA-GRANDE",
+      "duracaoMinutos": 110,
+      "sentidos": [
+        {
+          "destinoParadaCodigo": "BARCA:abraao",
+          "dias": {
+            "domingo": {
+              "faixas": [],
+              "horarios": [
+                "13:30"
+              ]
+            },
+            "sabado": {
+              "faixas": [],
+              "horarios": [
+                "13:30"
+              ]
+            },
+            "util": {
+              "faixas": [],
+              "horarios": [
+                "15:30"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:angra-dos-reis"
+        },
+        {
+          "destinoParadaCodigo": "BARCA:angra-dos-reis",
+          "dias": {
+            "domingo": {
+              "faixas": [],
+              "horarios": [
+                "10:00"
+              ]
+            },
+            "sabado": {
+              "faixas": [],
+              "horarios": [
+                "10:00"
+              ]
+            },
+            "util": {
+              "faixas": [],
+              "horarios": [
+                "10:00"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:abraao"
+        }
+      ]
     }
   ],
-  "observacao": "Horário programado, sem posição em tempo real. Feriado segue a grade de domingo na operadora, mas sem calendário de feriados no backend o tipo de dia é só util/sabado/domingo; grade especial de feriado, evento ou mau tempo não entra aqui. Saída 24:00 é a meia-noite que fecha o dia de serviço.",
+  "observacao": "Horário programado, sem posição em tempo real. Feriado segue a grade de domingo na operadora, mas sem calendário de feriados no backend o tipo de dia é só util/sabado/domingo; grade especial de feriado, evento ou mau tempo não entra aqui. Saída 24:00 é a meia-noite que fecha o dia de serviço. Linhas turísticas da Costa Verde (Mangaratiba e Angra dos Reis para Abraão, na Ilha Grande): uma saída por sentido ao dia, travessia de até 110 minutos; em Angra a saída de sábado, domingo e feriado é às 13:30 e a de dia útil às 15:30.",
   "versao": "2026-12-22",
   "vigencia": "2026-12-22"
 }

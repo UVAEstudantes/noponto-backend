@@ -108,12 +108,15 @@ public sealed class BarcasTests
         var modal = doc.RootElement.GetProperty("modais")[0];
         Assert.Equal("Barcas", modal.GetProperty("modal").GetString());
         Assert.Equal("barca", modal.GetProperty("tipoRota").GetString());
-        Assert.Equal(5, modal.GetProperty("paradas").GetArrayLength());
+        Assert.Equal(8, modal.GetProperty("paradas").GetArrayLength());
         var linhas = modal.GetProperty("linhas").EnumerateArray().ToArray();
-        Assert.Equal(["BARCA-ARARIBOIA", "BARCA-CHARITAS", "BARCA-PAQUETA", "BARCA-COCOTA"],
+        Assert.Equal(["BARCA-ARARIBOIA", "BARCA-CHARITAS", "BARCA-PAQUETA", "BARCA-COCOTA",
+                "BARCA-MANGARATIBA-ILHA-GRANDE", "BARCA-ANGRA-ILHA-GRANDE"],
             linhas.Select(x => x.GetProperty("codigo").GetString()!).ToArray());
-        Assert.Equal([5.00m, 7.70m, 5.00m, 5.00m],
+        Assert.Equal([5.00m, 7.70m, 5.00m, 5.00m, 20.50m, 20.50m],
             linhas.Select(x => x.GetProperty("tarifa").GetDecimal()).ToArray());
+        Assert.All(linhas.Skip(4), linha => Assert.Contains("(Turística)",
+            linha.GetProperty("nome").GetString()));
         Assert.All(linhas, linha =>
         {
             var sentidos = linha.GetProperty("sentidos").EnumerateArray().ToArray();
@@ -124,5 +127,54 @@ public sealed class BarcasTests
                 Assert.True(sentido.GetProperty("geometria").GetArrayLength() >= 4);
             });
         });
+    }
+
+    [Fact]
+    public void MangaratibaUmaSaidaPorDiaTodosOsDias()
+    {
+        // Turística da Costa Verde: 08:00 de Mangaratiba e 17:30 do
+        // Abraão, dia útil e fim de semana, travessia de até 110 min.
+        foreach (var dia in new[] { 22, 26, 27 })
+        {
+            var ida = _grade.ProximasSaidas("BARCA-MANGARATIBA-ILHA-GRANDE",
+                "BARCA:mangaratiba", Rio(dia, 0, 1), 1);
+            Assert.Equal(Rio(dia, 8), ida[0].SaidaUtc);
+            Assert.Equal(Rio(dia, 9, 50), ida[0].ChegadaPrevistaUtc);
+            Assert.Equal(110, ida[0].DuracaoMinutos);
+            var volta = _grade.ProximasSaidas("BARCA-MANGARATIBA-ILHA-GRANDE",
+                "BARCA:abraao", Rio(dia, 0, 1), 1);
+            Assert.Equal(Rio(dia, 17, 30), volta[0].SaidaUtc);
+            Assert.Equal("BARCA:mangaratiba", volta[0].DestinoParadaCodigo);
+        }
+        // Depois da saída das 08:00, a próxima é a do dia seguinte.
+        var proxima = _grade.ProximasSaidas("BARCA-MANGARATIBA-ILHA-GRANDE",
+            "BARCA:mangaratiba", Rio(22, 8, 1), 1);
+        Assert.Equal(Rio(23, 8), proxima[0].SaidaUtc);
+    }
+
+    [Fact]
+    public void AngraSaiMaisCedoNoFimDeSemana()
+    {
+        // Turística da Costa Verde: Angra 15:30 em dia útil e 13:30 no
+        // fim de semana (feriado segue domingo); volta do Abraão às
+        // 10:00 todos os dias.
+        var util = _grade.ProximasSaidas("BARCA-ANGRA-ILHA-GRANDE",
+            "BARCA:angra-dos-reis", Rio(22, 0, 1), 1);
+        Assert.Equal(Rio(22, 15, 30), util[0].SaidaUtc);
+        Assert.Equal(Rio(22, 17, 20), util[0].ChegadaPrevistaUtc);
+        foreach (var dia in new[] { 26, 27 })
+        {
+            var fimDeSemana = _grade.ProximasSaidas("BARCA-ANGRA-ILHA-GRANDE",
+                "BARCA:angra-dos-reis", Rio(dia, 0, 1), 1);
+            Assert.Equal(Rio(dia, 13, 30), fimDeSemana[0].SaidaUtc);
+        }
+        foreach (var dia in new[] { 22, 26, 27 })
+        {
+            var volta = _grade.ProximasSaidas("BARCA-ANGRA-ILHA-GRANDE",
+                "BARCA:abraao", Rio(dia, 0, 1), 1);
+            Assert.Equal(Rio(dia, 10), volta[0].SaidaUtc);
+            Assert.Equal("BARCA:angra-dos-reis", volta[0].DestinoParadaCodigo);
+            Assert.Equal(110, volta[0].DuracaoMinutos);
+        }
     }
 }
