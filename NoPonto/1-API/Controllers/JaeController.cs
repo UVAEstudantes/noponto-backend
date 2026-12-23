@@ -4,13 +4,14 @@ using NoPonto.Data.Repositories;
 
 namespace NoPonto.API.Controllers;
 
-// Demanda Jaé importada (perfil de 8 semanas, D-1 validado): perfil
-// horário por linha, movimento de estação BRT, lotação inferida
-// cruzando embarques com a frequência GPS e aceitação do Jaé como
+// Demanda Jaé importada (janela móvel de 8 a 12 semanas, D-1
+// validado): perfil horário por linha, embarques de estação BRT,
+// índice de movimento de embarque cruzando os embarques da janela
+// só com viagens GPS das mesmas datas e aceitação do Jaé como
 // pagamento inferida da presença de embarques. Tudo rotulado como
-// inferido/histórico: embarque não é ocupação e nada aqui é tempo
-// real. Sem importação vigente, as leituras respondem 404 e o app
-// simplesmente não mostra o recurso.
+// histórico: embarque por viagem é movimento, não ocupação, e nada
+// aqui é tempo real. Sem importação vigente, as leituras respondem
+// 404 e o app simplesmente não mostra o recurso.
 [ApiController]
 [Produces("application/json")]
 public sealed class JaeController(JaeRepository repository) : ControllerBase
@@ -27,15 +28,43 @@ public sealed class JaeController(JaeRepository repository) : ControllerBase
     public async Task<ActionResult<JaeImportacaoResultado>> Importar(
         JaeImportacao importacao, CancellationToken ct)
     {
-        if (JaePerfil.Validar(importacao) is { } erro)
+        if (JaePerfil.Validar(importacao, HojeRio()) is { } erro)
             return BadRequest(new ProblemDetails { Status = 400, Title = erro });
         return Ok(await repository.ImportarAsync(importacao, ct));
     }
 
+    private static DateOnly HojeRio() => DateOnly.FromDateTime(
+        TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow,
+            TimeZoneInfo.FindSystemTimeZoneById("America/Sao_Paulo"))
+            .DateTime);
+
     /// <summary>
-    /// Perfil da linha com lotação inferida: 24 horas por tipo de
-    /// dia, embarques médios por dia, viagens por hora da frequência
-    /// GPS quando há amostra e faixa qualitativa. 404 se a linha não
+    /// Cobertura do perfil para o painel: janela vigente e idade
+    /// dela, limiares congelados vigentes, células de linha por
+    /// modal/tipo de dia com e sem viagens GPS nas datas da janela
+    /// e quantas fecham o índice, e o alcance da tabela diária GPS.
+    /// Sem importação responde a estrutura vazia, para o painel
+    /// mostrar "sem perfil" em vez de erro.
+    /// </summary>
+    [HttpGet("admin/jae/cobertura")]
+    [ApiExplorerSettings(GroupName = "admin")]
+    [ProducesResponseType(typeof(JaeCoberturaResposta), 200)]
+    public async Task<ActionResult<JaeCoberturaResposta>> Cobertura(
+        CancellationToken ct)
+    {
+        var janela = await repository.JanelaAsync(ct);
+        var gps = await repository.CoberturaGpsAsync(janela, ct);
+        var celulas = janela is null
+            ? []
+            : await repository.CoberturaCelulasAsync(janela, ct);
+        return Ok(JaeCoberturaResposta.De(janela, celulas, gps, HojeRio()));
+    }
+
+    /// <summary>
+    /// Perfil da linha com movimento de embarque: 24 horas por tipo de
+    /// dia, embarques médios por dia e, quando há viagens GPS nas
+    /// mesmas datas da janela com amostra e cobertura suficientes,
+    /// embarques por viagem e faixa de movimento. 404 se a linha não
     /// tem embarque Jaé na janela (ou nada foi importado).
     /// </summary>
     [HttpGet("jae/linhas/{codigo}/lotacao")]
@@ -52,7 +81,8 @@ public sealed class JaeController(JaeRepository repository) : ControllerBase
         celulas = celulas
             .Where(c => !JaePerfil.EhEstacaoBrt(c.Modo, c.Servico)).ToArray();
         if (celulas.Count == 0) return NotFound();
-        var viagens = await repository.ViagensPorHoraAsync(codigo, ct);
+        var viagens = await repository.ViagensNasDatasAsync(
+            codigo, janela, ct);
         return Ok(JaeLotacaoResposta.De(codigo, celulas, viagens, janela));
     }
 
@@ -117,7 +147,7 @@ public sealed class JaeController(JaeRepository repository) : ControllerBase
             || !JaePerfil.EhEstacaoBrt(celulas[0].Modo, celulas[0].Servico))
             return NotFound();
         return Ok(JaeLotacaoResposta.De(codigo, celulas,
-            new Dictionary<(string, int), double>(), janela));
+            new Dictionary<(string, int), JaeViagensCelula>(), janela));
     }
 
     /// <summary>
@@ -154,9 +184,10 @@ public sealed class JaeController(JaeRepository repository) : ControllerBase
             var celulasEstacao = await repository.PerfilDoServicoAsync(
                 codigoEstacao, "BRT", ct);
             if (celulasEstacao.Count == 0) return NotFound();
+            // Estação é catraca: embarques só, sem índice de linha.
             var lotacaoEstacao = JaeLotacaoResposta.De(codigoEstacao,
                 celulasEstacao,
-                new Dictionary<(string, int), double>(), janela);
+                new Dictionary<(string, int), JaeViagensCelula>(), janela);
             return Ok(JaePerfilLotacaoResposta.De(padraoVersaoId,
                 paradaId, identidade, "estacao", codigoEstacao,
                 lotacaoEstacao, janela));
@@ -170,8 +201,8 @@ public sealed class JaeController(JaeRepository repository) : ControllerBase
             .Where(c => !JaePerfil.EhEstacaoBrt(c.Modo, c.Servico))
             .ToArray();
         if (celulas.Count == 0) return NotFound();
-        var viagens = await repository.ViagensPorHoraAsync(
-            identidade.CodigoLinha, ct);
+        var viagens = await repository.ViagensNasDatasAsync(
+            identidade.CodigoLinha, janela, ct);
         var lotacao = JaeLotacaoResposta.De(identidade.CodigoLinha,
             celulas, viagens, janela);
         return Ok(JaePerfilLotacaoResposta.De(padraoVersaoId, paradaId,
@@ -195,16 +226,23 @@ public sealed record JaeLotacaoResposta(
     string Codigo, string Modo, string Descricao,
     bool AceitaJaeInferido,
     DateOnly JanelaInicio, DateOnly JanelaFim, DateTimeOffset ImportadoEmUtc,
-    // Como a faixa foi calculada: "frequencia" quando há viagens/hora
-    // do GPS na célula, "relativa" quando é só posição no pico.
+    int JanelaDias,
+    // "movimento" quando alguma célula fechou o índice com viagens
+    // das mesmas datas; "embarques" quando só há embarques.
     string Base,
+    // Limiares absolutos congelados do modal e a versão deles:
+    // importação nova não move a régua.
+    string LimiaresVersao,
+    double? LimiarModeradoMovimento, double? LimiarMuitoMovimento,
     IReadOnlyList<JaeTipoDiaResposta> TiposDia)
 {
     public static JaeLotacaoResposta De(string codigo,
         IReadOnlyList<JaeCelula> celulas,
-        IReadOnlyDictionary<(string TipoDia, int Hora), double> viagensPorHora,
+        IReadOnlyDictionary<(string TipoDia, int Hora), JaeViagensCelula>
+            viagensNasDatas,
         JaeJanela janela)
     {
+        var modo = celulas[0].Modo;
         var tipos = JaePerfil.TiposDia.Select(tipo =>
         {
             var doTipo = celulas.Where(c => c.TipoDia == tipo).ToArray();
@@ -216,31 +254,36 @@ public sealed record JaeLotacaoResposta(
                 kv => kv.Key,
                 kv => kv.Value.Dias > 0
                     ? (double)kv.Value.Passageiros / kv.Value.Dias : 0);
-            var pico = embarquesDia.Count == 0 ? 0 : embarquesDia.Values.Max();
+            var diasTipo = doTipo.Length == 0 ? 0 : doTipo.Max(c => c.Dias);
             var horas = Enumerable.Range(0, 24).Select(hora =>
             {
                 // Hora sem célula na janela é ausência de medida, não
-                // zero nem faixa tranquila inventada.
+                // zero nem faixa inventada.
                 if (!embarquesDia.TryGetValue(hora, out var embarques))
                     return new JaeHoraResposta(hora, null, null, null,
-                        null, true);
-                double? viagens = viagensPorHora.TryGetValue((tipo, hora),
-                    out var v) ? v : null;
-                double? porViagem = viagens is > 0
-                    ? Math.Round(embarques / viagens.Value, 1) : null;
+                        null, null, null, 0, 0, null, true);
+                var indice = JaePerfil.AvaliarIndice(modo, tipo, embarques,
+                    viagensNasDatas.GetValueOrDefault((tipo, hora)),
+                    diasTipo);
                 return new JaeHoraResposta(hora, Math.Round(embarques, 1),
-                    viagens, porViagem,
-                    JaePerfil.FaixaLotacao(porViagem, embarques, pico),
-                    false);
+                    indice.ViagensPorHora, indice.EmbarquesPorViagem,
+                    JaePerfil.FaixaCompativel(indice.FaixaMovimento),
+                    indice.FaixaMovimento, indice.CoberturaGps,
+                    indice.AmostraViagens, indice.AmostraDiasGps,
+                    indice.MotivoSemIndice, false);
             }).ToArray();
-            return new JaeTipoDiaResposta(tipo,
-                doTipo.Length == 0 ? 0 : doTipo.Max(c => c.Dias), horas);
+            return new JaeTipoDiaResposta(tipo, diasTipo, horas);
         }).ToArray();
         var primeira = celulas[0];
+        var limiares = JaePerfil.LimiaresDoModal(modo);
         return new JaeLotacaoResposta(codigo, primeira.Modo,
             primeira.Descricao, true, janela.JanelaInicio, janela.JanelaFim,
             janela.ImportadoEmUtc,
-            viagensPorHora.Count > 0 ? "frequencia" : "relativa", tipos);
+            janela.JanelaFim.DayNumber - janela.JanelaInicio.DayNumber + 1,
+            tipos.Any(t => t.Horas.Any(h => h.FaixaMovimento is not null))
+                ? "movimento" : "embarques",
+            JaePerfil.LimiaresVersao,
+            limiares?.ModeradoAPartirDe, limiares?.MuitoAPartirDe, tipos);
     }
 }
 
@@ -249,19 +292,30 @@ public sealed record JaeTipoDiaResposta(
 
 public sealed record JaeHoraResposta(
     int Hora, double? EmbarquesDia, double? ViagensPorHora,
-    double? EmbarquesPorViagem, string? Faixa, bool Medindo);
+    double? EmbarquesPorViagem,
+    // Nome antigo da faixa, para cliente anterior; cliente novo usa
+    // FaixaMovimento (pouco/moderado/muito movimento).
+    string? Faixa, string? FaixaMovimento,
+    // Fração das datas do tipo de dia na janela com viagem GPS
+    // observada na célula; abaixo do mínimo o índice some.
+    double? CoberturaGps, long AmostraViagens, int AmostraDiasGps,
+    // Por que a célula não tem índice: sem_viagens_mesmas_datas,
+    // amostra_insuficiente, cobertura_gps_baixa ou sem_limiar_modal.
+    string? MotivoSemIndice, bool Medindo);
 
 // Contrato da tela da linha, na mesma chave da frequência
 // (por-padrao-versao): o app não conhece código de serviço do Jaé.
 // Escopo "linha" é o perfil da linha aberta (ônibus, BRT sem
 // estação, van); escopo "estacao" é a catraca da estação BRT
-// selecionada, casada pelo nome da parada. Tipos de dia são os do
-// gráfico (util/sabado/domingo); feriado fica nas rotas por código.
+// selecionada, casada pelo nome da parada, só com embarques.
+// Tipos de dia são os do gráfico (util/sabado/domingo); feriado
+// fica nas rotas por código.
 public sealed record JaePerfilLotacaoResposta(
     Guid PadraoVersaoId, Guid? ParadaId, string CodigoLinha,
     string Modal, string Escopo, string? CodigoEstacaoJae,
     DateTimeOffset AtualizadoEmUtc, DateOnly BaseAte,
     DateOnly JanelaInicio,
+    string Base, string LimiaresVersao,
     IReadOnlyList<JaePerfilTipoDiaResposta> TiposDia)
 {
     public static JaePerfilLotacaoResposta De(Guid padraoVersaoId,
@@ -271,12 +325,15 @@ public sealed record JaePerfilLotacaoResposta(
         new(padraoVersaoId, paradaId, identidade.CodigoLinha,
             identidade.Modal, escopo, codigoEstacaoJae,
             janela.ImportadoEmUtc, janela.JanelaFim, janela.JanelaInicio,
+            lotacao.Base, lotacao.LimiaresVersao,
             lotacao.TiposDia
                 .Where(t => t.TipoDia != "feriado")
                 .Select(t => new JaePerfilTipoDiaResposta(t.TipoDia,
                     t.Horas.Select(h => new JaePerfilHoraResposta(
                         h.Hora, h.EmbarquesDia, h.EmbarquesPorViagem,
-                        h.Faixa, t.Dias, h.Medindo)).ToArray()))
+                        h.Faixa, h.FaixaMovimento, h.CoberturaGps,
+                        h.AmostraViagens, h.AmostraDiasGps,
+                        h.MotivoSemIndice, t.Dias, h.Medindo)).ToArray()))
                 .ToArray());
 }
 
@@ -285,4 +342,61 @@ public sealed record JaePerfilTipoDiaResposta(
 
 public sealed record JaePerfilHoraResposta(
     int Hora, double? EmbarquesPorHora, double? EmbarquesPorViagem,
-    string? NivelLotacao, int AmostraDias, bool Medindo);
+    // NivelLotacao é o nome antigo; FaixaMovimento é a linguagem
+    // vigente (pouco/moderado/muito movimento, nunca ocupação).
+    string? NivelLotacao, string? FaixaMovimento,
+    double? CoberturaGps, long AmostraViagens, int AmostraDiasGps,
+    string? MotivoSemIndice, int AmostraDias, bool Medindo);
+
+// Cobertura do painel admin: idade e tamanho da janela, se ela
+// está na janela móvel de 8 a 12 semanas, limiares vigentes e, por
+// modal/tipo de dia, células com/sem viagens nas datas da janela e
+// com índice exibível.
+public sealed record JaeCoberturaResposta(
+    DateTimeOffset GeradoEmUtc,
+    DateOnly? JanelaInicio, DateOnly? JanelaFim,
+    DateTimeOffset? ImportadoEmUtc,
+    int? JanelaDias, int? IdadeJanelaDias, int? IdadeImportacaoDias,
+    bool JanelaMovelValida,
+    string LimiaresVersao,
+    IReadOnlyList<JaeLimiaresModal> Limiares,
+    long Celulas, long CelulasComViagens, long CelulasComIndice,
+    long CelulasSemViagens,
+    JaeCoberturaGpsResposta Gps,
+    IReadOnlyList<JaeCoberturaCelulasResposta> PorModalTipoDia)
+{
+    public static JaeCoberturaResposta De(JaeJanela? janela,
+        IReadOnlyList<JaeCoberturaCelulas> celulas, JaeCoberturaGps gps,
+        DateOnly hoje) =>
+        new(DateTimeOffset.UtcNow,
+            janela?.JanelaInicio, janela?.JanelaFim,
+            janela?.ImportadoEmUtc,
+            janela is null ? null
+                : janela.JanelaFim.DayNumber
+                    - janela.JanelaInicio.DayNumber + 1,
+            janela is null ? null
+                : hoje.DayNumber - janela.JanelaFim.DayNumber,
+            janela is null ? null
+                : (int)(DateTimeOffset.UtcNow - janela.ImportadoEmUtc)
+                    .TotalDays,
+            janela is not null && JaePerfil.JanelaMovelValida(
+                janela.JanelaInicio, janela.JanelaFim),
+            JaePerfil.LimiaresVersao, JaePerfil.Limiares,
+            celulas.Sum(c => c.Celulas),
+            celulas.Sum(c => c.CelulasComViagens),
+            celulas.Sum(c => c.CelulasComIndice),
+            celulas.Sum(c => c.CelulasSemViagens),
+            new JaeCoberturaGpsResposta(gps.PrimeiraData, gps.UltimaData,
+                gps.DatasNaJanela, gps.CelulasDiariasNaJanela),
+            celulas.Select(c => new JaeCoberturaCelulasResposta(
+                c.Modo, c.TipoDia, c.Celulas, c.CelulasComViagens,
+                c.CelulasComIndice, c.CelulasSemViagens)).ToArray());
+}
+
+public sealed record JaeCoberturaGpsResposta(
+    DateOnly? PrimeiraData, DateOnly? UltimaData,
+    long DatasNaJanela, long CelulasDiariasNaJanela);
+
+public sealed record JaeCoberturaCelulasResposta(
+    string Modo, string TipoDia, long Celulas, long CelulasComViagens,
+    long CelulasComIndice, long CelulasSemViagens);

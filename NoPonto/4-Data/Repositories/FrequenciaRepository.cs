@@ -88,6 +88,43 @@ public sealed class FrequenciaRepository(NpgsqlDataSource source)
                 delta.DataRio ?? DateOnly.FromDateTime(DateTime.UtcNow));
             await command.ExecuteNonQueryAsync(ct);
         }
+        // Mesma passagem, recorte diário por linha: é o que permite
+        // cruzar viagens GPS só nas datas da janela Jaé. O agregado
+        // por padrão acima não guarda data e misturaria períodos.
+        // Retenção de 120 dias (janela móvel máxima de 84 + margem),
+        // podada no próprio flush pelo índice de data.
+        foreach (var diaria in deltas
+            .Where(d => d.Passagens > 0)
+            .GroupBy(d => (d.CodigoLinha, d.TipoDia, d.Hora,
+                Data: d.DataRio ?? DateOnly.FromDateTime(DateTime.UtcNow))))
+        {
+            await using var command = new NpgsqlCommand("""
+                INSERT INTO "FrequenciaDiariaAgregados" (
+                    "CodigoLinha","TipoDia","Hora","DataRio","Passagens")
+                VALUES (@linha,@tipoDia,@hora,@data,@passagens)
+                ON CONFLICT ("CodigoLinha","TipoDia","Hora","DataRio")
+                DO UPDATE SET "Passagens"=
+                    "FrequenciaDiariaAgregados"."Passagens"
+                    + EXCLUDED."Passagens"
+                """, connection, transaction);
+            command.Parameters.AddWithValue("linha", diaria.Key.CodigoLinha);
+            command.Parameters.AddWithValue("tipoDia", diaria.Key.TipoDia);
+            command.Parameters.AddWithValue("hora", diaria.Key.Hora);
+            command.Parameters.AddWithValue("data", diaria.Key.Data);
+            command.Parameters.AddWithValue("passagens",
+                diaria.Sum(d => d.Passagens));
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        var dataMaxima = deltas.Max(d =>
+            d.DataRio ?? DateOnly.FromDateTime(DateTime.UtcNow));
+        await using (var poda = new NpgsqlCommand("""
+            DELETE FROM "FrequenciaDiariaAgregados"
+            WHERE "DataRio" < @limite
+            """, connection, transaction))
+        {
+            poda.Parameters.AddWithValue("limite", dataMaxima.AddDays(-119));
+            await poda.ExecuteNonQueryAsync(ct);
+        }
         await transaction.CommitAsync(ct);
     }
 
