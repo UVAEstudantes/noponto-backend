@@ -119,6 +119,64 @@ public sealed class JaeController(JaeRepository repository) : ControllerBase
         return Ok(JaeLotacaoResposta.De(codigo, celulas,
             new Dictionary<(string, int), double>(), janela));
     }
+
+    /// <summary>
+    /// Perfil de lotação da tela da linha, na mesma chave da
+    /// frequência: resolve a linha pelo padrão e, no BRT com parada
+    /// selecionada, a estação do Jaé pelo nome da parada. Sem
+    /// importação, sem perfil da linha ou estação sem casamento
+    /// único, 404 e a série some do gráfico.
+    /// </summary>
+    [HttpGet("jae/perfil-lotacao/por-padrao-versao/{padraoVersaoId:guid}")]
+    [ProducesResponseType(typeof(JaePerfilLotacaoResposta), 200)]
+    [ProducesResponseType(404)]
+    public async Task<ActionResult<JaePerfilLotacaoResposta>>
+        PerfilLotacaoPorPadraoVersao(Guid padraoVersaoId,
+            [FromQuery] Guid? paradaId, CancellationToken ct)
+    {
+        Response.Headers.CacheControl = "public, max-age=3600";
+        var janela = await repository.JanelaAsync(ct);
+        if (janela is null) return NotFound();
+        var identidade = await repository.IdentidadeDoPadraoAsync(
+            padraoVersaoId, paradaId, ct);
+        if (identidade is null) return NotFound();
+
+        var ehBrt = string.Equals(identidade.Modal, "BRT",
+            StringComparison.OrdinalIgnoreCase);
+        if (ehBrt && paradaId is not null)
+        {
+            if (identidade.ParadaNome is null) return NotFound();
+            var estacoes = await repository.EstacoesBrtAsync(ct);
+            var codigoEstacao = JaePerfil.CasarEstacaoBrt(
+                identidade.ParadaNome,
+                estacoes.Select(e => (e.Servico, e.Descricao)));
+            if (codigoEstacao is null) return NotFound();
+            var celulasEstacao = await repository.PerfilDoServicoAsync(
+                codigoEstacao, "BRT", ct);
+            if (celulasEstacao.Count == 0) return NotFound();
+            var lotacaoEstacao = JaeLotacaoResposta.De(codigoEstacao,
+                celulasEstacao,
+                new Dictionary<(string, int), double>(), janela);
+            return Ok(JaePerfilLotacaoResposta.De(padraoVersaoId,
+                paradaId, identidade, "estacao", codigoEstacao,
+                lotacaoEstacao, janela));
+        }
+
+        // Modo junto do código: ônibus e van dividem numeração no
+        // Jaé e o perfil de um não pode entrar na tela do outro.
+        var celulas = await repository.PerfilDoServicoAsync(
+            identidade.CodigoLinha, identidade.Modal, ct);
+        celulas = celulas
+            .Where(c => !JaePerfil.EhEstacaoBrt(c.Modo, c.Servico))
+            .ToArray();
+        if (celulas.Count == 0) return NotFound();
+        var viagens = await repository.ViagensPorHoraAsync(
+            identidade.CodigoLinha, ct);
+        var lotacao = JaeLotacaoResposta.De(identidade.CodigoLinha,
+            celulas, viagens, janela);
+        return Ok(JaePerfilLotacaoResposta.De(padraoVersaoId, paradaId,
+            identidade, "linha", null, lotacao, janela));
+    }
 }
 
 public sealed record JaePagamentoResposta(
@@ -161,14 +219,19 @@ public sealed record JaeLotacaoResposta(
             var pico = embarquesDia.Count == 0 ? 0 : embarquesDia.Values.Max();
             var horas = Enumerable.Range(0, 24).Select(hora =>
             {
-                var embarques = embarquesDia.GetValueOrDefault(hora);
+                // Hora sem célula na janela é ausência de medida, não
+                // zero nem faixa tranquila inventada.
+                if (!embarquesDia.TryGetValue(hora, out var embarques))
+                    return new JaeHoraResposta(hora, null, null, null,
+                        null, true);
                 double? viagens = viagensPorHora.TryGetValue((tipo, hora),
                     out var v) ? v : null;
                 double? porViagem = viagens is > 0
                     ? Math.Round(embarques / viagens.Value, 1) : null;
                 return new JaeHoraResposta(hora, Math.Round(embarques, 1),
                     viagens, porViagem,
-                    JaePerfil.FaixaLotacao(porViagem, embarques, pico));
+                    JaePerfil.FaixaLotacao(porViagem, embarques, pico),
+                    false);
             }).ToArray();
             return new JaeTipoDiaResposta(tipo,
                 doTipo.Length == 0 ? 0 : doTipo.Max(c => c.Dias), horas);
@@ -185,5 +248,41 @@ public sealed record JaeTipoDiaResposta(
     string TipoDia, int Dias, IReadOnlyList<JaeHoraResposta> Horas);
 
 public sealed record JaeHoraResposta(
-    int Hora, double EmbarquesDia, double? ViagensPorHora,
-    double? EmbarquesPorViagem, string Faixa);
+    int Hora, double? EmbarquesDia, double? ViagensPorHora,
+    double? EmbarquesPorViagem, string? Faixa, bool Medindo);
+
+// Contrato da tela da linha, na mesma chave da frequência
+// (por-padrao-versao): o app não conhece código de serviço do Jaé.
+// Escopo "linha" é o perfil da linha aberta (ônibus, BRT sem
+// estação, van); escopo "estacao" é a catraca da estação BRT
+// selecionada, casada pelo nome da parada. Tipos de dia são os do
+// gráfico (util/sabado/domingo); feriado fica nas rotas por código.
+public sealed record JaePerfilLotacaoResposta(
+    Guid PadraoVersaoId, Guid? ParadaId, string CodigoLinha,
+    string Modal, string Escopo, string? CodigoEstacaoJae,
+    DateTimeOffset AtualizadoEmUtc, DateOnly BaseAte,
+    DateOnly JanelaInicio,
+    IReadOnlyList<JaePerfilTipoDiaResposta> TiposDia)
+{
+    public static JaePerfilLotacaoResposta De(Guid padraoVersaoId,
+        Guid? paradaId, JaePadraoIdentidade identidade, string escopo,
+        string? codigoEstacaoJae, JaeLotacaoResposta lotacao,
+        JaeJanela janela) =>
+        new(padraoVersaoId, paradaId, identidade.CodigoLinha,
+            identidade.Modal, escopo, codigoEstacaoJae,
+            janela.ImportadoEmUtc, janela.JanelaFim, janela.JanelaInicio,
+            lotacao.TiposDia
+                .Where(t => t.TipoDia != "feriado")
+                .Select(t => new JaePerfilTipoDiaResposta(t.TipoDia,
+                    t.Horas.Select(h => new JaePerfilHoraResposta(
+                        h.Hora, h.EmbarquesDia, h.EmbarquesPorViagem,
+                        h.Faixa, t.Dias, h.Medindo)).ToArray()))
+                .ToArray());
+}
+
+public sealed record JaePerfilTipoDiaResposta(
+    string TipoDia, IReadOnlyList<JaePerfilHoraResposta> Horas);
+
+public sealed record JaePerfilHoraResposta(
+    int Hora, double? EmbarquesPorHora, double? EmbarquesPorViagem,
+    string? NivelLotacao, int AmostraDias, bool Medindo);
