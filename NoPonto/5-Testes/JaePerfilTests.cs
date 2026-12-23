@@ -292,4 +292,40 @@ public sealed class JaePerfilTests
         Assert.Equal(37, sete.AmostraDias);
         Assert.False(sete.Medindo);
     }
+
+    [Fact]
+    public void CombinaMesmoServicoEntreOnibusEBrt()
+    {
+        static JaeCelula C(string modo, string descricao, long pass) =>
+            new("67", modo, descricao, "Ida", "util", 7, pass, 60);
+        // Alimentadora cadastrada como ônibus: o perfil real vem
+        // como BRT e o modo ônibus é resíduo de 2 embarques.
+        var combinadas = JaePerfil.CombinarCelulasLinha(
+            "Terminal Campo Grande - Terminal Deodoro",
+            [C("Ônibus", "Terminal Campo Grande - Terminal Deodoro", 2)],
+            [C("BRT", "Terminal Campo Grande - Terminal Deodoro", 42630)]);
+        Assert.Equal(42632, combinadas.Sum(c => c.Passageiros));
+        // Sem célula do modal do cadastro, o outro modo entra se a
+        // descrição casa com o nome da linha (ESP01).
+        var esp = JaePerfil.CombinarCelulasLinha(
+            "Galeão - Terminal Gentileza", [],
+            [new JaeCelula("ESP01", "BRT", "Galeão - Terminal Gentileza",
+                "Ida", "util", 7, 2666, 60)]);
+        Assert.Single(esp);
+        // Código igual com descrição diferente é outra linha:
+        // BRT 10 não pega o perfil do ônibus 010.
+        var brt10 = JaePerfil.CombinarCelulasLinha(
+            "Santa Cruz - Terminal Alvorada", [],
+            [new JaeCelula("010", "Ônibus",
+                "Bairro de Fátima - Central do Brasil",
+                "Ida", "util", 7, 1000, 60)]);
+        Assert.Empty(brt10);
+        // Com célula do modal, descrição diferente do outro modo
+        // também fica fora, mesmo casando com o nome da linha.
+        var outra = JaePerfil.CombinarCelulasLinha(
+            "Santa Cruz - Terminal Alvorada",
+            [C("BRT", "Santa Cruz - Salvador Allende", 3)],
+            [C("Ônibus", "Santa Cruz - Terminal Alvorada", 1000)]);
+        Assert.Equal(3, outra.Sum(c => c.Passageiros));
+    }
 }

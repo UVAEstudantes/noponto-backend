@@ -222,6 +222,43 @@ public static class JaePerfil
         return contidas.Length == 1 ? contidas[0].Codigo : null;
     }
 
+
+    // O mesmo serviço pode vir classificado em dois modos no Jaé:
+    // alimentadora cadastrada como ônibus aparece como BRT (28, 67,
+    // 68, com resíduo de 1-2 embarques no modo ônibus) e o ESP01,
+    // cadastrado como ônibus, só existe como BRT. Filtrar só pelo
+    // modal do cadastro deixava essas linhas sem perfil ou com o
+    // resíduo zerado. Célula do outro modo (ônibus x BRT) só entra
+    // quando é o mesmo serviço: com célula do modal do cadastro, a
+    // descrição precisa ser a mesma dela; sem nenhuma, precisa
+    // casar com o nome da linha. Código igual com descrição
+    // diferente é outra linha (BRT 10 x ônibus 010, BRT 14 x 014)
+    // e continua fora.
+    public static IReadOnlyList<JaeCelula> CombinarCelulasLinha(
+        string nomeLinha, IReadOnlyList<JaeCelula> doModal,
+        IReadOnlyList<JaeCelula> doOutroModal)
+    {
+        if (doOutroModal.Count == 0) return doModal;
+        var referencias = doModal.Count > 0
+            ? doModal.Select(c => c.Descricao).Distinct().ToArray()
+            : [nomeLinha];
+        var doMesmoServico = doOutroModal
+            .Where(c => referencias.Any(r =>
+                MesmoServico(c.Descricao, r)))
+            .ToArray();
+        return doMesmoServico.Length == 0
+            ? doModal
+            : [.. doModal, .. doMesmoServico];
+    }
+
+    private static bool MesmoServico(string descricaoA, string descricaoB)
+    {
+        var a = PalavrasDoNome(descricaoA);
+        var b = PalavrasDoNome(descricaoB);
+        return a.Count > 0 && b.Count > 0
+            && (a.IsSubsetOf(b) || b.IsSubsetOf(a));
+    }
+
     private static HashSet<string> PalavrasDoNome(string nome)
     {
         // Parada de terminal no cadastro vem com a plataforma depois

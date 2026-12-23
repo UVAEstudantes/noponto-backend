@@ -20,7 +20,8 @@ public sealed record JaeServicoResumo(
 // e, quando a parada pedida ocorre nesse padrão, o nome dela para
 // casar a estação BRT no Jaé.
 public sealed record JaePadraoIdentidade(
-    string CodigoLinha, string Modal, string? ParadaNome);
+    string CodigoLinha, string Modal, string? ParadaNome,
+    string NomeLinha = "");
 
 // Cobertura do perfil para o painel: células de linha (estação BRT
 // fora, ela é catraca e não tem índice) por modal/tipo de dia, com
@@ -156,7 +157,7 @@ public sealed class JaeRepository(NpgsqlDataSource source)
     {
         await using var connection = await source.OpenConnectionAsync(ct);
         await using var command = new NpgsqlCommand("""
-            SELECT l."Codigo", m."Nome", p."Nome"
+            SELECT l."Codigo", m."Nome", p."Nome", l."Nome"
             FROM "PadroesVersoes" v
             JOIN "PadroesOperacionais" po
               ON po."Id" = v."PadraoOperacionalId"
@@ -177,7 +178,8 @@ public sealed class JaeRepository(NpgsqlDataSource source)
         return await reader.ReadAsync(ct)
             ? new JaePadraoIdentidade(reader.GetString(0),
                 reader.GetString(1),
-                reader.IsDBNull(2) ? null : reader.GetString(2))
+                reader.IsDBNull(2) ? null : reader.GetString(2),
+                reader.GetString(3))
             : null;
     }
 
