@@ -332,6 +332,10 @@ public sealed record JaePerfilLotacaoResposta(
     string Modal, string Escopo, string? CodigoEstacaoJae,
     DateTimeOffset AtualizadoEmUtc, DateOnly BaseAte,
     DateOnly JanelaInicio,
+    // Presenca de embarques na janela infere aceitacao do Jae
+    // como pagamento; a tela rotula como inferido, nao e cadastro
+    // curado. Sem perfil a rota responde 404 e a tag nao aparece.
+    bool AceitaJaeInferido,
     string Base, string LimiaresVersao,
     IReadOnlyList<JaePerfilTipoDiaResposta> TiposDia)
 {
@@ -342,6 +346,7 @@ public sealed record JaePerfilLotacaoResposta(
         new(padraoVersaoId, paradaId, identidade.CodigoLinha,
             identidade.Modal, escopo, codigoEstacaoJae,
             janela.ImportadoEmUtc, janela.JanelaFim, janela.JanelaInicio,
+            lotacao.AceitaJaeInferido,
             lotacao.Base, lotacao.LimiaresVersao,
             lotacao.TiposDia
                 .Where(t => t.TipoDia != "feriado")
