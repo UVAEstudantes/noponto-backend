@@ -195,8 +195,25 @@ public sealed class JaeController(JaeRepository repository) : ControllerBase
 
         // Modo junto do código: ônibus e van dividem numeração no
         // Jaé e o perfil de um não pode entrar na tela do outro.
+        // Ônibus e BRT são a exceção: o mesmo serviço pode vir nos
+        // dois modos (alimentadora como BRT, ESP01 só como BRT) e
+        // a combinação só aceita célula do outro modo com a mesma
+        // descrição, nunca código igual de outra linha.
         var celulas = await repository.PerfilDoServicoAsync(
             identidade.CodigoLinha, identidade.Modal, ct);
+        var outroModal = identidade.Modal switch
+        {
+            "Ônibus" => "BRT",
+            "BRT" => "Ônibus",
+            _ => null
+        };
+        if (outroModal is not null)
+        {
+            var doOutroModal = await repository.PerfilDoServicoAsync(
+                identidade.CodigoLinha, outroModal, ct);
+            celulas = JaePerfil.CombinarCelulasLinha(
+                identidade.NomeLinha, celulas, doOutroModal);
+        }
         celulas = celulas
             .Where(c => !JaePerfil.EhEstacaoBrt(c.Modo, c.Servico))
             .ToArray();
