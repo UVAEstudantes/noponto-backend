@@ -589,6 +589,7 @@ builder.Services.AddScoped<NoPonto.Application.EventosParada.IEventosParadaServi
 builder.Services.AddScoped<RailScheduleRepository>();
 builder.Services.AddSingleton<ExpectedRunCache>();
 builder.Services.AddScoped<IExpectedRunService, ExpectedRunService>();
+builder.Services.AddScoped<ITremGradeService, TremGradeService>();
 builder.Services.AddSingleton<ExpectedRunBindingState>();
 builder.Services.AddSingleton<ExpectedRunBindingMetrics>();
 builder.Services.AddScoped<IExpectedRunBindingService, ExpectedRunBindingService>();
