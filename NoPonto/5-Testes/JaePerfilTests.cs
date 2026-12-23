@@ -101,6 +101,10 @@ public sealed class JaePerfilTests
             ("TCPE1", "Penha I"),
             ("TCPE2", "Penha II"),
             ("TOTAL", "Terminal Alvorada - Arquiteto Jaime Lerner"),
+            ("TLDEO", "Terminal de Integração Deodoro"),
+            ("TCMPP", "Terminal Paulo da Portela (Madureira)"),
+            ("TCMAD", "Madureira - Manaceia"),
+            ("TCFAM", "Terminal Aroldo Melodia (Fundão)"),
         };
         Assert.Equal("TBTIG",
             JaePerfil.CasarEstacaoBrt("Terminal Gentileza", estacoes));
@@ -110,6 +114,19 @@ public sealed class JaePerfilTests
             JaePerfil.CasarEstacaoBrt("Penha 2", estacoes));
         Assert.Equal("TOTAL",
             JaePerfil.CasarEstacaoBrt("Alvorada", estacoes));
+        // Nome real da parada de terminal traz a plataforma depois
+        // de "::"; sem cortar o sufixo, o sentido que começa no
+        // terminal ficava sem lotação (só frequência no gráfico).
+        Assert.Equal("TOTAL", JaePerfil.CasarEstacaoBrt(
+            "Terminal Alvorada :: Plataforma A10", estacoes));
+        Assert.Equal("TLDEO", JaePerfil.CasarEstacaoBrt(
+            "Terminal Deodoro :: Plataforma D4", estacoes));
+        Assert.Equal("TCMPP", JaePerfil.CasarEstacaoBrt(
+            "Terminal Paulo da Portela :: Plataforma A", estacoes));
+        Assert.Equal("TCFAM", JaePerfil.CasarEstacaoBrt(
+            "Terminal Aroldo Melodia :: Plataforma C", estacoes));
+        Assert.Equal("TBTIG", JaePerfil.CasarEstacaoBrt(
+            "Terminal Gentileza :: Plataforma G2", estacoes));
         // Ambíguo e desconhecido não atribuem estação.
         Assert.Null(JaePerfil.CasarEstacaoBrt("Penha", estacoes));
         Assert.Null(JaePerfil.CasarEstacaoBrt("Saara", estacoes));
