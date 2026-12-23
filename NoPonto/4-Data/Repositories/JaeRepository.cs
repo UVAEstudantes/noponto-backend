@@ -34,26 +34,31 @@ public sealed class JaeRepository(NpgsqlDataSource source)
             """DELETE FROM "JaePerfilAgregados" """, connection, transaction))
             await limpar.ExecuteNonQueryAsync(ct);
 
-        await using var writer = await connection.BeginBinaryImportAsync(
+        // O writer do COPY precisa fechar antes do commit: com ele
+        // aberto a conexão segue em modo de importação e o commit
+        // falha, derrubando a importação inteira.
+        await using (var writer = await connection.BeginBinaryImportAsync(
             """COPY "JaePerfilAgregados" ("Servico","Modo","Descricao","Sentido","TipoDia","Hora","Passageiros","Dias","JanelaInicio","JanelaFim","ImportadoEmUtc") FROM STDIN (FORMAT BINARY)""",
-            ct);
-        var agora = DateTimeOffset.UtcNow;
-        foreach (var celula in importacao.Perfil)
+            ct))
         {
-            await writer.StartRowAsync(ct);
-            await writer.WriteAsync(celula.Servico, NpgsqlDbType.Varchar, ct);
-            await writer.WriteAsync(celula.Modo, NpgsqlDbType.Varchar, ct);
-            await writer.WriteAsync(celula.Descricao ?? "", NpgsqlDbType.Varchar, ct);
-            await writer.WriteAsync(celula.Sentido ?? "", NpgsqlDbType.Varchar, ct);
-            await writer.WriteAsync(celula.TipoDia, NpgsqlDbType.Varchar, ct);
-            await writer.WriteAsync(celula.Hora, NpgsqlDbType.Integer, ct);
-            await writer.WriteAsync(celula.Passageiros, NpgsqlDbType.Bigint, ct);
-            await writer.WriteAsync(celula.Dias, NpgsqlDbType.Integer, ct);
-            await writer.WriteAsync(importacao.JanelaInicio, NpgsqlDbType.Date, ct);
-            await writer.WriteAsync(importacao.JanelaFim, NpgsqlDbType.Date, ct);
-            await writer.WriteAsync(agora, NpgsqlDbType.TimestampTz, ct);
+            var agora = DateTimeOffset.UtcNow;
+            foreach (var celula in importacao.Perfil)
+            {
+                await writer.StartRowAsync(ct);
+                await writer.WriteAsync(celula.Servico, NpgsqlDbType.Varchar, ct);
+                await writer.WriteAsync(celula.Modo, NpgsqlDbType.Varchar, ct);
+                await writer.WriteAsync(celula.Descricao ?? "", NpgsqlDbType.Varchar, ct);
+                await writer.WriteAsync(celula.Sentido ?? "", NpgsqlDbType.Varchar, ct);
+                await writer.WriteAsync(celula.TipoDia, NpgsqlDbType.Varchar, ct);
+                await writer.WriteAsync(celula.Hora, NpgsqlDbType.Integer, ct);
+                await writer.WriteAsync(celula.Passageiros, NpgsqlDbType.Bigint, ct);
+                await writer.WriteAsync(celula.Dias, NpgsqlDbType.Integer, ct);
+                await writer.WriteAsync(importacao.JanelaInicio, NpgsqlDbType.Date, ct);
+                await writer.WriteAsync(importacao.JanelaFim, NpgsqlDbType.Date, ct);
+                await writer.WriteAsync(agora, NpgsqlDbType.TimestampTz, ct);
+            }
+            await writer.CompleteAsync(ct);
         }
-        await writer.CompleteAsync(ct);
         await transaction.CommitAsync(ct);
 
         var servicos = importacao.Perfil
