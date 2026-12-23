@@ -6,6 +6,12 @@ namespace NoPonto.Application.Barcas;
 // sem posição em tempo real. Faixas de intervalo (Arariboia, Charitas
 // com pausa no meio do dia) e horários fixos (Paquetá, Cocotá) viram
 // saídas concretas por dia de serviço no fuso do Rio.
+// Grade completa de um dia de servico, para a tela de linhas mostrar
+// todos os horarios com destaque na proxima saida.
+public sealed record BarcasGradeDia(string CodigoLinha, string OrigemParadaCodigo,
+    string DestinoParadaCodigo, DateOnly DataLocal, string TipoDia,
+    IReadOnlyList<DateTimeOffset> SaidasUtc, int DuracaoMinutos);
+
 public sealed record BarcasViagem(string CodigoLinha, string OrigemParadaCodigo,
     string DestinoParadaCodigo, DateTimeOffset SaidaUtc, DateTimeOffset ChegadaPrevistaUtc,
     int DuracaoMinutos);
@@ -108,6 +114,32 @@ public sealed class BarcasGradeService
                     agoraUtc.AddMinutes(-linha.DuracaoMinutos), agoraUtc)
                 .Where(x => x.SaidaUtc <= agoraUtc && agoraUtc < x.ChegadaPrevistaUtc));
         return viagens.OrderBy(x => x.CodigoLinha).ThenBy(x => x.SaidaUtc).ToArray();
+    }
+
+    // Grade do dia de servico que contem o instante; sem operacao hoje
+    // (Charitas e Cocota no fim de semana), devolve o proximo dia com
+    // grade, para a tela nunca ficar vazia sem explicacao.
+    public BarcasGradeDia? GradeDoDia(string codigoLinha, string origemParadaCodigo,
+        DateTimeOffset agoraUtc)
+    {
+        var linha = Carregada.Value.Linhas.FirstOrDefault(x => x.Codigo == codigoLinha);
+        var sentido = linha?.Sentidos.FirstOrDefault(x => x.OrigemParadaCodigo == origemParadaCodigo);
+        if (linha is null || sentido is null) return null;
+        var hoje = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(agoraUtc, Zona).DateTime);
+        for (var dia = hoje; dia <= hoje.AddDays(7); dia = dia.AddDays(1))
+        {
+            if (!sentido.Dias.TryGetValue(TipoDia(dia), out var gradeDia)) continue;
+            var saidas = MinutosSaida(gradeDia).Select(minutos =>
+            {
+                var local = dia.ToDateTime(TimeOnly.MinValue).AddMinutes(minutos);
+                return new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(
+                    DateTime.SpecifyKind(local, DateTimeKind.Unspecified), Zona), TimeSpan.Zero);
+            }).ToArray();
+            if (saidas.Length == 0) continue;
+            return new(linha.Codigo, sentido.OrigemParadaCodigo,
+                sentido.DestinoParadaCodigo, dia, TipoDia(dia), saidas, linha.DuracaoMinutos);
+        }
+        return null;
     }
 
     private static IEnumerable<int> MinutosSaida(DiaGrade dia)

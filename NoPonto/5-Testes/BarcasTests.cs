@@ -51,6 +51,21 @@ public sealed class BarcasTests
     }
 
     [Fact]
+    public void GradeDoDiaTrazTodasAsSaidasEProximoDiaSemOperacao()
+    {
+        var util = _grade.GradeDoDia("BARCA-PAQUETA", "BARCA:paqueta", Rio(22, 23, 36));
+        Assert.NotNull(util);
+        Assert.Equal("util", util!.TipoDia);
+        Assert.Equal(12, util.SaidasUtc.Count);
+        Assert.Equal(Rio(22, 5, 30), util.SaidasUtc[0]);
+        // Sabado sem Charitas: grade devolve a segunda seguinte.
+        var sabado = _grade.GradeDoDia("BARCA-CHARITAS", "BARCA:praca-xv", Rio(26, 10));
+        Assert.NotNull(sabado);
+        Assert.Equal(new DateOnly(2026, 12, 28), sabado!.DataLocal);
+        Assert.Null(_grade.GradeDoDia("BARCA-X", "BARCA:praca-xv", Rio(22, 10)));
+    }
+
+    [Fact]
     public void PaquetaGradeFixaMudaNoFimDeSemana()
     {
         var util = _grade.ProximasSaidas("BARCA-PAQUETA", "BARCA:praca-xv", Rio(22, 0, 1), 1);

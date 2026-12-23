@@ -46,6 +46,33 @@ public sealed class BarcasController(BarcasGradeService grade, BarcasVeiculosSer
     }
 
     /// <summary>
+    /// Grade completa do dia de servico de uma linha saindo da estacao
+    /// de origem; sem operacao hoje, o proximo dia com grade.
+    /// </summary>
+    [HttpGet("grade")]
+    public IActionResult Grade([FromQuery] string linha, [FromQuery] string origem)
+    {
+        var gradeDia = grade.GradeDoDia(linha.ToUpperInvariant(), origem,
+            clock.GetUtcNow());
+        if (gradeDia is null)
+            return NotFound(new { mensagem = $"Sem grade para a linha {linha} saindo de {origem}." });
+        return Ok(new
+        {
+            linha = gradeDia.CodigoLinha,
+            origemParadaCodigo = gradeDia.OrigemParadaCodigo,
+            destinoParadaCodigo = gradeDia.DestinoParadaCodigo,
+            dataLocal = gradeDia.DataLocal.ToString("yyyy-MM-dd"),
+            tipoDia = gradeDia.TipoDia,
+            duracaoMinutos = gradeDia.DuracaoMinutos,
+            fonte = BarcasGradeService.Fonte,
+            estimado = true,
+            gradeVersao = grade.Versao,
+            observacao = grade.Observacao,
+            saidasUtc = gradeDia.SaidasUtc,
+        });
+    }
+
+    /// <summary>
     /// Barcas estimadas em travessia agora, interpoladas na polilinha
     /// entre saída programada e chegada prevista. Vazio fora do horário
     /// de operação. Filtro opcional por codigo da linha.
