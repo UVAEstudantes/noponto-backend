@@ -289,7 +289,7 @@ public sealed partial class GpsPipelineDisposableIntegrationTests
                 x.DistanciaAcumuladaMetros, x.PadraoVersaoId, x.PadraoVersao.ComprimentoMetros,
                 x.PadraoVersao.PadraoOperacionalId, x.PadraoVersao.PadraoOperacional.SentidoId,
                 x.PadraoVersao.PadraoOperacional.Sentido.LinhaId,
-                x.PadraoVersao.PadraoOperacional.Sentido.Linha.Codigo, "Ônibus", modal == "BRT" ? "brt" : "regular"))
+                x.PadraoVersao.PadraoOperacional.Sentido.Linha.Codigo, "Ônibus", modal == "BRT" ? "brt" : "regular", x.Parada.Codigo, x.PadraoVersao.PadraoOperacional.Sentido.Linha.Nome))
             .ToArrayAsync();
         var position = await h.Read(id);
         var projected = Assert.Single(EventosParadaService.ProjectRoadEvents(stops, [position], DateTimeOffset.UtcNow));

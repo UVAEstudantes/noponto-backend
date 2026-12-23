@@ -261,6 +261,14 @@ public sealed record PosicaoVeiculoDto
     /// </summary>
     public StatusVeiculo Status { get; init; } = StatusVeiculo.Ativo;
 
+    // Origem da posição quando não é GPS: "grade_programada" nas barcas,
+    // cuja posição é interpolada da grade e nunca medida. Nulo no GPS.
+    public string? Fonte { get; init; }
+
+    // Verdadeiro só para posição estimada por grade (barcas); o cliente
+    // deve rotular como estimativa, não como tempo real.
+    public bool Estimado { get; init; }
+
     // ── Utilidades (não serializadas) ─────────────────────────────────────────
 
     [JsonIgnore]
