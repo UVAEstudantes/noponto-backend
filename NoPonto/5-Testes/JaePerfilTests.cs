@@ -289,6 +289,7 @@ public sealed class JaePerfilTests
         Assert.Equal("moderado_movimento", sete.FaixaMovimento);
         Assert.Equal("moderado", sete.NivelLotacao);
         Assert.Equal("movimento", perfil.Base);
+        Assert.True(perfil.AceitaJaeInferido);
         Assert.Equal(37, sete.AmostraDias);
         Assert.False(sete.Medindo);
     }
