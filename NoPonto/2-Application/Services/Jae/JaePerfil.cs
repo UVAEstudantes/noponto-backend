@@ -113,7 +113,14 @@ public static class JaePerfil
 
     private static HashSet<string> PalavrasDoNome(string nome)
     {
-        var semAcento = new string(nome.Normalize(NormalizationForm.FormD)
+        // Parada de terminal no cadastro vem com a plataforma depois
+        // de "::" ("Terminal Alvorada :: Plataforma A10"); a estação
+        // do Jaé não tem plataforma, e o sufixo quebrava a contenção
+        // justamente nos terminais (Alvorada, Deodoro, Paulo da
+        // Portela, Aroldo Melodia), deixando o sentido que começa
+        // neles sem série de lotação. Só o nome antes do "::" casa.
+        var semPlataforma = nome.Split("::")[0];
+        var semAcento = new string(semPlataforma.Normalize(NormalizationForm.FormD)
             .Where(c => CharUnicodeInfo.GetUnicodeCategory(c)
                 != UnicodeCategory.NonSpacingMark)
             .ToArray()).ToLowerInvariant();
