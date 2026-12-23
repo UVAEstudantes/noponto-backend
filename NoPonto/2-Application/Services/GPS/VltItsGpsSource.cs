@@ -11,6 +11,11 @@ public sealed partial class VltItsGpsSource(GpsDatarioClient client, TimeProvide
 {
     public string Name => GpsSourceNames.VltIts;
 
+    // Última posição publicada por veículo, para derivar velocidade entre
+    // ciclos quando a ITS não reporta velocidade do VLT.
+    private readonly object _gate = new();
+    private readonly Dictionary<string, (double Lat, double Lon, DateTimeOffset Ts, double Speed)> _previous = new();
+
     public async Task<IReadOnlyList<GpsObservation>> GetPositionsAsync(CancellationToken ct)
         => (await ((IStatusGpsSource)this).GetResultAsync(ct)).Observations;
 
@@ -27,7 +32,7 @@ public sealed partial class VltItsGpsSource(GpsDatarioClient client, TimeProvide
                 var page = await client.BuscarTodasPaginasAsync(new GpsDatarioQuery(m, Modo: "vlt", Limit: 5000), ct);
                 records.AddRange(page.Data);
             }
-            var observations = Aggregate(records, now);
+            var observations = ApplyDerivedSpeed(Aggregate(records, now), now);
             var status = observations.Count > 0 ? StatusFonteGps.Sucesso : StatusFonteGps.Vazio;
             var result = new GpsSourceReadResult(status, observations, clock.GetElapsedTime(start));
             health?.Record(TransportFeed.Vlt, result);
@@ -70,7 +75,7 @@ public sealed partial class VltItsGpsSource(GpsDatarioClient client, TimeProvide
                 Latitude = lat,
                 Longitude = lon,
                 GpsTimestamp = close.Max(x => x.TimestampGps!.Value),
-                SpeedKmh = 0,
+                SpeedKmh = Speed(close),
                 ServiceCode = service,
                 DirectionId = direction,
                 Source = GpsSourceNames.VltIts,
@@ -80,6 +85,66 @@ public sealed partial class VltItsGpsSource(GpsDatarioClient client, TimeProvide
             });
         }
         return result.OrderBy(x => x.VehicleId, StringComparer.Ordinal).ToArray();
+    }
+
+    // Velocidade reportada pelos validadores quando plausível; sem ela,
+    // deriva do deslocamento entre o terço mais antigo e o mais recente
+    // da janela. Sem base suficiente, zero honesto.
+    private static double Speed(List<GpsDatarioVehicleDto> close)
+    {
+        var reported = close.Where(x => x.Velocidade is { } v && double.IsFinite(v) && v is >= 0 and <= 70)
+            .Select(x => x.Velocidade!.Value).ToArray();
+        if (reported.Length > 0 && Median(reported) > 0) return Median(reported);
+
+        var ordered = close.OrderBy(x => x.TimestampGps).ToArray();
+        var third = Math.Max(1, ordered.Length / 3);
+        var older = ordered.Take(third).ToArray();
+        var newer = ordered.TakeLast(third).ToArray();
+        var dt = (MedianTime(newer) - MedianTime(older)).TotalSeconds;
+        if (dt < 15) return 0;
+        var distance = Haversine(
+            Median(older.Select(x => x.Latitude!.Value)), Median(older.Select(x => x.Longitude!.Value)),
+            Median(newer.Select(x => x.Latitude!.Value)), Median(newer.Select(x => x.Longitude!.Value)));
+        var speed = distance / dt * 3.6;
+        return double.IsFinite(speed) && speed <= 70 ? speed : 0;
+    }
+
+    private static DateTimeOffset MedianTime(GpsDatarioVehicleDto[] items)
+    {
+        var ticks = items.Select(x => x.TimestampGps!.Value.UtcTicks).Order().ToArray();
+        return new DateTimeOffset(ticks[ticks.Length / 2], TimeSpan.Zero);
+    }
+
+    // Entre ciclos: deslocamento da posição publicada dividido pelo tempo
+    // de GPS, suavizado com a velocidade anterior. Salto implausível ou
+    // intervalo fora da faixa não inventa velocidade.
+    internal IReadOnlyList<GpsObservation> ApplyDerivedSpeed(IReadOnlyList<GpsObservation> observations, DateTimeOffset now)
+    {
+        lock (_gate)
+        {
+            foreach (var key in _previous.Where(x => now - x.Value.Ts > TimeSpan.FromMinutes(10)).Select(x => x.Key).ToArray())
+                _previous.Remove(key);
+            var result = new List<GpsObservation>(observations.Count);
+            foreach (var obs in observations)
+            {
+                var speed = obs.SpeedKmh;
+                if (speed <= 0 && _previous.TryGetValue(obs.VehicleId, out var prev))
+                {
+                    var dt = (obs.GpsTimestamp - prev.Ts).TotalSeconds;
+                    if (dt is >= 10 and <= 180)
+                    {
+                        var derived = Haversine(prev.Lat, prev.Lon, obs.Latitude, obs.Longitude) / dt * 3.6;
+                        if (double.IsFinite(derived) && derived <= 70)
+                            speed = prev.Speed > 0 ? (derived + prev.Speed) / 2 : derived;
+                    }
+                }
+                if ((_previous.Count < 500 || _previous.ContainsKey(obs.VehicleId))
+                    && (!_previous.TryGetValue(obs.VehicleId, out var stored) || obs.GpsTimestamp >= stored.Ts))
+                    _previous[obs.VehicleId] = (obs.Latitude, obs.Longitude, obs.GpsTimestamp, speed);
+                result.Add(speed == obs.SpeedKmh ? obs : obs with { SpeedKmh = speed });
+            }
+            return result;
+        }
     }
 
     private static string? LineCode(string? servico)
