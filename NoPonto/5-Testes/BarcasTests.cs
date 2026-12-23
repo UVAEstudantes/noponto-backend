@@ -1,6 +1,8 @@
 using System.Text.Json;
 using NetTopologySuite.Geometries;
 using NoPonto.Application.Barcas;
+using NoPonto.Application.GPS;
+using NoPonto.Application.LegacyCompatibility.DTOs;
 using Xunit;
 
 namespace NoPonto.Tests;
@@ -115,6 +117,33 @@ public sealed class BarcasTests
         // Estável entre ciclos: mesma viagem, mesma ordem.
         Assert.Equal(BarcasVeiculosService.OrdemEstimada(ida),
             BarcasVeiculosService.OrdemEstimada(ida with { }));
+    }
+
+    [Fact]
+    public void SignalRPreservaFonteEEstimadoDaBarca()
+    {
+        // O rotulo de estimativa precisa atravessar o SignalR: sem ele
+        // a barca chegava ao mapa como se fosse posicao medida.
+        var dto = FrontendLegacyPosicaoSignalRDto.From(new PosicaoVeiculoDto
+        {
+            Ordem = "estimado:BARCA-ARARIBOIA:praca-xv:202612222100",
+            CodigoLinha = "BARCA-ARARIBOIA", TipoRota = "barca",
+            Fonte = BarcasGradeService.Fonte, Estimado = true,
+            TimestampGps = Rio(22, 18, 10), TimestampServidor = Rio(22, 18, 10),
+        });
+        Assert.Equal("grade_programada", dto.Fonte);
+        Assert.True(dto.Estimado);
+        var json = JsonSerializer.Serialize(dto, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Contains("\"fonte\":\"grade_programada\"", json);
+        Assert.Contains("\"estimado\":true", json);
+
+        var gps = FrontendLegacyPosicaoSignalRDto.From(new PosicaoVeiculoDto
+        {
+            Ordem = "A12345", CodigoLinha = "838", TipoRota = "onibus",
+            TimestampGps = Rio(22, 18, 10), TimestampServidor = Rio(22, 18, 10),
+        });
+        Assert.Null(gps.Fonte);
+        Assert.False(gps.Estimado);
     }
 
     [Fact]
