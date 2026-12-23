@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace NoPonto.Application.Jae;
 
 // Perfil de embarques do Jaé (bilhetagem) agregado por
@@ -60,12 +63,69 @@ public static class JaePerfil
         return null;
     }
 
-    // Estação BRT no Jaé é serviço de código não numérico do modo BRT
-    // (ex.: TBTIG Terminal Intermodal Gentileza); linha BRT é numérica
-    // (67, 68, 28). O embarque da estação é o da catraca dela.
-    public static bool EhEstacaoBrt(string modo, string servico) =>
-        string.Equals(modo, "BRT", StringComparison.OrdinalIgnoreCase)
-        && servico.Any(char.IsLetter);
+    // Estação BRT no Jaé é serviço de catraca com código próprio do
+    // modo BRT (ex.: TBTIG Terminal Intermodal Gentileza, PCPTA Pedro
+    // Taques); linha BRT é numérica (67, 68, 28) e serviço especial
+    // com letra (ESP01, SN908, B06TMG2) não é estação. O embarque da
+    // estação é o da catraca dela.
+    public static bool EhEstacaoBrt(string modo, string servico)
+    {
+        if (!string.Equals(modo, "BRT", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var codigo = servico.Trim().ToUpperInvariant();
+        return codigo.StartsWith("PCP", StringComparison.Ordinal)
+            || (codigo.Length >= 2 && codigo[0] == 'T'
+                && char.IsLetter(codigo[1]));
+    }
+
+    // Casa a parada BRT do app com a estação do Jaé pelo nome, que é
+    // a única chave comum entre os dois cadastros. Compara conjuntos
+    // de palavras sem acento/caixa e sem os prefixos genéricos
+    // ("Estação", "Terminal", "Intermodal"): igualdade vence; sem
+    // ela, um conjunto contido no outro só vale se for candidato
+    // único. Ambíguo ou sem candidato responde null e a tela não
+    // mostra lotação, em vez de atribuir a estação errada.
+    public static string? CasarEstacaoBrt(string nomeParada,
+        IEnumerable<(string Codigo, string Nome)> estacoes)
+    {
+        var alvo = PalavrasDoNome(nomeParada);
+        if (alvo.Count == 0) return null;
+        var lista = estacoes
+            .Select(e => (e.Codigo, Palavras: PalavrasDoNome(e.Nome)))
+            .Where(e => e.Palavras.Count > 0)
+            .ToArray();
+        var exatas = lista.Where(e => e.Palavras.SetEquals(alvo)).ToArray();
+        if (exatas.Length == 1) return exatas[0].Codigo;
+        if (exatas.Length > 1) return null;
+        var contidas = lista
+            .Where(e => e.Palavras.IsSubsetOf(alvo)
+                || alvo.IsSubsetOf(e.Palavras))
+            .ToArray();
+        return contidas.Length == 1 ? contidas[0].Codigo : null;
+    }
+
+    private static HashSet<string> PalavrasDoNome(string nome)
+    {
+        var semAcento = new string(nome.Normalize(NormalizationForm.FormD)
+            .Where(c => CharUnicodeInfo.GetUnicodeCategory(c)
+                != UnicodeCategory.NonSpacingMark)
+            .ToArray()).ToLowerInvariant();
+        var genericas = new HashSet<string>
+        {
+            "estacao", "terminal", "intermodal", "de", "da", "do",
+            "das", "dos", "e"
+        };
+        var romanos = new Dictionary<string, string>
+        {
+            ["i"] = "1", ["ii"] = "2", ["iii"] = "3"
+        };
+        return semAcento
+            .Split([' ', '-', '/', '(', ')', '.', ','],
+                StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => romanos.GetValueOrDefault(p, p))
+            .Where(p => !genericas.Contains(p))
+            .ToHashSet();
+    }
 
     // Faixa qualitativa de lotação inferida. Com frequência GPS,
     // embarques por viagem ao longo do trajeto (não ocupação do

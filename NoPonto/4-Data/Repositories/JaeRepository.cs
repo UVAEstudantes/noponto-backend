@@ -16,6 +16,13 @@ public sealed record JaeJanela(
 public sealed record JaeServicoResumo(
     string Servico, string Modo, string Descricao, long Passageiros);
 
+// Identidade da versão do padrão para a leitura por padrão (mesma
+// chave da frequência e da tela da linha): código e modal da linha
+// e, quando a parada pedida ocorre nesse padrão, o nome dela para
+// casar a estação BRT no Jaé.
+public sealed record JaePadraoIdentidade(
+    string CodigoLinha, string Modal, string? ParadaNome);
+
 public sealed class JaeRepository(NpgsqlDataSource source)
 {
     public async Task<JaeImportacaoResultado> ImportarAsync(
@@ -85,7 +92,10 @@ public sealed class JaeRepository(NpgsqlDataSource source)
             SELECT "Servico","Modo",max("Descricao"),"Sentido","TipoDia",
                    "Hora",sum("Passageiros"),max("Dias")
             FROM "JaePerfilAgregados"
-            WHERE upper("Servico") = upper(@servico)
+            WHERE (upper("Servico") = upper(@servico)
+                   OR (@servico ~ '^[0-9]+$' AND "Servico" ~ '^[0-9]+$'
+                       AND ltrim("Servico", '0')
+                           = ltrim(@servico, '0')))
               AND (@modo::varchar IS NULL OR upper("Modo") = upper(@modo))
             GROUP BY "Servico","Modo","Sentido","TipoDia","Hora"
             ORDER BY "TipoDia","Hora"
@@ -111,7 +121,8 @@ public sealed class JaeRepository(NpgsqlDataSource source)
         await using var command = new NpgsqlCommand("""
             SELECT "Servico",max("Descricao"),sum("Passageiros")
             FROM "JaePerfilAgregados"
-            WHERE upper("Modo") = 'BRT' AND "Servico" ~ '[A-Za-z]'
+            WHERE upper("Modo") = 'BRT'
+              AND upper("Servico") ~ '^(T[A-Z]|PCP)'
             GROUP BY "Servico" ORDER BY 3 DESC
             """, connection);
         var estacoes = new List<JaeServicoResumo>();
@@ -121,6 +132,36 @@ public sealed class JaeRepository(NpgsqlDataSource source)
                 reader.GetString(0), "BRT", reader.GetString(1),
                 reader.GetInt64(2)));
         return estacoes;
+    }
+
+    public async Task<JaePadraoIdentidade?> IdentidadeDoPadraoAsync(
+        Guid padraoVersaoId, Guid? paradaId, CancellationToken ct)
+    {
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var command = new NpgsqlCommand("""
+            SELECT l."Codigo", m."Nome", p."Nome"
+            FROM "PadroesVersoes" v
+            JOIN "PadroesOperacionais" po
+              ON po."Id" = v."PadraoOperacionalId"
+            JOIN "Sentidos" s ON s."Id" = po."SentidoId"
+            JOIN "Linhas" l ON l."Id" = s."LinhaId"
+            JOIN "Modais" m ON m."Id" = l."ModalId"
+            LEFT JOIN "OcorrenciasParadasPadroes" o
+              ON o."PadraoVersaoId" = v."Id"
+             AND o."ParadaId" = @parada
+            LEFT JOIN "Paradas" p ON p."Id" = o."ParadaId"
+            WHERE v."Id" = @versao
+            LIMIT 1
+            """, connection);
+        command.Parameters.AddWithValue("versao", padraoVersaoId);
+        command.Parameters.AddWithValue("parada",
+            (object?)paradaId ?? DBNull.Value);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct)
+            ? new JaePadraoIdentidade(reader.GetString(0),
+                reader.GetString(1),
+                reader.IsDBNull(2) ? null : reader.GetString(2))
+            : null;
     }
 
     // Frequência observada da linha (todos os padrões somados) por

@@ -35,7 +35,10 @@ public sealed class JaePerfilTests
     public void EstacaoBrtEhServicoNaoNumericoDoBrt()
     {
         Assert.True(JaePerfil.EhEstacaoBrt("BRT", "TBTIG"));
+        Assert.True(JaePerfil.EhEstacaoBrt("BRT", "PCPTA"));
         Assert.False(JaePerfil.EhEstacaoBrt("BRT", "67"));
+        Assert.False(JaePerfil.EhEstacaoBrt("BRT", "ESP01"));
+        Assert.False(JaePerfil.EhEstacaoBrt("BRT", "SN908"));
         Assert.False(JaePerfil.EhEstacaoBrt("Ônibus", "SP864"));
     }
 
@@ -74,5 +77,59 @@ public sealed class JaePerfilTests
         Assert.Equal("frequencia", resposta.Base);
         Assert.True(resposta.AceitaJaeInferido);
         Assert.Equal(24, util.Horas.Count);
+        // Hora sem célula é medindo, sem número nem faixa inventados.
+        var tres = util.Horas.Single(h => h.Hora == 3);
+        Assert.True(tres.Medindo);
+        Assert.Null(tres.EmbarquesDia);
+        Assert.Null(tres.Faixa);
+    }
+
+    [Fact]
+    public void CasaEstacaoBrtPeloNomeDaParada()
+    {
+        var estacoes = new[]
+        {
+            ("TBTIG", "Terminal Intermodal Gentileza"),
+            ("TCCUR", "Curicica"),
+            ("TCPE1", "Penha I"),
+            ("TCPE2", "Penha II"),
+            ("TOTAL", "Terminal Alvorada - Arquiteto Jaime Lerner"),
+        };
+        Assert.Equal("TBTIG",
+            JaePerfil.CasarEstacaoBrt("Terminal Gentileza", estacoes));
+        Assert.Equal("TCCUR",
+            JaePerfil.CasarEstacaoBrt("Estação Curicica", estacoes));
+        Assert.Equal("TCPE2",
+            JaePerfil.CasarEstacaoBrt("Penha 2", estacoes));
+        Assert.Equal("TOTAL",
+            JaePerfil.CasarEstacaoBrt("Alvorada", estacoes));
+        // Ambíguo e desconhecido não atribuem estação.
+        Assert.Null(JaePerfil.CasarEstacaoBrt("Penha", estacoes));
+        Assert.Null(JaePerfil.CasarEstacaoBrt("Saara", estacoes));
+    }
+
+    [Fact]
+    public void PerfilPorPadraoSegueContratoDaTela()
+    {
+        var janela = new JaeJanela(new DateOnly(2026, 10, 28),
+            new DateOnly(2026, 12, 22), DateTimeOffset.UtcNow);
+        var lotacao = JaeLotacaoResposta.De("838", [Celula()],
+            new Dictionary<(string, int), double> { [("util", 7)] = 5 },
+            janela);
+        var padraoId = Guid.NewGuid();
+        var perfil = JaePerfilLotacaoResposta.De(padraoId, null,
+            new JaePadraoIdentidade("838", "Ônibus", null),
+            "linha", null, lotacao, janela);
+        Assert.Equal(padraoId, perfil.PadraoVersaoId);
+        Assert.Equal("linha", perfil.Escopo);
+        Assert.Equal(new DateOnly(2026, 12, 22), perfil.BaseAte);
+        Assert.Equal(["util", "sabado", "domingo"],
+            perfil.TiposDia.Select(t => t.TipoDia).ToArray());
+        var sete = perfil.TiposDia[0].Horas.Single(h => h.Hora == 7);
+        Assert.Equal(100, sete.EmbarquesPorHora);
+        Assert.Equal(20, sete.EmbarquesPorViagem);
+        Assert.Equal("moderado", sete.NivelLotacao);
+        Assert.Equal(37, sete.AmostraDias);
+        Assert.False(sete.Medindo);
     }
 }
