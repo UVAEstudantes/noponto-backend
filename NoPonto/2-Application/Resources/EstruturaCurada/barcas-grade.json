@@ -1,0 +1,348 @@
+{
+  "fonte": "Consórcio Barcas Rio / Secretaria de Estado de Transporte e Mobilidade Urbana (grade oficial publicada)",
+  "linhas": [
+    {
+      "codigo": "BARCA-ARARIBOIA",
+      "duracaoMinutos": 22,
+      "sentidos": [
+        {
+          "destinoParadaCodigo": "BARCA:praca-arariboia",
+          "dias": {
+            "domingo": {
+              "faixas": [
+                {
+                  "fim": "23:00",
+                  "inicio": "06:00",
+                  "intervaloMinutos": 60
+                }
+              ],
+              "horarios": []
+            },
+            "sabado": {
+              "faixas": [
+                {
+                  "fim": "23:30",
+                  "inicio": "06:00",
+                  "intervaloMinutos": 30
+                }
+              ],
+              "horarios": []
+            },
+            "util": {
+              "faixas": [
+                {
+                  "fim": "10:10",
+                  "inicio": "06:30",
+                  "intervaloMinutos": 20
+                },
+                {
+                  "fim": "16:10",
+                  "inicio": "10:30",
+                  "intervaloMinutos": 20
+                },
+                {
+                  "fim": "20:30",
+                  "inicio": "16:30",
+                  "intervaloMinutos": 15
+                }
+              ],
+              "horarios": [
+                "06:00",
+                "20:50",
+                "21:10",
+                "21:30",
+                "21:50",
+                "22:10",
+                "22:30",
+                "23:00",
+                "23:30",
+                "24:00"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:praca-xv"
+        },
+        {
+          "destinoParadaCodigo": "BARCA:praca-xv",
+          "dias": {
+            "domingo": {
+              "faixas": [
+                {
+                  "fim": "23:30",
+                  "inicio": "05:30",
+                  "intervaloMinutos": 60
+                }
+              ],
+              "horarios": []
+            },
+            "sabado": {
+              "faixas": [
+                {
+                  "fim": "23:30",
+                  "inicio": "05:30",
+                  "intervaloMinutos": 30
+                }
+              ],
+              "horarios": []
+            },
+            "util": {
+              "faixas": [
+                {
+                  "fim": "10:00",
+                  "inicio": "06:30",
+                  "intervaloMinutos": 15
+                },
+                {
+                  "fim": "16:20",
+                  "inicio": "10:20",
+                  "intervaloMinutos": 20
+                },
+                {
+                  "fim": "20:00",
+                  "inicio": "16:40",
+                  "intervaloMinutos": 20
+                }
+              ],
+              "horarios": [
+                "05:40",
+                "06:00",
+                "06:15",
+                "20:20",
+                "20:40",
+                "21:00",
+                "21:20",
+                "21:40",
+                "22:00",
+                "22:30",
+                "23:00",
+                "23:30"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:praca-arariboia"
+        }
+      ]
+    },
+    {
+      "codigo": "BARCA-CHARITAS",
+      "duracaoMinutos": 28,
+      "sentidos": [
+        {
+          "destinoParadaCodigo": "BARCA:charitas",
+          "dias": {
+            "util": {
+              "faixas": [
+                {
+                  "fim": "10:00",
+                  "inicio": "07:00",
+                  "intervaloMinutos": 20
+                },
+                {
+                  "fim": "20:00",
+                  "inicio": "17:00",
+                  "intervaloMinutos": 20
+                }
+              ],
+              "horarios": [
+                "10:30",
+                "11:00",
+                "11:30",
+                "12:00",
+                "16:00",
+                "16:40",
+                "20:30",
+                "21:00"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:praca-xv"
+        },
+        {
+          "destinoParadaCodigo": "BARCA:praca-xv",
+          "dias": {
+            "util": {
+              "faixas": [
+                {
+                  "fim": "10:30",
+                  "inicio": "06:30",
+                  "intervaloMinutos": 20
+                },
+                {
+                  "fim": "20:10",
+                  "inicio": "17:10",
+                  "intervaloMinutos": 20
+                }
+              ],
+              "horarios": [
+                "11:00",
+                "11:30",
+                "12:00",
+                "16:30"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:charitas"
+        }
+      ]
+    },
+    {
+      "codigo": "BARCA-PAQUETA",
+      "duracaoMinutos": 81,
+      "sentidos": [
+        {
+          "destinoParadaCodigo": "BARCA:paqueta",
+          "dias": {
+            "domingo": {
+              "faixas": [],
+              "horarios": [
+                "04:30",
+                "07:00",
+                "08:30",
+                "10:00",
+                "11:30",
+                "13:00",
+                "14:30",
+                "16:00",
+                "17:30",
+                "19:00",
+                "20:30",
+                "22:00",
+                "24:00"
+              ]
+            },
+            "sabado": {
+              "faixas": [],
+              "horarios": [
+                "04:30",
+                "07:00",
+                "08:30",
+                "10:00",
+                "11:30",
+                "13:00",
+                "14:30",
+                "16:00",
+                "17:30",
+                "19:00",
+                "20:30",
+                "22:00",
+                "24:00"
+              ]
+            },
+            "util": {
+              "faixas": [],
+              "horarios": [
+                "05:10",
+                "06:30",
+                "08:10",
+                "10:00",
+                "11:30",
+                "13:30",
+                "15:30",
+                "17:30",
+                "18:30",
+                "20:00",
+                "22:15",
+                "24:00"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:praca-xv"
+        },
+        {
+          "destinoParadaCodigo": "BARCA:praca-xv",
+          "dias": {
+            "domingo": {
+              "faixas": [],
+              "horarios": [
+                "06:00",
+                "08:30",
+                "10:00",
+                "11:30",
+                "13:00",
+                "14:30",
+                "16:00",
+                "17:30",
+                "19:00",
+                "20:30",
+                "22:00",
+                "23:30"
+              ]
+            },
+            "sabado": {
+              "faixas": [],
+              "horarios": [
+                "06:00",
+                "08:30",
+                "10:00",
+                "11:30",
+                "13:00",
+                "14:30",
+                "16:00",
+                "17:30",
+                "19:00",
+                "20:30",
+                "22:00",
+                "23:30"
+              ]
+            },
+            "util": {
+              "faixas": [],
+              "horarios": [
+                "05:30",
+                "06:30",
+                "07:50",
+                "09:30",
+                "11:30",
+                "13:00",
+                "15:00",
+                "17:00",
+                "18:50",
+                "19:50",
+                "21:20",
+                "23:10"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:paqueta"
+        }
+      ]
+    },
+    {
+      "codigo": "BARCA-COCOTA",
+      "duracaoMinutos": 61,
+      "sentidos": [
+        {
+          "destinoParadaCodigo": "BARCA:cocota",
+          "dias": {
+            "util": {
+              "faixas": [],
+              "horarios": [
+                "17:30",
+                "18:40",
+                "19:50"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:praca-xv"
+        },
+        {
+          "destinoParadaCodigo": "BARCA:praca-xv",
+          "dias": {
+            "util": {
+              "faixas": [],
+              "horarios": [
+                "07:00",
+                "08:00",
+                "09:20"
+              ]
+            }
+          },
+          "origemParadaCodigo": "BARCA:cocota"
+        }
+      ]
+    }
+  ],
+  "observacao": "Horário programado, sem posição em tempo real. Feriado segue a grade de domingo na operadora, mas sem calendário de feriados no backend o tipo de dia é só util/sabado/domingo; grade especial de feriado, evento ou mau tempo não entra aqui. Saída 24:00 é a meia-noite que fecha o dia de serviço.",
+  "versao": "2026-12-22",
+  "vigencia": "2026-12-22"
+}

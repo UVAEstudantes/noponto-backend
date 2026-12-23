@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
+using NoPonto.Application.Barcas;
 using NoPonto.Application.GPS;
 
 namespace NoPonto.API.Controllers;
@@ -19,17 +20,20 @@ public sealed class VeiculosController : ControllerBase
     private readonly IGpsPadraoRepository _gpsPadraoRepo;
     private readonly TransporteDbContext _db;
     private readonly IVeiculosLinhaRuntimeReader _runtimeReader;
+    private readonly BarcasVeiculosService? _barcasVeiculos;
 
     public VeiculosController(
         IDistributedCache cache,
         IGpsPadraoRepository gpsPadraoRepo,
         TransporteDbContext db,
-        IVeiculosLinhaRuntimeReader runtimeReader)
+        IVeiculosLinhaRuntimeReader runtimeReader,
+        BarcasVeiculosService? barcasVeiculos = null)
     {
         _cache             = cache;
         _gpsPadraoRepo = gpsPadraoRepo;
         _db                = db;
         _runtimeReader = runtimeReader;
+        _barcasVeiculos = barcasVeiculos;
     }
 
     /// <summary>
@@ -66,9 +70,16 @@ public sealed class VeiculosController : ControllerBase
     public async Task<IActionResult> GetVeiculosPorLinha(string codigoLinha, CancellationToken ct)
     {
         var snapshot = await _runtimeReader.ListarAsync([codigoLinha], ct);
-        if (snapshot.Ordens.Count == 0)
-            return NotFound(new { mensagem = $"Nenhum veículo ativo para a linha {codigoLinha}." });
         var posicoes = snapshot.Posicoes;
+        if (snapshot.Ordens.Count == 0 && _barcasVeiculos is not null)
+        {
+            // Linha de barca não tem GPS: objeto estimado pela grade,
+            // rotulado na própria posição (fonte/estimado).
+            posicoes = await _barcasVeiculos.ListarAsync(DateTimeOffset.UtcNow,
+                codigoLinha.ToUpperInvariant(), ct);
+        }
+        if (posicoes.Count == 0)
+            return NotFound(new { mensagem = $"Nenhum veículo ativo para a linha {codigoLinha}." });
 
         return Ok(new
         {

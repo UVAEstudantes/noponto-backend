@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using NoPonto.Application.Barcas;
 using NoPonto.Application.EventosParada;
 using NoPonto.Application.GPS;
 using NoPonto.Application.Radar;
@@ -13,7 +14,8 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
     IOptions<PhysicalEtaOptions>? physicalEtaOptions = null,
     IRoadEtaDistances? roadEtaDistances = null,
     EtaCausalTestDiagnostics? testDiagnostics = null, AdaptiveEtaShadow? adaptiveShadow = null,
-    OperationalRoadEta? operationalEta = null, EtaShadowService? etaShadow = null)
+    OperationalRoadEta? operationalEta = null, EtaShadowService? etaShadow = null,
+    BarcasGradeService? barcasGrade = null)
     : IEventosParadaService
 {
     public async Task<IReadOnlyList<EventoParadaDto>?> ListarAsync(Guid paradaId,
@@ -33,19 +35,21 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
                 x.PadraoVersao.PadraoOperacional.Sentido.LinhaId,
                 x.PadraoVersao.PadraoOperacional.Sentido.Linha.Codigo,
                 x.PadraoVersao.PadraoOperacional.Sentido.Linha.Modal.Nome,
-                x.PadraoVersao.PadraoOperacional.Sentido.Linha.TipoRota))
+                x.PadraoVersao.PadraoOperacional.Sentido.Linha.TipoRota,
+                x.Parada.Codigo, x.PadraoVersao.PadraoOperacional.Sentido.Linha.Nome))
             .ToArrayAsync(ct);
 
         var result = new List<EventoParadaDto>();
         result.AddRange(await RoadEvents(occurrences, now, ct));
         result.AddRange(await RailEvents(occurrences, now, ct));
+        result.AddRange(BarcasEvents(occurrences, now));
         return Order(result);
     }
 
     private async Task<IReadOnlyList<EventoParadaDto>> RoadEvents(
         StopContext[] stops, DateTimeOffset now, CancellationToken ct)
     {
-        var road = stops.Where(x => !IsRail(x.Modal)).ToArray();
+        var road = stops.Where(x => !IsRail(x.Modal) && !IsBarca(x)).ToArray();
         if (road.Length == 0) return [];
         var lineCodes = road.Select(x => x.CodigoLinha.ToUpperInvariant()).Distinct().ToArray();
         var positions = (await roadRuntime.ListarAsync(lineCodes, ct)).Posicoes;
@@ -349,7 +353,42 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
     private static bool IsRail(string modal) => modal.Contains("trem", StringComparison.OrdinalIgnoreCase)
         || modal.Contains("ferro", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsBarca(StopContext stop) =>
+        string.Equals(stop.TipoRota, "barca", StringComparison.OrdinalIgnoreCase);
+
+    // Barca é modal de grade: na origem, próximas saídas programadas; no
+    // destino, próximas chegadas previstas pela duração média. Sempre
+    // rotulado como estimativa da grade, nunca tempo real.
+    private IReadOnlyList<EventoParadaDto> BarcasEvents(StopContext[] stops, DateTimeOffset now)
+    {
+        var grade = barcasGrade ?? new BarcasGradeService();
+        var events = new List<EventoParadaDto>();
+        foreach (var stop in stops.Where(IsBarca))
+        {
+            var origem = stop.Ordem == 1;
+            var viagens = origem
+                ? grade.ProximasSaidas(stop.CodigoLinha, stop.CodigoParada, now)
+                : grade.ProximasChegadas(stop.CodigoLinha, stop.CodigoParada, now);
+            foreach (var viagem in viagens)
+            {
+                var quando = origem ? viagem.SaidaUtc : viagem.ChegadaPrevistaUtc;
+                events.Add(new($"barca:{viagem.CodigoLinha}:{viagem.SaidaUtc:yyyyMMddHHmm}:{stop.Id:D}",
+                    origem ? TiposEventoParada.Departure : TiposEventoParada.Arrival,
+                    stop.LinhaId, stop.CodigoLinha, "barca", "barca", stop.SentidoId,
+                    stop.PadraoOperacionalId, stop.PadraoVersaoId, stop.ParadaId, stop.Id,
+                    $"estimado:{viagem.CodigoLinha}:{viagem.SaidaUtc:yyyyMMddHHmm}", null, null, null, null,
+                    quando, quando, (long)Math.Round((quando - now).TotalSeconds),
+                    BarcasGradeService.Fonte, "horario_programado", null, true, null,
+                    origem ? PapeisEstacaoEvento.Origin : PapeisEstacaoEvento.Destination,
+                    origem ? ModosProximosVeiculos.Departures : ModosProximosVeiculos.Arrivals,
+                    LineName: stop.NomeLinha));
+            }
+        }
+        return events;
+    }
+
     internal sealed record StopContext(Guid Id, Guid ParadaId, int Ordem, double PosicaoTracado,
         double DistanciaAcumuladaMetros, Guid PadraoVersaoId, double ComprimentoMetros,
-        Guid PadraoOperacionalId, Guid SentidoId, Guid LinhaId, string CodigoLinha, string Modal, string TipoRota);
+        Guid PadraoOperacionalId, Guid SentidoId, Guid LinhaId, string CodigoLinha, string Modal, string TipoRota,
+        string CodigoParada = "", string NomeLinha = "");
 }

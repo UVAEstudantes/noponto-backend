@@ -125,6 +125,8 @@ builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
 builder.Services.AddScoped<NoPonto.Application.AdminEstrutura.AdminEstruturaService>();
 builder.Services.AddScoped<NoPonto.Application.EstruturaCurada.EstruturaCuradaImportService>();
+builder.Services.AddSingleton<NoPonto.Application.Barcas.BarcasGradeService>();
+builder.Services.AddScoped<NoPonto.Application.Barcas.BarcasVeiculosService>();
 builder.Services.AddOptions<NoPonto.Application.Pois.PoisOptions>()
     .Bind(builder.Configuration.GetSection("Pois"));
 builder.Services.AddScoped<NoPonto.Application.Pois.PoisPublicosService>();

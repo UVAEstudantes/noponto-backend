@@ -8,9 +8,11 @@ using NoPonto.Domain.Entities;
 
 namespace NoPonto.Application.EstruturaCurada;
 
-// Snapshot curado de VLT e metrô: rede pequena, muda raramente e a fonte
-// oficial não traz ordem por sentido. Importação idempotente por IDs
-// determinísticos, no mesmo molde da estrutura do trem.
+// Snapshot curado de VLT, metrô e barcas: rede pequena, muda raramente
+// e a fonte oficial não traz ordem por sentido. Importação idempotente
+// por IDs determinísticos, no mesmo molde da estrutura do trem. O
+// traçado das barcas vem das ways route=ferry do OpenStreetMap
+// (source=GPS), simplificado e versionado no snapshot.
 public sealed record EstruturaCuradaReport(int Modais, int Linhas, int Paradas, int Padroes, int Ocorrencias, int LigacoesPoiParada);
 
 public sealed class EstruturaCuradaImportService(TransporteDbContext db)
@@ -19,23 +21,32 @@ public sealed class EstruturaCuradaImportService(TransporteDbContext db)
     // fontes MANUAL e ARCGIS_SPPO (CK_Tarifas_Fonte).
     internal const string FonteTarifa = "MANUAL";
     private sealed record Snapshot(string Versao, List<ModalSnap> Modais);
-    private sealed record ModalSnap(string Modal, string TipoRota, string CodigoPrefixo, string Consorcio, decimal Tarifa, List<LinhaSnap> Linhas, List<ParadaSnap> Paradas);
-    private sealed record LinhaSnap(string Codigo, string Nome, List<SentidoSnap> Sentidos);
+    // Tarifa pode ser base do modal (VLT/metrô) ou por linha (barcas,
+    // onde Charitas custa mais que as demais). Linha com tarifa própria
+    // não gera tarifa base do modal.
+    private sealed record ModalSnap(string Modal, string TipoRota, string CodigoPrefixo, string Consorcio, decimal? Tarifa, List<LinhaSnap> Linhas, List<ParadaSnap> Paradas);
+    private sealed record LinhaSnap(string Codigo, string Nome, decimal? Tarifa, List<SentidoSnap> Sentidos);
     private sealed record SentidoSnap(string Nome, List<string> Paradas, List<double[]> Geometria);
     private sealed record ParadaSnap(string Id, string Nome, double Lon, double Lat);
 
-    private static Snapshot Load()
+    private static Snapshot Load(string arquivo)
     {
         var asm = typeof(EstruturaCuradaImportService).Assembly;
-        var name = asm.GetManifestResourceNames().Single(x => x.EndsWith("vlt-metro.json", StringComparison.Ordinal));
+        var name = asm.GetManifestResourceNames().Single(x => x.EndsWith(arquivo, StringComparison.Ordinal));
         using var stream = asm.GetManifestResourceStream(name)!;
         return JsonSerializer.Deserialize<Snapshot>(stream, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-            ?? throw new InvalidDataException("Snapshot VLT/metrô vazio.");
+            ?? throw new InvalidDataException($"Snapshot {arquivo} vazio.");
     }
 
-    public async Task<EstruturaCuradaReport> ImportAsync(CancellationToken ct = default)
+    public Task<EstruturaCuradaReport> ImportAsync(CancellationToken ct = default)
+        => ImportSnapshotAsync("vlt-metro.json", ct);
+
+    public Task<EstruturaCuradaReport> ImportBarcasAsync(CancellationToken ct = default)
+        => ImportSnapshotAsync("barcas.json", ct);
+
+    private async Task<EstruturaCuradaReport> ImportSnapshotAsync(string arquivo, CancellationToken ct)
     {
-        var snap = Load();
+        var snap = Load(arquivo);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         var now = DateTimeOffset.UtcNow;
         var linhas = 0; var paradasTotal = 0; var padroes = 0; var ocorrencias = 0;
@@ -64,6 +75,13 @@ public sealed class EstruturaCuradaImportService(TransporteDbContext db)
                 if (linha is null) { linha = new() { Id = Id("linha", l.Codigo), Codigo = l.Codigo, Nome = l.Nome, ModalId = modal.Id, TipoRota = m.TipoRota, Consorcio = m.Consorcio }; db.Linhas.Add(linha); }
                 else { linha.Nome = l.Nome; linha.ModalId = modal.Id; linha.TipoRota = m.TipoRota; linha.Consorcio = m.Consorcio; }
                 linhas++;
+
+                if (l.Tarifa is { } tarifaLinha)
+                {
+                    var tarifa = await db.Tarifas.SingleOrDefaultAsync(x => x.LinhaId == linha.Id, ct);
+                    if (tarifa is null) db.Tarifas.Add(new() { Id = Id("tarifa-linha", l.Codigo), LinhaId = linha.Id, Valor = tarifaLinha, Fonte = FonteTarifa, CriadoEmUtc = now.UtcDateTime, AtualizadoEmUtc = now.UtcDateTime });
+                    else { tarifa.Valor = tarifaLinha; tarifa.Fonte = FonteTarifa; tarifa.AtualizadoEmUtc = now.UtcDateTime; }
+                }
 
                 for (var si = 0; si < l.Sentidos.Count; si++)
                 {
@@ -99,10 +117,14 @@ public sealed class EstruturaCuradaImportService(TransporteDbContext db)
                 }
             }
 
-            // Tarifa base do modal, sem gerar exceção por linha.
-            var tarifa = await db.Tarifas.SingleOrDefaultAsync(x => x.ModalId == modal.Id && x.LinhaId == null, ct);
-            if (tarifa is null) db.Tarifas.Add(new() { Id = Id("tarifa", m.Modal), ModalId = modal.Id, Valor = m.Tarifa, Fonte = FonteTarifa, CriadoEmUtc = now.UtcDateTime, AtualizadoEmUtc = now.UtcDateTime });
-            else { tarifa.Valor = m.Tarifa; tarifa.Fonte = FonteTarifa; tarifa.AtualizadoEmUtc = now.UtcDateTime; }
+            // Tarifa base do modal, quando o snapshot não traz tarifa
+            // por linha.
+            if (m.Tarifa is { } tarifaModal)
+            {
+                var tarifa = await db.Tarifas.SingleOrDefaultAsync(x => x.ModalId == modal.Id && x.LinhaId == null, ct);
+                if (tarifa is null) db.Tarifas.Add(new() { Id = Id("tarifa", m.Modal), ModalId = modal.Id, Valor = tarifaModal, Fonte = FonteTarifa, CriadoEmUtc = now.UtcDateTime, AtualizadoEmUtc = now.UtcDateTime });
+                else { tarifa.Valor = tarifaModal; tarifa.Fonte = FonteTarifa; tarifa.AtualizadoEmUtc = now.UtcDateTime; }
+            }
         }
         await db.SaveChangesAsync(ct);
         // Parada nova ou movida precisa religar os POIs na mesma

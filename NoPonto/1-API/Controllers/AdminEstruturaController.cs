@@ -48,6 +48,11 @@ public sealed class AdminEstruturaController(AdminEstruturaService service, Estr
     public async Task<ActionResult<EstruturaCuradaReport>> ImportarVltMetro(CancellationToken ct)
         => estruturaCurada is null ? StatusCode(503) : Ok(await estruturaCurada.ImportAsync(ct));
 
+    /// <summary>Importa a estrutura curada das barcas (idempotente).</summary>
+    [HttpPost("importar-barcas")]
+    public async Task<ActionResult<EstruturaCuradaReport>> ImportarBarcas(CancellationToken ct)
+        => estruturaCurada is null ? StatusCode(503) : Ok(await estruturaCurada.ImportBarcasAsync(ct));
+
     /// <summary>Modais com a quantidade de linhas de cada um.</summary>
     [HttpGet("modais")]
     [ProducesResponseType(typeof(IReadOnlyList<ModalEstruturaAdminResposta>), 200)]

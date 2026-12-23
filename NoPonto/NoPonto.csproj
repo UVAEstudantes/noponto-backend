@@ -109,6 +109,8 @@
   <ItemGroup>
     <EmbeddedResource Include="2-Application/Resources/Trem/trem-estrutura-v2.json" />
     <EmbeddedResource Include="2-Application/Resources/EstruturaCurada/vlt-metro.json" />
+    <EmbeddedResource Include="2-Application/Resources/EstruturaCurada/barcas.json" />
+    <EmbeddedResource Include="2-Application/Resources/EstruturaCurada/barcas-grade.json" />
   </ItemGroup>
 
 </Project>
