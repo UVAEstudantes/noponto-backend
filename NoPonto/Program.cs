@@ -662,6 +662,10 @@ if (frequenciaOptions.Enabled && !frequenciaOptions.Valid())
 builder.Services.AddSingleton(frequenciaOptions);
 builder.Services.AddSingleton<FrequenciaService>();
 builder.Services.AddSingleton<FrequenciaRepository>();
+// Perfil Jaé importado (agregado de 8 semanas): leitura publica de
+// lotacao inferida, estacao BRT e pagamento inferido; importacao so
+// pela rota admin. Sem importacao, as rotas respondem 404.
+builder.Services.AddSingleton<JaeRepository>();
 builder.Services.AddHostedService<FrequenciaWorker>();
 builder.Services.AddHostedService<EtaShadowWorker>();
 builder.Services.AddHostedService<EtaShadowColetaWorker>();
