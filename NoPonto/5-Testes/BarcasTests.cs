@@ -1,6 +1,13 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using NetTopologySuite.Geometries;
+using NoPonto.API.Hubs;
 using NoPonto.Application.Barcas;
+using NoPonto.Application.GPS;
+using NoPonto.Application.LegacyCompatibility.DTOs;
 using Xunit;
 
 namespace NoPonto.Tests;
@@ -95,6 +102,139 @@ public sealed class BarcasTests
         Assert.Equal(90, bearing, 3);
         Assert.Equal(0, BarcasVeiculosService.Interpolar(coords, -1).Lon, 6);
         Assert.Equal(0.02, BarcasVeiculosService.Interpolar(coords, 2).Lon, 6);
+    }
+
+    [Fact]
+    public void OrdemEstimadaDistingueSentidosComSaidaNoMesmoMinuto()
+    {
+        // Ida e volta da Arariboia saem no mesmo minuto por intervalo:
+        // sem a origem na ordem, as duas barcas colapsavam numa só no
+        // cliente, que deduplica por ordem.
+        var saida = Rio(22, 18);
+        var ida = new BarcasViagem("BARCA-ARARIBOIA", "BARCA:praca-xv",
+            "BARCA:praca-arariboia", saida, saida.AddMinutes(22), 22);
+        var volta = new BarcasViagem("BARCA-ARARIBOIA", "BARCA:praca-arariboia",
+            "BARCA:praca-xv", saida, saida.AddMinutes(22), 22);
+        Assert.Equal("estimado:BARCA-ARARIBOIA:praca-xv:202612222100",
+            BarcasVeiculosService.OrdemEstimada(ida));
+        Assert.NotEqual(BarcasVeiculosService.OrdemEstimada(ida),
+            BarcasVeiculosService.OrdemEstimada(volta));
+        // Estável entre ciclos: mesma viagem, mesma ordem.
+        Assert.Equal(BarcasVeiculosService.OrdemEstimada(ida),
+            BarcasVeiculosService.OrdemEstimada(ida with { }));
+    }
+
+    [Fact]
+    public void SignalRPreservaFonteEEstimadoDaBarca()
+    {
+        // O rotulo de estimativa precisa atravessar o SignalR: sem ele
+        // a barca chegava ao mapa como se fosse posicao medida.
+        var dto = FrontendLegacyPosicaoSignalRDto.From(new PosicaoVeiculoDto
+        {
+            Ordem = "estimado:BARCA-ARARIBOIA:praca-xv:202612222100",
+            CodigoLinha = "BARCA-ARARIBOIA", TipoRota = "barca",
+            Fonte = BarcasGradeService.Fonte, Estimado = true,
+            TimestampGps = Rio(22, 18, 10), TimestampServidor = Rio(22, 18, 10),
+        });
+        Assert.Equal("grade_programada", dto.Fonte);
+        Assert.True(dto.Estimado);
+        var json = JsonSerializer.Serialize(dto, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Contains("\"fonte\":\"grade_programada\"", json);
+        Assert.Contains("\"estimado\":true", json);
+
+        var gps = FrontendLegacyPosicaoSignalRDto.From(new PosicaoVeiculoDto
+        {
+            Ordem = "A12345", CodigoLinha = "838", TipoRota = "onibus",
+            TimestampGps = Rio(22, 18, 10), TimestampServidor = Rio(22, 18, 10),
+        });
+        Assert.Null(gps.Fonte);
+        Assert.False(gps.Estimado);
+    }
+
+    [Fact]
+    public async Task MapaWorkerPublicaCacheEBroadcastEEsvaziaUmaVez()
+    {
+        Assert.Equal(30, BarcasMapaWorker.IntervaloSegundos);
+        using var services = new ServiceCollection().AddDistributedMemoryCache().BuildServiceProvider();
+        var cache = services.GetRequiredService<IDistributedCache>();
+        var hub = new CaptureHub();
+        var worker = new BarcasMapaWorker(services.GetRequiredService<IServiceScopeFactory>(),
+            cache, hub, NullLogger<BarcasMapaWorker>.Instance, TimeProvider.System);
+
+        var ida = PosicaoEstimada("estimado:BARCA-ARARIBOIA:praca-xv:202612222100", "BARCA-ARARIBOIA");
+        var volta = PosicaoEstimada("estimado:BARCA-ARARIBOIA:praca-arariboia:202612222100", "BARCA-ARARIBOIA");
+        var charitas = PosicaoEstimada("estimado:BARCA-CHARITAS:praca-xv:202612222100", "BARCA-CHARITAS");
+        await worker.PublicarCicloAsync([ida, volta, charitas], ["BARCA-ARARIBOIA"], default);
+
+        // Cache igual ao do trem: indice da linha com as duas ordens e
+        // posicao ativa rotulada, para o publicador do ciclo GPS nao
+        // mandar LinhaEsvaziada por cima do snapshot.
+        var indice = await cache.GetStringAsync(GpsPollingService.ChaveLinha("BARCA-ARARIBOIA"));
+        Assert.Equal(new[] { ida.Ordem, volta.Ordem }.Order(StringComparer.Ordinal).ToArray(),
+            indice!.Split(',').Order(StringComparer.Ordinal).ToArray());
+        var ativa = JsonSerializer.Deserialize<PosicaoVeiculoDto>(
+            (await cache.GetStringAsync(GpsPollingService.ChaveVeiculoAtivo(ida.Ordem)))!);
+        Assert.Equal("grade_programada", ativa!.Fonte);
+        Assert.True(ativa.Estimado);
+        Assert.NotNull(await cache.GetStringAsync(GpsPollingService.ChaveLinha("BARCA-CHARITAS")));
+
+        // Broadcast so para a linha assinada, com os dois sentidos.
+        var envio = Assert.Single(hub.Sent);
+        Assert.Equal("linha:BARCA-ARARIBOIA", envio.Group);
+        Assert.Equal("PosicaoAtualizada", envio.Event);
+        var linhas = envio.Payload.EnumerateArray().ToArray();
+        Assert.Equal(2, linhas.Length);
+        Assert.All(linhas, x =>
+        {
+            Assert.Equal("grade_programada", x.GetProperty("fonte").GetString());
+            Assert.True(x.GetProperty("estimado").GetBoolean());
+        });
+        Assert.Equal(2, linhas.Select(x => x.GetProperty("ordem").GetString()).Distinct().Count());
+
+        // Fim da operacao: limpa o indice e avisa o vazio uma vez so.
+        await worker.PublicarCicloAsync([], ["BARCA-ARARIBOIA"], default);
+        Assert.Null(await cache.GetStringAsync(GpsPollingService.ChaveLinha("BARCA-ARARIBOIA")));
+        Assert.Null(await cache.GetStringAsync(GpsPollingService.ChaveLinha("BARCA-CHARITAS")));
+        Assert.Equal(2, hub.Sent.Count);
+        Assert.Equal("LinhaEsvaziada", hub.Sent[^1].Event);
+        Assert.Equal("BARCA-ARARIBOIA",
+            hub.Sent[^1].Payload.GetProperty("codigoLinha").GetString());
+        await worker.PublicarCicloAsync([], ["BARCA-ARARIBOIA"], default);
+        Assert.Equal(2, hub.Sent.Count);
+    }
+
+    private PosicaoVeiculoDto PosicaoEstimada(string ordem, string linha) => new()
+    {
+        Ordem = ordem, CodigoLinha = linha, TipoRota = "barca",
+        Latitude = -22.9, Longitude = -43.17, Velocidade = 20,
+        TimestampGps = Rio(22, 18, 10), TimestampServidor = Rio(22, 18, 10),
+        Status = StatusVeiculo.Ativo, Fonte = BarcasGradeService.Fonte, Estimado = true,
+    };
+
+    private sealed class CaptureHub : IHubContext<GpsHub>, IHubClients
+    {
+        public List<(string Group, string Event, JsonElement Payload)> Sent { get; } = [];
+        public IHubClients Clients => this;
+        public IGroupManager Groups => throw new NotSupportedException();
+        public IClientProxy Group(string groupName) => new Proxy(this, groupName);
+        private sealed class Proxy(CaptureHub owner, string group) : IClientProxy
+        {
+            public Task SendCoreAsync(string method, object?[] args, CancellationToken ct = default)
+            {
+                owner.Sent.Add((group, method, JsonSerializer.SerializeToElement(args[0],
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web)
+                    { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } })));
+                return Task.CompletedTask;
+            }
+        }
+        public IClientProxy All => throw new NotSupportedException();
+        public IClientProxy AllExcept(IReadOnlyList<string> ids) => throw new NotSupportedException();
+        public IClientProxy Client(string id) => throw new NotSupportedException();
+        IClientProxy IHubClients<IClientProxy>.Clients(IReadOnlyList<string> ids) => throw new NotSupportedException();
+        public IClientProxy GroupExcept(string group, IReadOnlyList<string> ids) => throw new NotSupportedException();
+        IClientProxy IHubClients<IClientProxy>.Groups(IReadOnlyList<string> groups) => throw new NotSupportedException();
+        public IClientProxy User(string id) => throw new NotSupportedException();
+        public IClientProxy Users(IReadOnlyList<string> ids) => throw new NotSupportedException();
     }
 
     [Fact]

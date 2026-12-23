@@ -48,7 +48,7 @@ public sealed class BarcasVeiculosService(TransporteDbContext db, BarcasGradeSer
             var destino = padrao.Ocorrencias.LastOrDefault();
             posicoes.Add(new PosicaoVeiculoDto
             {
-                Ordem = $"estimado:{viagem.CodigoLinha}:{viagem.SaidaUtc:yyyyMMddHHmm}",
+                Ordem = OrdemEstimada(viagem),
                 CodigoLinha = viagem.CodigoLinha,
                 TipoRota = "barca",
                 Latitude = lat,
@@ -76,6 +76,18 @@ public sealed class BarcasVeiculosService(TransporteDbContext db, BarcasGradeSer
             });
         }
         return posicoes;
+    }
+
+    // Identidade da viagem estimada: linha + estação de origem + saída.
+    // Sem a origem, ida e volta que saem no mesmo minuto (Arariboia por
+    // intervalo nos dois sentidos) geravam a mesma ordem e o cliente,
+    // que deduplica por ordem, colapsava as duas barcas numa só.
+    internal static string OrdemEstimada(BarcasViagem viagem)
+    {
+        var origem = viagem.OrigemParadaCodigo;
+        var separador = origem.IndexOf(':');
+        if (separador >= 0) origem = origem[(separador + 1)..];
+        return $"estimado:{viagem.CodigoLinha}:{origem}:{viagem.SaidaUtc:yyyyMMddHHmm}";
     }
 
     // Ponto a uma fração do comprimento total da polilinha, com o rumo

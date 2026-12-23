@@ -40,7 +40,7 @@ public sealed record FrontendLegacyPosicaoSignalRDto(
     Guid? ProximaOcorrenciaParadaPadraoId, double? VelocidadeMedia, double? Bearing,
     string? ProximaParadaNome, double? DistanciaProximaParadaMetros,
     double? DistanciaRestanteRotaMetros, double? EtaProximaParadaSegundos,
-    string? EtaConfianca, StatusVeiculo Status)
+    string? EtaConfianca, StatusVeiculo Status, string? Fonte, bool Estimado)
 {
     public static FrontendLegacyPosicaoSignalRDto From(PosicaoVeiculoDto value) => new(
         value.Ordem, value.CodigoLinha, value.TipoRota, value.Latitude, value.Longitude, value.Velocidade,
@@ -51,5 +51,5 @@ public sealed record FrontendLegacyPosicaoSignalRDto(
         value.ProximaOcorrenciaParadaPadraoId, value.VelocidadeMedia, value.Bearing,
         value.ProximaParadaNome, value.DistanciaProximaParadaMetros,
         value.DistanciaRestanteRotaMetros, value.EtaProximaParadaSegundos,
-        value.EtaConfianca, value.Status);
+        value.EtaConfianca, value.Status, value.Fonte, value.Estimado);
 }

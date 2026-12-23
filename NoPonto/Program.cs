@@ -127,6 +127,7 @@ builder.Services.AddScoped<NoPonto.Application.AdminEstrutura.AdminEstruturaServ
 builder.Services.AddScoped<NoPonto.Application.EstruturaCurada.EstruturaCuradaImportService>();
 builder.Services.AddSingleton<NoPonto.Application.Barcas.BarcasGradeService>();
 builder.Services.AddScoped<NoPonto.Application.Barcas.BarcasVeiculosService>();
+builder.Services.AddHostedService<NoPonto.Application.Barcas.BarcasMapaWorker>();
 builder.Services.AddOptions<NoPonto.Application.Pois.PoisOptions>()
     .Bind(builder.Configuration.GetSection("Pois"));
 builder.Services.AddScoped<NoPonto.Application.Pois.PoisPublicosService>();
