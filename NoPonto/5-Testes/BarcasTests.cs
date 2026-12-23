@@ -98,6 +98,26 @@ public sealed class BarcasTests
     }
 
     [Fact]
+    public void OrdemEstimadaDistingueSentidosComSaidaNoMesmoMinuto()
+    {
+        // Ida e volta da Arariboia saem no mesmo minuto por intervalo:
+        // sem a origem na ordem, as duas barcas colapsavam numa só no
+        // cliente, que deduplica por ordem.
+        var saida = Rio(22, 18);
+        var ida = new BarcasViagem("BARCA-ARARIBOIA", "BARCA:praca-xv",
+            "BARCA:praca-arariboia", saida, saida.AddMinutes(22), 22);
+        var volta = new BarcasViagem("BARCA-ARARIBOIA", "BARCA:praca-arariboia",
+            "BARCA:praca-xv", saida, saida.AddMinutes(22), 22);
+        Assert.Equal("estimado:BARCA-ARARIBOIA:praca-xv:202612222100",
+            BarcasVeiculosService.OrdemEstimada(ida));
+        Assert.NotEqual(BarcasVeiculosService.OrdemEstimada(ida),
+            BarcasVeiculosService.OrdemEstimada(volta));
+        // Estável entre ciclos: mesma viagem, mesma ordem.
+        Assert.Equal(BarcasVeiculosService.OrdemEstimada(ida),
+            BarcasVeiculosService.OrdemEstimada(ida with { }));
+    }
+
+    [Fact]
     public void SnapshotTemModalLinhasEstacoesETarifasPorLinha()
     {
         var asm = typeof(BarcasGradeService).Assembly;
