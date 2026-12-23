@@ -29,6 +29,13 @@ public sealed class JaePerfilTests
         Assert.NotNull(JaePerfil.Validar(Importacao(Celula(hora: 24))));
         Assert.NotNull(JaePerfil.Validar(Importacao(Celula(passageiros: -1))));
         Assert.NotNull(JaePerfil.Validar(Importacao(Celula(), Celula())));
+        // Texto maior que a coluna da tabela é 400 na validação,
+        // não 500 no COPY.
+        Assert.NotNull(JaePerfil.Validar(Importacao(
+            Celula(servico: new string('8', 33)))));
+        Assert.NotNull(JaePerfil.Validar(Importacao(
+            new JaeCelula("838", "Ônibus", new string('a', 257),
+                "Ida", "util", 7, 1, 1))));
     }
 
     [Fact]

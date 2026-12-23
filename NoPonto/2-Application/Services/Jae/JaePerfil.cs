@@ -56,8 +56,15 @@ public static class JaePerfil
                 return $"Hora fora de 0-23: {celula.Hora}.";
             if (celula.Passageiros < 0 || celula.Dias <= 0)
                 return "Passageiros negativos ou dias zerados.";
-            if (!chaves.Add((celula.Servico, celula.Modo, celula.Sentido,
-                    celula.TipoDia, celula.Hora)))
+            // Mesmos limites das colunas da tabela: texto maior que a
+            // coluna é erro de coleta e responde 400 aqui, em vez de
+            // estourar no COPY com 500.
+            if (celula.Servico.Length > 32 || celula.Modo.Length > 32
+                || (celula.Descricao?.Length ?? 0) > 256
+                || (celula.Sentido?.Length ?? 0) > 32)
+                return $"Texto maior que a coluna: {celula.Servico}.";
+            if (!chaves.Add((celula.Servico, celula.Modo,
+                    celula.Sentido ?? "", celula.TipoDia, celula.Hora)))
                 return $"Célula duplicada: {celula.Servico}/{celula.Sentido}/{celula.TipoDia}/{celula.Hora}h.";
         }
         return null;
