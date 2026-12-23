@@ -49,7 +49,8 @@
     "NoPonto.Tests.AdminEtaShadowTrechosTests",
     "NoPonto.Tests.AuditoriaTracadoPoisTests",
     "NoPonto.Tests.FrequenciaLinhaTests",
-    "NoPonto.Tests.EstruturaCuradaImportTests"
+    "NoPonto.Tests.EstruturaCuradaImportTests",
+    "NoPonto.Tests.BarcasTests"
   ],
   "excluded_methods": [
     "NoPonto.Tests.GpsMatchingDiagnosticsTests.DeterministicAggregationReplay_MeasuresIncrementalCostOnly"
