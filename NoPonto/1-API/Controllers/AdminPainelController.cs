@@ -94,7 +94,7 @@ public sealed class AdminPainelController(
             .Where(r => r.CriadoEm >= desde)
             .Select(r => new ReporteResumo(
                 r.Tipo, r.Estado, r.Plataforma, r.VersaoApp,
-                r.CriadoEm, r.RespondidoEm))
+                r.CriadoEm, r.RespondidoEm, r.Categoria, r.Diagnostico))
             .ToListAsync(ct);
         return Ok(PainelReportes.Agregar(reportes, dias, agora));
     }
