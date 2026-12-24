@@ -14,7 +14,8 @@ namespace NoPonto.API.Controllers;
 public sealed class AdminEtaShadowController(EtaShadowService shadow,
     EtaShadowRepository repository,
     MemoriaVeiculoShadowService? memoriaVeiculo = null,
-    TrechosEtaService? trechos = null) : ControllerBase
+    TrechosEtaService? trechos = null,
+    ItsDirecionadaShadowService? itsDirecionada = null) : ControllerBase
 {
     /// <summary>Visao geral do shadow: estado, memoria, flush, disco e totais.</summary>
     /// <param name="linha">Filtra totais e resumos por linha, ex.: 838.</param>
@@ -56,7 +57,9 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
                 : MemoriaVeiculoDto.De(memoriaVeiculo.Estado(DateTimeOffset.UtcNow)),
             CandidatoDto.De(shadow.Options, celulasCandidato, celulasVies, candidatoDia),
             TrechosDto.De(shadow.Options, estado.ParadoPorTeto,
-                trechosArmazenamento, trechos?.Estado())));
+                trechosArmazenamento, trechos?.Estado()),
+            itsDirecionada is null ? null
+                : ItsDirecionadaDto.De(itsDirecionada.Estado(DateTimeOffset.UtcNow))));
     }
 
     /// <summary>Resumao em uma tela: coleta viva, erro, cobertura e identidade.</summary>
@@ -396,7 +399,9 @@ public sealed record EtaShadowVisaoGeralDto(
     // Candidato de ETA por trechos e tabela de trechos, aditivos. Sempre
     // presentes, com habilitado=false enquanto as flags estiverem desligadas.
     CandidatoDto? Candidato = null,
-    TrechosDto? Trechos = null);
+    TrechosDto? Trechos = null,
+    // ITS direcionada em sombra: contadores do processo, aditivo.
+    ItsDirecionadaDto? ItsDirecionada = null);
 
 // Classificacao das perdas de identidade pela memoria em sombra. So
 // observa: nenhum contador aqui muda Radar, ETA ou a coleta.
@@ -437,6 +442,83 @@ public sealed record MemoriaVeiculoDto(
 public sealed record ContinuidadeFunilDto(long EntradaBruta, long AposDedupe,
     long GpsVelho, long TimestampIgnorado, long SemEnriquecimento,
     long EnriquecidoComSentido, long EnriquecidoSemSentido);
+
+// ITS direcionada em sombra: episodio sumiu/sem sentido consultado por
+// id_veiculo, com controle pareado. Achado so na ITS e nao confirmado;
+// sucesso e so ponte correta julgada no retorno do GTFS. So metrica.
+public sealed record ItsDirecionadaDto(
+    bool Ativo, bool Habilitado, bool ConfiguracaoValida, bool PausadoFallback,
+    long CiclosObservados, long CiclosPausadosFallback, int VeiculosAcompanhados,
+    int EpisodiosAbertosSumiu, int EpisodiosAbertosSemSentido,
+    int EpisodiosElegiveis, int PontesPendentes, long DescartesOverflow,
+    long ConsultasHttp, long ConsultasEpisodio, long ConsultasControle,
+    long ConsultasMinutoAnterior, long ConsultasFallbackMinuto2,
+    int ConsultasUltimoMinuto, long RodadasSemOrcamento,
+    long NaoAchadoEpisodio, long NaoAchadoControle,
+    long ProviderIncompleto, long ProviderPending,
+    long FalhasHttp, long FalhasTimeout, long Falhas429,
+    long RegistrosBrutos, long RegistrosAposDedupe, long DuplicadosDescartados,
+    long RegistrosOutroVeiculo, long RegistrosInvalidos,
+    long PosicaoFornecedorZirix, long PosicaoFornecedorConecta,
+    long PosicaoFornecedorOutro,
+    long SentidoZirixPresente, long SentidoZirixAusente,
+    long RouteConectaPresente, long TripConectaIgnorado,
+    long ServicoSn884Mapeado, long ServicoDivergente,
+    long GpsUtil, long GpsVelho, long GpsFuturo, long GpsIncoerente,
+    long AchadoNaoConfirmado, long AchadoInutil,
+    long PonteCorreta, long PonteErrada, long PonteErradaLinha,
+    long PonteErradaSentido, long PonteErradaProgresso,
+    long PonteErradaDistancia, long PonteSemRetorno,
+    long ControleIdAchado, long ControleGpsUtil,
+    long ControleDistanciaAte100m, long ControleDistancia101a300m,
+    long ControleDistancia301a1000m, long ControleDistanciaAcima1000m,
+    double ControleDistanciaSomaMetros,
+    long ControleAtrasoAte30s, long ControleAtraso31a90s,
+    long ControleAtrasoAcima90s, double ControleAtrasoSomaSegundos,
+    long ControleSentidoConfere, long ControleSentidoDivergue,
+    long ControleSentidoAusente,
+    DateTimeOffset? UltimaConsultaEm, DateTimeOffset? UltimoCicloEm,
+    IReadOnlyList<ItsDirecionadaEstratoDto> Estratos,
+    IReadOnlyDictionary<string, long> ProvidersStatus)
+{
+    public static ItsDirecionadaDto De(ItsDirecionadaShadowEstado e) => new(
+        e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.PausadoFallback,
+        e.CiclosObservados, e.CiclosPausadosFallback, e.VeiculosAcompanhados,
+        e.EpisodiosAbertosSumiu, e.EpisodiosAbertosSemSentido,
+        e.EpisodiosElegiveis, e.PontesPendentes, e.DescartesOverflow,
+        e.ConsultasHttp, e.ConsultasEpisodio, e.ConsultasControle,
+        e.ConsultasMinutoAnterior, e.ConsultasFallbackMinuto2,
+        e.ConsultasUltimoMinuto, e.RodadasSemOrcamento,
+        e.NaoAchadoEpisodio, e.NaoAchadoControle,
+        e.ProviderIncompleto, e.ProviderPending,
+        e.FalhasHttp, e.FalhasTimeout, e.Falhas429,
+        e.RegistrosBrutos, e.RegistrosAposDedupe, e.DuplicadosDescartados,
+        e.RegistrosOutroVeiculo, e.RegistrosInvalidos,
+        e.PosicaoFornecedorZirix, e.PosicaoFornecedorConecta,
+        e.PosicaoFornecedorOutro,
+        e.SentidoZirixPresente, e.SentidoZirixAusente,
+        e.RouteConectaPresente, e.TripConectaIgnorado,
+        e.ServicoSn884Mapeado, e.ServicoDivergente,
+        e.GpsUtil, e.GpsVelho, e.GpsFuturo, e.GpsIncoerente,
+        e.AchadoNaoConfirmado, e.AchadoInutil,
+        e.PonteCorreta, e.PonteErrada, e.PonteErradaLinha,
+        e.PonteErradaSentido, e.PonteErradaProgresso,
+        e.PonteErradaDistancia, e.PonteSemRetorno,
+        e.ControleIdAchado, e.ControleGpsUtil,
+        e.ControleDistanciaAte100m, e.ControleDistancia101a300m,
+        e.ControleDistancia301a1000m, e.ControleDistanciaAcima1000m,
+        e.ControleDistanciaSomaMetros,
+        e.ControleAtrasoAte30s, e.ControleAtraso31a90s,
+        e.ControleAtrasoAcima90s, e.ControleAtrasoSomaSegundos,
+        e.ControleSentidoConfere, e.ControleSentidoDivergue,
+        e.ControleSentidoAusente, e.UltimaConsultaEm, e.UltimoCicloEm,
+        e.Estratos.Select(x => new ItsDirecionadaEstratoDto(
+            x.Tipo, x.Faixa, x.Elegiveis, x.Consultados)).ToArray(),
+        e.ProvidersStatus);
+}
+
+public sealed record ItsDirecionadaEstratoDto(
+    string Tipo, string Faixa, long Elegiveis, long Consultados);
 
 // Coleta automatica: worker consultando paradas em rotacao sozinho, sem
 // depender de usuario abrindo parada no app.

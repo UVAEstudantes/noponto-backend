@@ -649,6 +649,19 @@ if (memoriaVeiculoOptions.Enabled && !memoriaVeiculoOptions.Valid())
 }
 builder.Services.AddSingleton(memoriaVeiculoOptions);
 builder.Services.AddSingleton<MemoriaVeiculoShadowService>();
+// ITS direcionada em sombra: mesma regra, configuracao invalida desliga a
+// medicao, nunca a API. Desligada por padrao (ItsDirecionadaShadow:Enabled).
+var itsDirecionadaOptions = builder.Configuration.GetSection("ItsDirecionadaShadow").Get<ItsDirecionadaShadowOptions>() ?? new();
+if (itsDirecionadaOptions.Enabled && !itsDirecionadaOptions.Valid())
+{
+    Console.Error.WriteLine("ItsDirecionadaShadow disabled: invalid limits/configuration.");
+    itsDirecionadaOptions.ConfiguracaoInvalida = true;
+    itsDirecionadaOptions.Enabled = false;
+}
+builder.Services.AddSingleton(itsDirecionadaOptions);
+builder.Services.AddSingleton<IItsDirecionadaClient, ItsDirecionadaClient>();
+builder.Services.AddSingleton<ItsDirecionadaShadowService>();
+builder.Services.AddHostedService<ItsDirecionadaShadowWorker>();
 builder.Services.AddSingleton<EtaShadowRepository>();
 // Frequencia observada em sombra: coleta ligada por padrao, so agregado
 // de passagens/intervalos; configuracao invalida desliga a coleta, nunca

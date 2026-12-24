@@ -48,6 +48,7 @@ public sealed class GpsPollingService : BackgroundService
     private readonly HistoricalEtaShadow? _historicalEtaShadow;
     private readonly EtaShadowService? _etaShadow;
     private readonly MemoriaVeiculoShadowService? _memoriaVeiculo;
+    private readonly ItsDirecionadaShadowService? _itsDirecionada;
     private long _ultimoErroSamplingLogUnixMinute = long.MinValue;
 
     public GpsPollingService(
@@ -76,7 +77,8 @@ public sealed class GpsPollingService : BackgroundService
         IOptions<PhysicalEtaOptions>? physicalEtaOptions = null,
         HistoricalEtaShadow? historicalEtaShadow = null, AdaptiveEtaShadowWorker? adaptiveShadow = null,
         TransportSourceHealth? health = null, EtaShadowService? etaShadow = null,
-        MemoriaVeiculoShadowService? memoriaVeiculo = null, VltItsGpsSource? vltSource = null)
+        MemoriaVeiculoShadowService? memoriaVeiculo = null, VltItsGpsSource? vltSource = null,
+        ItsDirecionadaShadowService? itsDirecionada = null)
     {
         _snapshotSppo = snapshotSppo;
         _cache = cache;
@@ -111,6 +113,7 @@ public sealed class GpsPollingService : BackgroundService
         _historicalEtaShadow = historicalEtaShadow;
         _etaShadow = etaShadow;
         _memoriaVeiculo = memoriaVeiculo;
+        _itsDirecionada = itsDirecionada;
         _adaptiveShadow = adaptiveShadow;
         _health = health;
         _vltSource = vltSource;
@@ -503,6 +506,9 @@ public sealed class GpsPollingService : BackgroundService
                 resultadosEnriquecidos.Count(x => x.SentidoId is null || x.SentidoId == Guid.Empty)));
             _memoriaVeiculo?.ObservarCiclo(resultadosEnriquecidos, agora);
         } catch { }
+        // Sombra ITS direcionada: so observa o ciclo, nunca altera o
+        // operacional; a consulta em si roda no worker dela, fora daqui.
+        try { _itsDirecionada?.ObservarCiclo(resultadosEnriquecidos, agora); } catch { }
         performance.MatchingDiagnostics.EnrichmentComplete = true;
 
         await RegistrarDiagnosticosEstruturaisAsync(resultadosEnriquecidos, ct);

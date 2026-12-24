@@ -15,3 +15,4 @@ sobrescrever as anteriores. Este índice resume cada dia em uma linha.
 - [2026-12-21](2026-12-21.md) — migration automática no deploy, área admin de estrutura/tarifas, régua honesta, memória do veículo em sombra e trechos/candidato do ETA.
 - [2026-12-22](2026-12-22.md) — data do lote de importação normalizada para UTC, trecho do problema derivado do desenho da versão e recálculo POI-parada com pré-filtro geometry.
 - [2026-12-23](2026-12-23.md) — velocidade derivada do VLT para ETA e Radar.
+- [2026-12-24](2026-12-24.md) — ITS direcionada em sombra para ônibus (episódio sumiu/sem sentido, controle pareado e ponte julgada no retorno do GTFS).
