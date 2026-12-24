@@ -110,10 +110,12 @@ public sealed class MemoriaVeiculoShadowTests
         var servico = Servico();
         servico.ObservarPresencaBruta([Posicao(SentidoA)], Agora);
         servico.ObservarFunil(new ContinuidadeFunil(10, 9, 1, 2, 1, 4, 1));
-        servico.ObservarCiclo([Posicao(SentidoA, progresso: 0.99)], Agora);
-        servico.ObservarCiclo([Posicao(null, gps: Agora.AddSeconds(60))],
+        servico.ObservarCiclo([Posicao(SentidoA, progresso: 0.99),
+            Posicao(SentidoA, veiculo: "B58148")], Agora);
+        servico.ObservarCiclo([Posicao(null, veiculo: "B58148", gps: Agora.AddSeconds(60))],
             Agora.AddSeconds(60));
-        servico.ObservarCiclo([Posicao(SentidoB, gps: Agora.AddSeconds(120))],
+        servico.ObservarCiclo([Posicao(SentidoB, gps: Agora.AddSeconds(120)),
+            Posicao(SentidoB, veiculo: "B58148", gps: Agora.AddSeconds(120))],
             Agora.AddSeconds(120));
         var estado = servico.Estado(Agora.AddSeconds(120));
         Assert.Equal(10, estado.Funil!.EntradaBruta);
