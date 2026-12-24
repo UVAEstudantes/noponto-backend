@@ -2168,12 +2168,22 @@ namespace NoPonto.Migrations
                     b.Property<int?>("BateriaPercentual")
                         .HasColumnType("integer");
 
+                    b.Property<string>("Categoria")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<string>("Contexto")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<string>("ContextoEstruturado")
+                        .HasColumnType("jsonb");
+
                     b.Property<DateTimeOffset>("CriadoEm")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Diagnostico")
+                        .HasColumnType("jsonb");
 
                     b.Property<double?>("EscalaFonte")
                         .HasColumnType("double precision");
@@ -2189,8 +2199,24 @@ namespace NoPonto.Migrations
                         .HasMaxLength(4000)
                         .HasColumnType("character varying(4000)");
 
+                    b.Property<string>("Frequencia")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("Impacto")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<Guid?>("InstalacaoId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("LinhaCodigoContexto")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("ModalContexto")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<string>("ModeloAparelho")
                         .HasMaxLength(80)
@@ -2199,6 +2225,16 @@ namespace NoPonto.Migrations
                     b.Property<bool?>("ModoEconomiaBateria")
                         .HasColumnType("boolean");
 
+                    b.Property<int?>("Nota")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("NotaInterna")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("OcorridoEm")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("PermissaoNotificacao")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
@@ -2206,6 +2242,17 @@ namespace NoPonto.Migrations
                     b.Property<string>("Plataforma")
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");
+
+                    b.Property<string>("Prioridade")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("media");
+
+                    b.Property<string>("Quando")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
 
                     b.Property<DateTimeOffset?>("RespondidoEm")
                         .HasColumnType("timestamp with time zone");
@@ -2217,6 +2264,9 @@ namespace NoPonto.Migrations
                     b.Property<string>("TamanhoTela")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
+
+                    b.Property<string>("Tags")
+                        .HasColumnType("jsonb");
 
                     b.Property<string>("Tema")
                         .HasMaxLength(10)
@@ -2259,12 +2309,121 @@ namespace NoPonto.Migrations
 
                     b.HasIndex("Estado", "CriadoEm");
 
+                    b.HasIndex("InstalacaoId", "CriadoEm");
+
+                    b.HasIndex("Categoria", "CriadoEm");
+
+                    b.HasIndex("Prioridade", "Estado", "CriadoEm");
+
                     b.ToTable("Reportes", null, t =>
                         {
                             t.HasCheckConstraint("CK_Reportes_Estado", "\"Estado\" IN ('novo','lido','resolvido')");
 
-                            t.HasCheckConstraint("CK_Reportes_Tipo", "\"Tipo\" IN ('problema','sugestao','outro')");
+                            t.HasCheckConstraint("CK_Reportes_Tipo", "\"Tipo\" IN ('problema','sugestao','pergunta','linha_faltando','outro')");
+
+                            t.HasCheckConstraint("CK_Reportes_Categoria", "\"Categoria\" IS NULL OR \"Categoria\" IN ('horario_eta','veiculo_nao_passou','parada_linha_errada','tarifa_pagamento','radar_notificacao','mapa','travou_fechou','linha_faltando','parada_faltando','informacao_errada','duvida_uso','melhoria','nova_funcao','outro')");
+
+                            t.HasCheckConstraint("CK_Reportes_Quando", "\"Quando\" IS NULL OR \"Quando\" IN ('agora','hoje','outro_dia')");
+
+                            t.HasCheckConstraint("CK_Reportes_Frequencia", "\"Frequencia\" IS NULL OR \"Frequencia\" IN ('uma_vez','as_vezes','sempre')");
+
+                            t.HasCheckConstraint("CK_Reportes_Impacto", "\"Impacto\" IS NULL OR \"Impacto\" IN ('impede','atrapalha','detalhe')");
+
+                            t.HasCheckConstraint("CK_Reportes_Nota", "\"Nota\" IS NULL OR (\"Nota\" >= 1 AND \"Nota\" <= 5)");
+
+                            t.HasCheckConstraint("CK_Reportes_Prioridade", "\"Prioridade\" IN ('baixa','media','alta')");
+
+                            t.HasCheckConstraint("CK_Reportes_Diagnostico", "\"Diagnostico\" IS NULL OR jsonb_typeof(\"Diagnostico\") = 'object'");
+
+                            t.HasCheckConstraint("CK_Reportes_ContextoEstruturado", "\"ContextoEstruturado\" IS NULL OR jsonb_typeof(\"ContextoEstruturado\") = 'object'");
+
+                            t.HasCheckConstraint("CK_Reportes_Tags", "\"Tags\" IS NULL OR jsonb_typeof(\"Tags\") = 'array'");
                         });
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ReporteHistorico", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Detalhe")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("ReporteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("TipoEvento")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReporteId", "CriadoEm");
+
+                    b.ToTable("ReporteHistorico", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ReporteHistorico_TipoEvento", "\"TipoEvento\" IN ('criacao','estado','resposta','triagem','complemento')");
+                        });
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ReporteMensagem", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Autor")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<Guid?>("ChaveIdempotencia")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ReporteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Texto")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReporteId", "CriadoEm");
+
+                    b.HasIndex("ReporteId", "ChaveIdempotencia")
+                        .IsUnique();
+
+                    b.ToTable("ReporteMensagens", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ReporteMensagens_Autor", "\"Autor\" IN ('usuario','equipe')");
+                        });
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ReporteTambemAconteceu", b =>
+                {
+                    b.Property<Guid>("ReporteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("InstalacaoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("ReporteId", "InstalacaoId");
+
+                    b.ToTable("ReporteTambemAconteceu", (string)null);
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.SemaforoTrecho", b =>
@@ -3030,6 +3189,33 @@ namespace NoPonto.Migrations
                     b.HasOne("NoPonto.Domain.Entities.RailScheduledRun", null)
                         .WithMany()
                         .HasForeignKey("ScheduledRunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ReporteHistorico", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.Reporte", null)
+                        .WithMany()
+                        .HasForeignKey("ReporteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ReporteMensagem", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.Reporte", null)
+                        .WithMany()
+                        .HasForeignKey("ReporteId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ReporteTambemAconteceu", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.Reporte", null)
+                        .WithMany()
+                        .HasForeignKey("ReporteId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

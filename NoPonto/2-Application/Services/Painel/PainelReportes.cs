@@ -1,15 +1,19 @@
 using System.Globalization;
 using System.Text;
+using NoPonto.Application.Reportes;
 
 namespace NoPonto.Application.Painel;
 
 // Projecao minima do reporte para estatistica, sem texto nem identificacao.
+// Diagnostico entra so para extrair canal/update do OTA.
 public sealed record ReporteResumo(
     string Tipo, string Estado, string? Plataforma, string? VersaoApp,
-    DateTimeOffset CriadoEm, DateTimeOffset? RespondidoEm);
+    DateTimeOffset CriadoEm, DateTimeOffset? RespondidoEm,
+    string? Categoria = null, string? Diagnostico = null);
 
 public sealed record ReportesDiaDto(
-    string Dia, int Total, int Problema, int Sugestao, int Outro);
+    string Dia, int Total, int Problema, int Sugestao, int Outro,
+    int Pergunta = 0, int LinhaFaltando = 0);
 
 public sealed record ReportesEstatisticasDto(
     DateTimeOffset GeradoEm, int Dias, int Total, int Novos, int Lidos,
@@ -18,14 +22,18 @@ public sealed record ReportesEstatisticasDto(
     IReadOnlyList<ChaveTotalDto> PorEstado,
     IReadOnlyList<ChaveTotalDto> PorPlataforma,
     IReadOnlyList<ChaveTotalDto> PorVersao,
-    IReadOnlyList<ReportesDiaDto> PorDia);
+    IReadOnlyList<ReportesDiaDto> PorDia,
+    IReadOnlyList<ChaveTotalDto>? PorCategoria = null,
+    IReadOnlyList<ChaveTotalDto>? PorCanalOta = null,
+    IReadOnlyList<ChaveTotalDto>? PorUpdateOta = null);
 
 public static class PainelReportes
 {
     private static readonly TimeZoneInfo FusoRio =
         TimeZoneInfo.FindSystemTimeZoneById("America/Sao_Paulo");
 
-    private static readonly string[] Tipos = ["problema", "sugestao", "outro"];
+    private static readonly string[] Tipos =
+        ["problema", "sugestao", "pergunta", "linha_faltando", "outro"];
     private static readonly string[] Estados = ["novo", "lido", "resolvido"];
 
     // Janela dos ultimos dias corridos no horario do Rio, incluindo hoje.
@@ -49,6 +57,9 @@ public static class PainelReportes
         var desde = DesdeUtc(dias, agora);
         var janela = reportes.Where(r => r.CriadoEm >= desde).ToArray();
         var respondidos = janela.Where(r => r.RespondidoEm is not null).ToArray();
+        var diagnosticos = janela
+            .Select(r => ReportesFormulario.ResumoDiagnostico(r.Diagnostico))
+            .ToArray();
 
         return new ReportesEstatisticasDto(
             agora, dias, janela.Length,
@@ -62,14 +73,26 @@ public static class PainelReportes
             Canonico(janela.Select(Estado), Estados),
             PainelInstalacoes.PorChave(janela.Select(r => r.Plataforma)),
             PainelInstalacoes.PorChave(janela.Select(r => r.VersaoApp)),
-            PorDia(janela, dias, agora));
+            PorDia(janela, dias, agora),
+            // Categoria canonica completa, mesmo zerada; reporte antigo sem
+            // categoria conta como nao informado.
+            Canonico(
+                janela.Select(r => ReportesFormulario.Normalizar(r.Categoria)
+                    ?? PainelInstalacoes.NaoInformado),
+                ReportesFormulario.CategoriasValidas),
+            PainelInstalacoes.PorChave(diagnosticos.Select(d => d.CanalOta)),
+            PainelInstalacoes.PorChave(diagnosticos.Select(d => d.UpdateIdOta)));
     }
 
-    // Tipos reais do app: problema, sugestao e outro. Variantes com acento,
-    // caixa ou texto livre caem no tipo mais proximo.
+    // Tipos reais do app: problema, sugestao, pergunta, linha_faltando e
+    // outro. Variantes com acento, caixa ou texto livre caem no tipo mais
+    // proximo.
     internal static string Tipo(ReporteResumo reporte)
     {
         var tipo = SemAcento(reporte.Tipo.Trim().ToLowerInvariant());
+        if (tipo.Contains("linha_faltando") || tipo.Contains("linha faltando"))
+            return "linha_faltando";
+        if (tipo.Contains("pergunt") || tipo.Contains("duvida")) return "pergunta";
         if (tipo.Contains("sugest")) return "sugestao";
         if (tipo.Contains("problem") || tipo.Contains("bug")
             || tipo.Contains("erro")) return "problema";
@@ -121,7 +144,9 @@ public static class PainelReportes
                     doDia.Length,
                     doDia.Count(r => Tipo(r) == "problema"),
                     doDia.Count(r => Tipo(r) == "sugestao"),
-                    doDia.Count(r => Tipo(r) == "outro"));
+                    doDia.Count(r => Tipo(r) == "outro"),
+                    doDia.Count(r => Tipo(r) == "pergunta"),
+                    doDia.Count(r => Tipo(r) == "linha_faltando"));
             })
             .ToArray();
     }

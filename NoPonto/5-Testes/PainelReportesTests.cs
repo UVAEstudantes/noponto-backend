@@ -40,6 +40,8 @@ public sealed class PainelReportesTests
         Assert.Equal(18, foto.TempoRespostaMedioHoras);
         Assert.Equal(
             [new ChaveTotalDto("problema", 2), new ChaveTotalDto("sugestao", 1),
+             new ChaveTotalDto("pergunta", 0),
+             new ChaveTotalDto("linha_faltando", 0),
              new ChaveTotalDto("outro", 1)],
             foto.PorTipo);
         Assert.Equal(

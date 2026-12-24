@@ -14,3 +14,4 @@
 # do repositorio. Migration destrutiva continua pedindo desenho em etapas:
 # primeiro a versao que adiciona e para de usar, depois a que remove.
 20261221170408_AtivacaoTestePadrao # unico DROP e o check de ator da auditoria, recriado mais largo para aceitar 'sistema' (expiracao automatica); colunas, indices e FKs novos sao aditivos e a API anterior ignora todos eles, rollback de imagem seguro
+20261224190000_ReportesFeedback # unicos DROP sao checks recriados mais largos ou novos (tipo ganha pergunta/linha_faltando); colunas anulaveis ou com padrao, indices e tabelas novas sao aditivos e a API anterior ignora todos eles, rollback de imagem seguro

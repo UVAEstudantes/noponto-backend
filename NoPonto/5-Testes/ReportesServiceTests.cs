@@ -25,10 +25,10 @@ public sealed class ReportesServiceTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    public void ValidacaoRejeitaTituloVazio(string? titulo)
+    public void ValidacaoAceitaTituloVazioGeradoNoServidor(string? titulo)
     {
         var pedido = new CriarReporteRequest(null, titulo, "Descricao", null, null, null);
-        Assert.NotEmpty(ReportesService.Validar(pedido));
+        Assert.Empty(ReportesService.Validar(pedido));
     }
 
     [Theory]
@@ -59,11 +59,13 @@ public sealed class ReportesServiceTests
     [Theory]
     [InlineData("problema", true)]
     [InlineData("SUGESTAO", true)]
+    [InlineData("pergunta", true)]
+    [InlineData("linha_faltando", true)]
     [InlineData(" outro ", true)]
     [InlineData("elogio", false)]
     [InlineData("", false)]
     [InlineData(null, false)]
-    public void TipoValidoSomenteOsTres(string? tipo, bool esperado) =>
+    public void TipoValidoSomenteOsCinco(string? tipo, bool esperado) =>
         Assert.Equal(esperado, ReportesService.TipoValido(tipo));
 
     [Fact]
