@@ -249,6 +249,9 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
         else if (!comSentido && episodio.HerancaSentido is null
                  && sentidoAnterior is { } confirmado
                  && episodio.Sentido is { } campo
+                 && !episodio.TerminalCandidato
+                 && (episodio.Linha is null || string.Equals(episodio.Linha.Valor,
+                     posicao.CodigoLinha, StringComparison.OrdinalIgnoreCase))
                  && agora - campo.ConfirmadoEm <= TimeSpan.FromSeconds(180))
         {
             // Simulacao apenas: nao publica, nao alimenta ETA/Radar/frequencia.
@@ -256,7 +259,7 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
             episodio.HerancaDesde = agora;
             _herancaSimulada++;
         }
-        if (posicao.PosicaoNaRota is >= 0.95 && comSentido
+        if (posicao.PosicaoNaRota is >= 0.98 && !string.Equals(posicao.TopologiaPadrao, "CIRCULAR", StringComparison.OrdinalIgnoreCase) && comSentido
             && !episodio.TerminalCandidato)
         {
             episodio.TerminalCandidato = true;
