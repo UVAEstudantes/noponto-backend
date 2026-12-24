@@ -1,3 +1,4 @@
+using NoPonto.API.Controllers;
 using NoPonto.Application.GPS;
 using Xunit;
 
@@ -80,5 +81,36 @@ public sealed class ItsPonteFiltroSeguroTests
         Assert.Equal(ItsPonteRecusa.Gps,
             ItsPonteFiltroSeguro.Avaliar(
                 Candidata(gpsItsSegundos: 100, agoraSegundos: 80)));
+    }
+
+    [Fact]
+    public void DtoSegueContratoDoPainelComPercentuais()
+    {
+        // Contrato adm PR #49: total/acertou/divergiu/semRetorno/
+        // outroSentido/outraLinha/progressoRegressivo/erradaDistancia e
+        // percentuais derivados dos mesmos contadores.
+        var dto = ItsPonteSeguraDto.De(new ItsPonteSeguraEstado(
+            Avaliadas: 10, Seguras: 6, RecusadaLinha: 0,
+            RecusadaSentido: 2, RecusadaProgresso: 1, RecusadaGps: 1,
+            Pendentes: 0, Correta: 4, Errada: 1, ErradaLinha: 0,
+            ErradaSentido: 1, ErradaProgresso: 0, ErradaDistancia: 0,
+            SemRetorno: 1));
+        Assert.Equal(6, dto.Total);
+        Assert.Equal(4, dto.Acertou);
+        Assert.Equal(1, dto.Divergiu);
+        Assert.Equal(1, dto.SemRetorno);
+        Assert.Equal(1, dto.OutroSentido);
+        Assert.Equal(0, dto.OutraLinha);
+        Assert.Equal(0, dto.ProgressoRegressivo);
+        Assert.Equal(0, dto.ErradaDistancia);
+        Assert.Equal(20, dto.DivergenciaPercentual);
+        Assert.Equal(16.67, dto.SemRetornoPercentual);
+        Assert.Equal(60, dto.CoberturaPercentual);
+        // Sem base, percentual nulo em vez de zero enganoso.
+        var vazio = ItsPonteSeguraDto.De(new ItsPonteSeguraEstado(
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0));
+        Assert.Null(vazio.DivergenciaPercentual);
+        Assert.Null(vazio.SemRetornoPercentual);
+        Assert.Null(vazio.CoberturaPercentual);
     }
 }
