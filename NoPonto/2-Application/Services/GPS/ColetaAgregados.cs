@@ -269,6 +269,25 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
             ["ponte_errada_progresso"] = e.PonteErradaProgresso,
             ["ponte_errada_distancia"] = e.PonteErradaDistancia,
             ["ponte_sem_retorno"] = e.PonteSemRetorno,
+            ["ponte_segura_avaliadas"] = e.PonteSegura?.Avaliadas ?? 0,
+            ["ponte_segura"] = e.PonteSegura?.Seguras ?? 0,
+            ["ponte_segura_recusada_linha"] =
+                e.PonteSegura?.RecusadaLinha ?? 0,
+            ["ponte_segura_recusada_sentido"] =
+                e.PonteSegura?.RecusadaSentido ?? 0,
+            ["ponte_segura_recusada_progresso"] =
+                e.PonteSegura?.RecusadaProgresso ?? 0,
+            ["ponte_segura_recusada_gps"] = e.PonteSegura?.RecusadaGps ?? 0,
+            ["ponte_segura_correta"] = e.PonteSegura?.Correta ?? 0,
+            ["ponte_segura_errada"] = e.PonteSegura?.Errada ?? 0,
+            ["ponte_segura_errada_linha"] = e.PonteSegura?.ErradaLinha ?? 0,
+            ["ponte_segura_errada_sentido"] =
+                e.PonteSegura?.ErradaSentido ?? 0,
+            ["ponte_segura_errada_progresso"] =
+                e.PonteSegura?.ErradaProgresso ?? 0,
+            ["ponte_segura_errada_distancia"] =
+                e.PonteSegura?.ErradaDistancia ?? 0,
+            ["ponte_segura_sem_retorno"] = e.PonteSegura?.SemRetorno ?? 0,
             ["controle_id_achado"] = e.ControleIdAchado,
             ["controle_gps_util"] = e.ControleGpsUtil,
             ["controle_distancia_ate_100m"] = e.ControleDistanciaAte100m,
@@ -310,6 +329,7 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
         ["episodios_abertos_sem_sentido"] = e.EpisodiosAbertosSemSentido,
         ["episodios_elegiveis"] = e.EpisodiosElegiveis,
         ["pontes_pendentes"] = e.PontesPendentes,
+        ["ponte_segura_pendentes"] = e.PonteSegura?.Pendentes ?? 0,
         ["consultas_ultimo_minuto"] = e.ConsultasUltimoMinuto,
         // Maximo 1 na hora = houve pausa por fallback naquela hora.
         ["pausado_fallback"] = e.PausadoFallback ? 1 : 0,

@@ -56,7 +56,9 @@
     "NoPonto.Tests.ReportesServiceTests",
     "NoPonto.Tests.ReportesDiscordTests",
     "NoPonto.Tests.PainelReportesTests",
-    "NoPonto.Tests.ReportesFeedbackTests"
+    "NoPonto.Tests.ReportesFeedbackTests",
+    "NoPonto.Tests.ItsDirecionadaShadowTests",
+    "NoPonto.Tests.ItsPonteFiltroSeguroTests"
   ],
   "excluded_methods": [
     "NoPonto.Tests.GpsMatchingDiagnosticsTests.DeterministicAggregationReplay_MeasuresIncrementalCostOnly"

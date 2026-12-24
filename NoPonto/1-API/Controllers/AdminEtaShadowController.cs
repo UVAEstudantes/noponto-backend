@@ -601,7 +601,22 @@ public sealed record ContinuidadeJanelasDto(
         Valor(c, "controle_sentido_divergue"),
         Valor(c, "controle_sentido_ausente"),
         atualizadoEm, atualizadoEm,
-        EstratosAcumulados(c), ProvidersAcumulados(c));
+        EstratosAcumulados(c), ProvidersAcumulados(c),
+        PonteSegura: new ItsPonteSeguraDto(
+            Valor(c, "ponte_segura_avaliadas"), Valor(c, "ponte_segura"),
+            Valor(c, "ponte_segura_recusada_linha"),
+            Valor(c, "ponte_segura_recusada_sentido"),
+            Valor(c, "ponte_segura_recusada_progresso"),
+            Valor(c, "ponte_segura_recusada_gps"),
+            // Pendente e instantaneo: no acumulado vai zerado, como os
+            // demais medidores; o retrato de agora e so do processo.
+            0, Valor(c, "ponte_segura_correta"),
+            Valor(c, "ponte_segura_errada"),
+            Valor(c, "ponte_segura_errada_linha"),
+            Valor(c, "ponte_segura_errada_sentido"),
+            Valor(c, "ponte_segura_errada_progresso"),
+            Valor(c, "ponte_segura_errada_distancia"),
+            Valor(c, "ponte_segura_sem_retorno")));
 
     private static IReadOnlyList<ItsDirecionadaEstratoDto> EstratosAcumulados(
         IReadOnlyDictionary<string, long> c)
@@ -725,7 +740,9 @@ public sealed record ItsDirecionadaDto(
     long ControleSentidoAusente,
     DateTimeOffset? UltimaConsultaEm, DateTimeOffset? UltimoCicloEm,
     IReadOnlyList<ItsDirecionadaEstratoDto> Estratos,
-    IReadOnlyDictionary<string, long> ProvidersStatus)
+    IReadOnlyDictionary<string, long> ProvidersStatus,
+    // Subgrupo seguro da ponte, aditivo; nulo so em payload antigo.
+    ItsPonteSeguraDto? PonteSegura = null)
 {
     public static ItsDirecionadaDto De(ItsDirecionadaShadowEstado e) => new(
         e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.PausadoFallback,
@@ -760,7 +777,28 @@ public sealed record ItsDirecionadaDto(
         e.ControleSentidoAusente, e.UltimaConsultaEm, e.UltimoCicloEm,
         e.Estratos.Select(x => new ItsDirecionadaEstratoDto(
             x.Tipo, x.Faixa, x.Elegiveis, x.Consultados)).ToArray(),
-        e.ProvidersStatus);
+        e.ProvidersStatus,
+        e.PonteSegura is null ? null : ItsPonteSeguraDto.De(e.PonteSegura));
+}
+
+// Subgrupo seguro da ponte ITS: mesma linha, mesmo sentido, progresso
+// coerente/avancando e GPS novo, avaliado na consulta. Correta/errada/
+// sem retorno sao o julgamento desse recorte no retorno do GTFS; as
+// recusadas mostram onde o funil perde. So metrica, nada e exibido.
+public sealed record ItsPonteSeguraDto(
+    long Avaliadas, long Seguras,
+    long RecusadaLinha, long RecusadaSentido,
+    long RecusadaProgresso, long RecusadaGps,
+    int Pendentes, long Correta, long Errada,
+    long ErradaLinha, long ErradaSentido,
+    long ErradaProgresso, long ErradaDistancia,
+    long SemRetorno)
+{
+    public static ItsPonteSeguraDto De(ItsPonteSeguraEstado e) => new(
+        e.Avaliadas, e.Seguras, e.RecusadaLinha, e.RecusadaSentido,
+        e.RecusadaProgresso, e.RecusadaGps, e.Pendentes, e.Correta,
+        e.Errada, e.ErradaLinha, e.ErradaSentido, e.ErradaProgresso,
+        e.ErradaDistancia, e.SemRetorno);
 }
 
 public sealed record ItsDirecionadaEstratoDto(
