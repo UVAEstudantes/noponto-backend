@@ -46,7 +46,9 @@ public sealed class ColetaAgregadosTests
             new Dictionary<string, long>
             {
                 ["zirix=ok"] = 18, ["conecta=pending"] = 2,
-            });
+            },
+            PonteSegura: new ItsPonteSeguraEstado(
+                10, 6, 0, 2, 1, 1, 2, 4, 1, 0, 1, 0, 0, 1));
 
     [Fact]
     public void PrimeiroFlushGravaAcumuladoNoBaldeDaHora()
@@ -75,6 +77,12 @@ public sealed class ColetaAgregadosTests
         Assert.Equal(8, its.Contadores["estrato_sem_sentido_acima_300_elegiveis"]);
         Assert.Equal(18, its.Contadores["provider_zirix_ok"]);
         Assert.Equal(2, its.Medidores["pontes_pendentes"]);
+        Assert.Equal(6, its.Contadores["ponte_segura"]);
+        Assert.Equal(4, its.Contadores["ponte_segura_correta"]);
+        Assert.Equal(1, its.Contadores["ponte_segura_errada"]);
+        Assert.Equal(1, its.Contadores["ponte_segura_sem_retorno"]);
+        Assert.Equal(2, its.Contadores["ponte_segura_recusada_sentido"]);
+        Assert.Equal(2, its.Medidores["ponte_segura_pendentes"]);
         Assert.Equal(0, its.Medidores["pausado_fallback"]);
     }
 

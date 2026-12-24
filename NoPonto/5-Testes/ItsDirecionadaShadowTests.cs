@@ -369,4 +369,86 @@ public sealed class ItsDirecionadaShadowTests
         Assert.Equal("884", ItsDirecionadaShadowService.MapearServico("SN884"));
         Assert.Equal("838", ItsDirecionadaShadowService.MapearServico("838"));
     }
+
+    private async Task<ItsDirecionadaShadowService> PonteSeguraPendente(
+        string sentidoIts = "ida")
+    {
+        var cliente = new ClienteFake();
+        var consultaEm = Agora.AddSeconds(80);
+        cliente.Respostas.Enqueue(Resposta(
+        [
+            Registro("D86227", "zirix", consultaEm.AddSeconds(-20),
+                sentido: sentidoIts, lat: -22.9010),
+        ]));
+        var servico = Servico(cliente);
+        Sumir(servico);
+        await servico.ExecutarRodadaAsync(consultaEm);
+        return servico;
+    }
+
+    [Fact]
+    public async Task PonteSeguraContaAparteEJulgadaNoRetorno()
+    {
+        var servico = await PonteSeguraPendente();
+        var estado = servico.Estado(Agora.AddSeconds(80));
+        Assert.Equal(1, estado.PonteSegura!.Avaliadas);
+        Assert.Equal(1, estado.PonteSegura.Seguras);
+        Assert.Equal(1, estado.PonteSegura.Pendentes);
+        Assert.Equal(0, estado.PonteSegura.Correta);
+        servico.ObservarCiclo(
+            [Posicao(SentidoA, gps: Agora.AddSeconds(140),
+                progresso: 0.45, lat: -22.9020)],
+            Agora.AddSeconds(140));
+        estado = servico.Estado(Agora.AddSeconds(140));
+        Assert.Equal(1, estado.PonteCorreta);
+        Assert.Equal(1, estado.PonteSegura!.Correta);
+        Assert.Equal(0, estado.PonteSegura.Errada);
+        Assert.Equal(0, estado.PonteSegura.Pendentes);
+    }
+
+    [Fact]
+    public async Task PonteSeguraErradaQuandoRetornoOutroSentido()
+    {
+        var servico = await PonteSeguraPendente();
+        servico.ObservarCiclo(
+            [Posicao(SentidoB, gps: Agora.AddSeconds(140),
+                progresso: 0.10, direction: "1", lat: -22.9020)],
+            Agora.AddSeconds(140));
+        var estado = servico.Estado(Agora.AddSeconds(140));
+        Assert.Equal(1, estado.PonteErrada);
+        Assert.Equal(1, estado.PonteSegura!.Errada);
+        Assert.Equal(1, estado.PonteSegura.ErradaSentido);
+        Assert.Equal(0, estado.PonteSegura.Correta);
+    }
+
+    [Fact]
+    public async Task SentidoItsDivergenteFicaForaDoSubgrupoSeguro()
+    {
+        var servico = await PonteSeguraPendente(sentidoIts: "volta");
+        var estado = servico.Estado(Agora.AddSeconds(80));
+        // A ponte geral existe; so o subgrupo seguro recusa.
+        Assert.Equal(1, estado.PontesPendentes);
+        Assert.Equal(1, estado.PonteSegura!.Avaliadas);
+        Assert.Equal(0, estado.PonteSegura.Seguras);
+        Assert.Equal(1, estado.PonteSegura.RecusadaSentido);
+        servico.ObservarCiclo(
+            [Posicao(SentidoB, gps: Agora.AddSeconds(140),
+                progresso: 0.10, direction: "1", lat: -22.9020)],
+            Agora.AddSeconds(140));
+        estado = servico.Estado(Agora.AddSeconds(140));
+        Assert.Equal(1, estado.PonteCorreta + estado.PonteErrada);
+        Assert.Equal(0, estado.PonteSegura!.Correta);
+        Assert.Equal(0, estado.PonteSegura.Errada);
+        Assert.Equal(0, estado.PonteSegura.SemRetorno);
+    }
+
+    [Fact]
+    public async Task PonteSeguraSemRetornoExpiraContada()
+    {
+        var servico = await PonteSeguraPendente();
+        var estado = servico.Estado(Agora.AddSeconds(80).AddMinutes(16));
+        Assert.Equal(1, estado.PonteSemRetorno);
+        Assert.Equal(1, estado.PonteSegura!.SemRetorno);
+        Assert.Equal(0, estado.PonteSegura.Pendentes);
+    }
 }

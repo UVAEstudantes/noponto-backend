@@ -105,7 +105,9 @@ public sealed record ItsDirecionadaShadowEstado(
     long ControleSentidoAusente,
     DateTimeOffset? UltimaConsultaEm, DateTimeOffset? UltimoCicloEm,
     IReadOnlyList<ItsDirecionadaEstratoEstado> Estratos,
-    IReadOnlyDictionary<string, long> ProvidersStatus);
+    IReadOnlyDictionary<string, long> ProvidersStatus,
+    // Subgrupo seguro da ponte (ItsPonteFiltroSeguro), aditivo.
+    ItsPonteSeguraEstado? PonteSegura = null);
 
 public sealed class ItsDirecionadaShadowService(
     ItsDirecionadaShadowOptions options,
@@ -124,6 +126,7 @@ public sealed class ItsDirecionadaShadowService(
         public double LongitudeIts;
         public DateTimeOffset GpsItsEm;
         public DateTimeOffset ConsultadaEm;
+        public bool Segura;
     }
 
     private sealed class Veiculo
@@ -194,6 +197,12 @@ public sealed class ItsDirecionadaShadowService(
     private long _atraso30, _atraso90, _atrasoMais;
     private double _atrasoSoma;
     private long _sentidoConfere, _sentidoDivergue, _sentidoControleAusente;
+    private long _seguraAvaliadas, _seguras;
+    private long _seguraRecusadaLinha, _seguraRecusadaSentido;
+    private long _seguraRecusadaProgresso, _seguraRecusadaGps;
+    private long _seguraCorreta, _seguraErrada, _seguraErradaLinha;
+    private long _seguraErradaSentido, _seguraErradaProgresso;
+    private long _seguraErradaDistancia, _seguraSemRetorno;
 
     public bool Ativo => options.Enabled && options.Valid()
         && !options.ConfiguracaoInvalida;
@@ -295,53 +304,49 @@ public sealed class ItsDirecionadaShadowService(
             > TimeSpan.FromMinutes(options.PonteExpiracaoMinutos))
         {
             _ponteSemRetorno++;
+            if (ponte.Segura) _seguraSemRetorno++;
             return;
         }
-        var errada = false;
-        if (!string.Equals(retorno.CodigoLinha?.Trim(), ponte.LinhaEsperada,
-                StringComparison.OrdinalIgnoreCase))
-        {
-            _ponteErradaLinha++;
-            errada = true;
-        }
+        var erradaLinha = !string.Equals(retorno.CodigoLinha?.Trim(),
+            ponte.LinhaEsperada, StringComparison.OrdinalIgnoreCase);
         var directionRetorno = DirectionTexto(
             retorno.ObservacaoEstrutural?.DirectionId);
+        var erradaSentido = false;
         if (ponte.SentidoIts is not null && directionRetorno is not null
             && ponte.SentidoIts != directionRetorno)
-        {
-            _ponteErradaSentido++;
-            errada = true;
-        }
+            erradaSentido = true;
         else if (ponte.SentidoIts is not null && ponte.DirectionAnterior is not null
             && ponte.SentidoAnteriorId is { } anterior
             && retorno.SentidoId is { } retornoSentido)
         {
             var esperadoMesmo = ponte.SentidoIts == ponte.DirectionAnterior;
             var retornoMesmo = retornoSentido == anterior;
-            if (esperadoMesmo != retornoMesmo)
-            {
-                _ponteErradaSentido++;
-                errada = true;
-            }
+            erradaSentido = esperadoMesmo != retornoMesmo;
         }
         var mesmoSentido = ponte.SentidoAnteriorId is { } ant
             && retorno.SentidoId == ant;
-        if (mesmoSentido && ponte.ProgressoAnterior is { } antes
-            && retorno.PosicaoNaRota is { } depois && depois < antes - 0.10)
-        {
-            _ponteErradaProgresso++;
-            errada = true;
-        }
+        var erradaProgresso = mesmoSentido
+            && ponte.ProgressoAnterior is { } antes
+            && retorno.PosicaoNaRota is { } depois && depois < antes - 0.10;
         var distancia = DistanciaMetros(ponte.LatitudeIts, ponte.LongitudeIts,
             retorno.Latitude, retorno.Longitude);
         var limite = 1000 + Math.Max(0, (agora - ponte.GpsItsEm).TotalSeconds) * 30;
-        if (distancia > limite)
-        {
-            _ponteErradaDistancia++;
-            errada = true;
-        }
+        var erradaDistancia = distancia > limite;
+        if (erradaLinha) _ponteErradaLinha++;
+        if (erradaSentido) _ponteErradaSentido++;
+        if (erradaProgresso) _ponteErradaProgresso++;
+        if (erradaDistancia) _ponteErradaDistancia++;
+        var errada = erradaLinha || erradaSentido || erradaProgresso
+            || erradaDistancia;
         if (errada) _ponteErrada++;
         else _ponteCorreta++;
+        if (!ponte.Segura) return;
+        if (erradaLinha) _seguraErradaLinha++;
+        if (erradaSentido) _seguraErradaSentido++;
+        if (erradaProgresso) _seguraErradaProgresso++;
+        if (erradaDistancia) _seguraErradaDistancia++;
+        if (errada) _seguraErrada++;
+        else _seguraCorreta++;
     }
 
     private void ContarElegiveis(DateTimeOffset agora)
@@ -390,6 +395,7 @@ public sealed class ItsDirecionadaShadowService(
             {
                 veiculo.PontePendente = null;
                 _ponteSemRetorno++;
+                if (ponte.Segura) _seguraSemRetorno++;
             }
             if (!veiculo.Presente
                 && agora - veiculo.UltimaPresencaEm
@@ -520,6 +526,25 @@ public sealed class ItsDirecionadaShadowService(
             }
             // So ITS nao confirma nada: fica pendente do retorno do GTFS.
             _achadoNaoConfirmado++;
+            // Subgrupo seguro avaliado agora, sem saber o retorno: e o
+            // recorte que um dia poderia ser exibido, medido a parte.
+            var recusa = ItsPonteFiltroSeguro.Avaliar(new ItsPonteCandidata(
+                candidato.Linha, achado.ServicoMapeado,
+                candidato.DirectionTexto, candidato.SentidoId is not null,
+                achado.SentidoZirix, candidato.Progresso,
+                candidato.Latitude, candidato.Longitude,
+                candidato.TimestampGps,
+                achado.Latitude, achado.Longitude, achado.GpsEm, agora));
+            _seguraAvaliadas++;
+            switch (recusa)
+            {
+                case ItsPonteRecusa.Nenhuma: _seguras++; break;
+                case ItsPonteRecusa.Linha: _seguraRecusadaLinha++; break;
+                case ItsPonteRecusa.Sentido: _seguraRecusadaSentido++; break;
+                case ItsPonteRecusa.Progresso:
+                    _seguraRecusadaProgresso++; break;
+                case ItsPonteRecusa.Gps: _seguraRecusadaGps++; break;
+            }
             veiculo.PontePendente = new Ponte
             {
                 LinhaEsperada = candidato.Linha,
@@ -531,6 +556,7 @@ public sealed class ItsDirecionadaShadowService(
                 LongitudeIts = achado.Longitude,
                 GpsItsEm = achado.GpsEm,
                 ConsultadaEm = agora,
+                Segura = recusa == ItsPonteRecusa.Nenhuma,
             };
         }
     }
@@ -881,7 +907,16 @@ public sealed class ItsDirecionadaShadowService(
                         x.Key.Split('|')[0], x.Key.Split('|')[1],
                         x.Value.Elegiveis, x.Value.Consultados)).ToArray(),
                 new Dictionary<string, long>(_providersStatus,
-                    StringComparer.OrdinalIgnoreCase));
+                    StringComparer.OrdinalIgnoreCase),
+                new ItsPonteSeguraEstado(
+                    _seguraAvaliadas, _seguras, _seguraRecusadaLinha,
+                    _seguraRecusadaSentido, _seguraRecusadaProgresso,
+                    _seguraRecusadaGps,
+                    _veiculos.Values.Count(
+                        x => x.PontePendente is { Segura: true }),
+                    _seguraCorreta, _seguraErrada, _seguraErradaLinha,
+                    _seguraErradaSentido, _seguraErradaProgresso,
+                    _seguraErradaDistancia, _seguraSemRetorno));
         }
     }
 }
