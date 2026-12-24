@@ -105,10 +105,19 @@ public static class LimiteRequisicoes
         return app.UseForwardedHeaders(opcoes);
     }
 
-    private static bool EhEnvioReporte(HttpRequest request) =>
-        HttpMethods.IsPost(request.Method)
-        && string.Equals(request.Path.Value?.TrimEnd('/'), "/reportes",
-            StringComparison.OrdinalIgnoreCase);
+    // Escrita publica de reporte: criacao, complemento e "tambem
+    // aconteceu" dividem o mesmo teto por IP.
+    private static bool EhEnvioReporte(HttpRequest request)
+    {
+        if (!HttpMethods.IsPost(request.Method))
+            return false;
+        var rota = request.Path.Value?.TrimEnd('/') ?? string.Empty;
+        return string.Equals(rota, "/reportes", StringComparison.OrdinalIgnoreCase)
+            || (rota.StartsWith("/reportes/", StringComparison.OrdinalIgnoreCase)
+                && (rota.EndsWith("/complemento", StringComparison.OrdinalIgnoreCase)
+                    || rota.EndsWith("/tambem-aconteceu",
+                        StringComparison.OrdinalIgnoreCase)));
+    }
 
     private static int Positivo(string? valor, int padrao) =>
         int.TryParse(valor, out var numero) && numero > 0 ? numero : padrao;

@@ -37,7 +37,8 @@ public sealed class NotificadorReportesDiscord(
         try
         {
             var http = httpClients.CreateClient(ClientName);
-            using var resposta = await http.PostAsJsonAsync(destino, MontarPayload(reporte), ct);
+            using var resposta = await http.PostAsJsonAsync(
+                destino, MontarPayload(reporte, options.Value.AdminUrl), ct);
             if (!resposta.IsSuccessStatusCode)
                 logger?.LogWarning(
                     "Discord recusou o aviso do reporte {ReporteId}: HTTP {Status}.",
@@ -53,21 +54,39 @@ public sealed class NotificadorReportesDiscord(
     }
 
     // Payload do webhook: titulo do reporte em destaque com prefixo por
-    // tipo, descricao no corpo do embed e contexto em campos inline.
-    public static object MontarPayload(Reporte reporte)
+    // tipo, descricao no corpo do embed e o resumo para triar pelo
+    // celular: categoria, contexto, ultima tela e versao/OTA. O
+    // diagnostico completo fica no admin; com REPORTES__ADMINURL
+    // configurada, o titulo linka para o detalhe no painel.
+    public static object MontarPayload(Reporte reporte, string? adminUrl = null)
     {
         var (prefixo, cor) = reporte.Tipo switch
         {
             "sugestao" => ("Nova sugestão", 0xFFC107),
+            "pergunta" => ("Nova pergunta", 0x38BDF8),
+            "linha_faltando" => ("Linha faltando", 0xA78BFA),
             "outro" => ("Novo reporte", 0x8E8E93),
             _ => ("Novo problema", 0xEF4444),
         };
 
-        // Discord recebe somente o resumo; o diagnostico completo fica no admin.
-        var campos = new List<object>
-        {
-            Campo("Versão do app", Valor(reporte.VersaoApp), inline: true),
-        };
+        var campos = new List<object>();
+        if (ReportesFormulario.RotuloCategoria(reporte.Categoria) is { } categoria)
+            campos.Add(Campo("Categoria", categoria, inline: true));
+        if (!string.IsNullOrWhiteSpace(reporte.Contexto))
+            campos.Add(Campo("Contexto", Cortar(reporte.Contexto, LimiteCampo), inline: true));
+        if (!string.IsNullOrWhiteSpace(reporte.UltimaFuncionalidade))
+            campos.Add(Campo("Última tela",
+                Cortar(reporte.UltimaFuncionalidade, LimiteCampo), inline: true));
+        campos.Add(Campo("Versão do app", Valor(reporte.VersaoApp), inline: true));
+        var (runtime, canalOta, updateOta) =
+            ReportesFormulario.ResumoDiagnostico(reporte.Diagnostico);
+        var ota = string.Join(" · ",
+            new[] { canalOta, updateOta, runtime }
+                .Where(parte => !string.IsNullOrWhiteSpace(parte)));
+        if (ota.Length > 0)
+            campos.Add(Campo("OTA", Cortar(ota, LimiteCampo), inline: true));
+        if (reporte.Nota is { } nota)
+            campos.Add(Campo("Nota", $"{nota}/5", inline: true));
         if (!string.IsNullOrWhiteSpace(reporte.ModeloAparelho))
             campos.Add(Campo("Aparelho", Cortar(reporte.ModeloAparelho, LimiteCampo), inline: true));
         if (!string.IsNullOrWhiteSpace(reporte.VersaoSistema))
@@ -75,25 +94,37 @@ public sealed class NotificadorReportesDiscord(
         if (!string.IsNullOrWhiteSpace(reporte.TipoRede))
             campos.Add(Campo("Rede", NomeRede(reporte.TipoRede), inline: true));
 
+        var embed = new Dictionary<string, object?>
+        {
+            ["author"] = new { name = prefixo },
+            ["title"] = Cortar(reporte.Titulo, LimiteTitulo),
+            ["description"] = Cortar(reporte.Texto, LimiteDescricao),
+            ["color"] = cor,
+            ["fields"] = campos,
+            ["footer"] = new { text = $"Reporte {reporte.Id.ToString()[..8]}" },
+            ["timestamp"] = reporte.CriadoEm.ToString("o"),
+        };
+        if (LinkAdmin(adminUrl, reporte.Id) is { } link)
+            embed["url"] = link;
         return new
         {
             username = "NoPonto Reportes",
             // Texto do usuario nunca dispara mencao no canal.
             allowed_mentions = new { parse = Array.Empty<string>() },
-            embeds = new[]
-            {
-                new
-                {
-                    author = new { name = prefixo },
-                    title = Cortar(reporte.Titulo, LimiteTitulo),
-                    description = Cortar(reporte.Texto, LimiteDescricao),
-                    color = cor,
-                    fields = campos,
-                    footer = new { text = $"Reporte {reporte.Id.ToString()[..8]}" },
-                    timestamp = reporte.CriadoEm.ToString("o"),
-                },
-            },
+            embeds = new[] { embed },
         };
+    }
+
+    // Link do detalhe no painel, so com a base configurada em
+    // REPORTES__ADMINURL e sendo https. Sem config, sem link.
+    internal static string? LinkAdmin(string? adminUrl, Guid reporteId)
+    {
+        var baseUrl = adminUrl?.Trim().TrimEnd('/');
+        if (string.IsNullOrWhiteSpace(baseUrl)
+            || !Uri.TryCreate(baseUrl, UriKind.Absolute, out var destino)
+            || destino.Scheme != Uri.UriSchemeHttps)
+            return null;
+        return $"{baseUrl}/reportes/{reporteId}";
     }
 
     private static object Campo(string nome, string valor, bool inline = false) =>
