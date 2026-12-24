@@ -662,6 +662,21 @@ builder.Services.AddSingleton(itsDirecionadaOptions);
 builder.Services.AddSingleton<IItsDirecionadaClient, ItsDirecionadaClient>();
 builder.Services.AddSingleton<ItsDirecionadaShadowService>();
 builder.Services.AddHostedService<ItsDirecionadaShadowWorker>();
+// Agregados da coleta de continuidade/ITS shadow no Postgres: flush de
+// 1 minuto, uma linha por hora/fonte, retencao enxuta. So grava com a
+// coleta de origem ativa; configuracao invalida desliga a persistencia,
+// nunca a API nem as coletas.
+var coletaAgregadosOptions = builder.Configuration.GetSection("ColetaAgregados").Get<ColetaAgregadosOptions>() ?? new();
+if (coletaAgregadosOptions.Enabled && !coletaAgregadosOptions.Valid())
+{
+    Console.Error.WriteLine("ColetaAgregados disabled: invalid limits/configuration.");
+    coletaAgregadosOptions.ConfiguracaoInvalida = true;
+    coletaAgregadosOptions.Enabled = false;
+}
+builder.Services.AddSingleton(coletaAgregadosOptions);
+builder.Services.AddSingleton<ColetaAgregadosService>();
+builder.Services.AddSingleton<ColetaAgregadosRepository>();
+builder.Services.AddHostedService<ColetaAgregadosWorker>();
 builder.Services.AddSingleton<EtaShadowRepository>();
 // Frequencia observada em sombra: coleta ligada por padrao, so agregado
 // de passagens/intervalos; configuracao invalida desliga a coleta, nunca
