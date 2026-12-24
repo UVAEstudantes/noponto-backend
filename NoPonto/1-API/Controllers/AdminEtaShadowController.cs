@@ -15,17 +15,21 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
     EtaShadowRepository repository,
     MemoriaVeiculoShadowService? memoriaVeiculo = null,
     TrechosEtaService? trechos = null,
-    ItsDirecionadaShadowService? itsDirecionada = null) : ControllerBase
+    ItsDirecionadaShadowService? itsDirecionada = null,
+    ColetaAgregadosService? coletaAgregados = null,
+    ColetaAgregadosRepository? coletaAgregadosRepository = null) : ControllerBase
 {
     /// <summary>Visao geral do shadow: estado, memoria, flush, disco e totais.</summary>
     /// <param name="linha">Filtra totais e resumos por linha, ex.: 838.</param>
     /// <param name="ct">Cancelamento da requisicao.</param>
+    /// <param name="coletaDias">Dias do resumo de agregados da coleta (1 a 90).</param>
     [HttpGet]
     [ProducesResponseType<EtaShadowVisaoGeralDto>(200)]
     [ProducesResponseType(401)]
     [ProducesResponseType(503)]
     public async Task<ActionResult<EtaShadowVisaoGeralDto>> VisaoGeral(
-        [FromQuery] string? linha, CancellationToken ct)
+        [FromQuery] string? linha, CancellationToken ct,
+        [FromQuery] int coletaDias = 7)
     {
         var celulas = await repository.ListarAsync(ct, Limpar(linha));
         var armazenamento = await repository.ArmazenamentoAsync(ct);
@@ -37,6 +41,15 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
         var candidatoDia = await repository.ListarCandidatoDiaAsync(
             DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-90)), ct, Limpar(linha));
         var trechosArmazenamento = await repository.TrechosArmazenamentoAsync(ct);
+        var (coleta, acumuladoFontes) = await ColetaAgregadosDtoAsync(coletaDias, ct);
+        var agora = DateTimeOffset.UtcNow;
+        var memoriaDto = memoriaVeiculo is null ? null
+            : MemoriaVeiculoDto.De(memoriaVeiculo.Estado(agora));
+        var itsDto = itsDirecionada is null ? null
+            : ItsDirecionadaDto.De(itsDirecionada.Estado(agora));
+        var janelas = ContinuidadeJanelasDto.De(
+            estado.IniciadoEm, memoriaDto, itsDto, acumuladoFontes,
+            coleta?.UltimoFlushEm);
         return Ok(new EtaShadowVisaoGeralDto(
             DateTimeOffset.UtcNow, Limpar(linha),
             estado.Ativo, estado.ParadoPorTeto, estado.Pendentes,
@@ -53,13 +66,62 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
             ColetaAutomaticaDto.De(estado, shadow.Options),
             EtaShadowTotais.De(celulas),
             PorLinha(celulas), PorHorizonte(celulas),
-            memoriaVeiculo is null ? null
-                : MemoriaVeiculoDto.De(memoriaVeiculo.Estado(DateTimeOffset.UtcNow)),
+            memoriaDto,
             CandidatoDto.De(shadow.Options, celulasCandidato, celulasVies, candidatoDia),
             TrechosDto.De(shadow.Options, estado.ParadoPorTeto,
                 trechosArmazenamento, trechos?.Estado()),
-            itsDirecionada is null ? null
-                : ItsDirecionadaDto.De(itsDirecionada.Estado(DateTimeOffset.UtcNow))));
+            itsDto,
+            coleta, janelas));
+    }
+
+    // Agregados persistidos da coleta: estado do flush + resumo somado do
+    // periodo. Falha de leitura (ex.: migration ainda nao aplicada) vira
+    // erroLeitura no DTO, nunca derruba a visao geral inteira.
+    private async Task<(ColetaAgregadosDto? Dto,
+        IReadOnlyList<ColetaFonteResumo> AcumuladoFontes)>
+        ColetaAgregadosDtoAsync(int coletaDias, CancellationToken ct)
+    {
+        if (coletaAgregados is null) return (null, []);
+        var dias = Math.Clamp(coletaDias, 1, 90);
+        var estado = coletaAgregados.Estado();
+        try
+        {
+            IReadOnlyList<ColetaFonteResumo> fontes =
+                coletaAgregadosRepository is null
+                ? []
+                : await coletaAgregadosRepository.ResumoAsync(
+                    DateTimeOffset.UtcNow.AddDays(-dias), ct);
+            var armazenamento = coletaAgregadosRepository is null
+                ? null
+                : await coletaAgregadosRepository.ArmazenamentoAsync(ct);
+            // Acumulado da janela e a soma de toda a retencao, nao so do
+            // recorte de coletaDias do resumo acima.
+            IReadOnlyList<ColetaFonteResumo> acumuladoFontes =
+                coletaAgregadosRepository is null ? []
+                : dias >= estado.RetencaoDias ? fontes
+                : await coletaAgregadosRepository.ResumoAsync(
+                    DateTimeOffset.UtcNow.AddDays(-estado.RetencaoDias), ct);
+            return (new ColetaAgregadosDto(
+                estado.Habilitado, estado.ConfiguracaoValida,
+                estado.FlushSegundos, estado.RetencaoDias,
+                estado.UltimoFlushEm, estado.TotalFlushes,
+                estado.UltimoErroEm, estado.UltimoErroTipo,
+                armazenamento?.Linhas ?? 0, armazenamento?.TamanhoBytes ?? 0,
+                dias,
+                fontes.Select(f => new ColetaFonteResumoDto(
+                    f.Fonte, f.HorasComColeta, f.PrimeiraHoraUtc,
+                    f.UltimaHoraUtc, f.Contadores, f.MedidoresMaximos))
+                    .ToArray()), acumuladoFontes);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            return (new ColetaAgregadosDto(
+                estado.Habilitado, estado.ConfiguracaoValida,
+                estado.FlushSegundos, estado.RetencaoDias,
+                estado.UltimoFlushEm, estado.TotalFlushes,
+                estado.UltimoErroEm, estado.UltimoErroTipo,
+                0, 0, dias, [], ex.GetType().Name), []);
+        }
     }
 
     /// <summary>Resumao em uma tela: coleta viva, erro, cobertura e identidade.</summary>
@@ -401,7 +463,191 @@ public sealed record EtaShadowVisaoGeralDto(
     CandidatoDto? Candidato = null,
     TrechosDto? Trechos = null,
     // ITS direcionada em sombra: contadores do processo, aditivo.
-    ItsDirecionadaDto? ItsDirecionada = null);
+    ItsDirecionadaDto? ItsDirecionada = null,
+    // Agregados persistidos da coleta de continuidade/ITS (uma linha por
+    // hora/fonte, flush de 1 minuto): resumo somado do periodo pedido em
+    // coletaDias, aditivo. Sobrevive a restart, ao contrario dos
+    // contadores do processo acima.
+    ColetaAgregadosDto? ColetaAgregados = null,
+    // Janelas da coleta no contrato do painel: processo atual (desde a
+    // subida da API, zera no restart) x acumulado persistido (soma de
+    // todos os processos na retencao). Dentro de cada janela valem os
+    // mesmos nomes de campo dos DTOs atuais; acumulado nulo enquanto a
+    // persistencia nao tiver gravado nada.
+    ContinuidadeJanelasDto? ContinuidadeJanelas = null);
+
+public sealed record ColetaAgregadosDto(
+    bool Habilitado, bool ConfiguracaoValida, int FlushSegundos,
+    int RetencaoDias, DateTimeOffset? UltimoFlushEm, long TotalFlushes,
+    DateTimeOffset? UltimoErroEm, string? UltimoErroTipo,
+    long Linhas, long TamanhoBytes, int DiasResumo,
+    IReadOnlyList<ColetaFonteResumoDto> Fontes, string? ErroLeitura = null);
+
+public sealed record ColetaFonteResumoDto(
+    string Fonte, int HorasComColeta,
+    DateTimeOffset? PrimeiraHoraUtc, DateTimeOffset? UltimaHoraUtc,
+    IReadOnlyDictionary<string, long> Contadores,
+    IReadOnlyDictionary<string, long> MedidoresMaximos);
+public sealed record ContinuidadeJanelasDto(
+    ContinuidadeJanelaProcessoDto Processo,
+    ContinuidadeJanelaAcumuladoDto? Acumulado)
+{
+    public static ContinuidadeJanelasDto De(DateTimeOffset processoInicioEm,
+        MemoriaVeiculoDto? memoriaProcesso, ItsDirecionadaDto? itsProcesso,
+        IReadOnlyList<ColetaFonteResumo> acumuladoFontes,
+        DateTimeOffset? ultimoFlushEm)
+    {
+        var processo = new ContinuidadeJanelaProcessoDto(
+            processoInicioEm, memoriaProcesso, itsProcesso);
+        if (acumuladoFontes.Count == 0)
+            return new ContinuidadeJanelasDto(processo, null);
+        var continuidade = acumuladoFontes.FirstOrDefault(
+            f => f.Fonte == ColetaFontes.Continuidade);
+        var its = acumuladoFontes.FirstOrDefault(
+            f => f.Fonte == ColetaFontes.ItsDirecionada);
+        var desdeEm = acumuladoFontes
+            .Select(f => f.PrimeiraHoraUtc).Where(x => x is not null).Min();
+        var atualizadoEm = acumuladoFontes
+            .Select(f => f.UltimaHoraUtc).Where(x => x is not null).Max();
+        return new ContinuidadeJanelasDto(processo,
+            new ContinuidadeJanelaAcumuladoDto(
+                desdeEm, atualizadoEm, ultimoFlushEm,
+                continuidade is null ? null
+                    : MemoriaAcumulada(continuidade.Contadores,
+                        memoriaProcesso, atualizadoEm),
+                its is null ? null
+                    : ItsAcumulada(its.Contadores, itsProcesso, atualizadoEm)));
+    }
+
+    private static long Valor(IReadOnlyDictionary<string, long> contadores,
+        string chave) => contadores.GetValueOrDefault(chave);
+
+    // Campo instantaneo nao acumula: veiculos/confirmados/herdados/
+    // presenca/ausentes vao zerados no acumulado, o retrato de agora e
+    // so da janela do processo.
+    private static MemoriaVeiculoDto MemoriaAcumulada(
+        IReadOnlyDictionary<string, long> c, MemoriaVeiculoDto? processo,
+        DateTimeOffset? atualizadoEm) => new(
+        processo?.Ativo ?? false, processo?.Habilitado ?? false,
+        processo?.ConfiguracaoValida ?? true,
+        processo?.ItsComplementarEnabled ?? false,
+        0, processo?.MaxVeiculos ?? 0,
+        Valor(c, "descartes_overflow"), Valor(c, "ciclos_observados"),
+        Valor(c, "observacoes"), Valor(c, "fora_de_ordem_ignoradas"),
+        Valor(c, "sumiu_da_fonte"), Valor(c, "voltou_sem_sentido"),
+        Valor(c, "voltou_outro_sentido"), Valor(c, "conflitos_entre_fontes"),
+        Valor(c, "recuperados"), Valor(c, "episodios_expirados"),
+        0, 0, atualizadoEm,
+        new ContinuidadeFunilDto(
+            Valor(c, "funil_entrada_bruta"), Valor(c, "funil_apos_dedupe"),
+            Valor(c, "funil_gps_velho"), Valor(c, "funil_timestamp_ignorado"),
+            Valor(c, "funil_sem_enriquecimento"),
+            Valor(c, "funil_enriquecido_com_sentido"),
+            Valor(c, "funil_enriquecido_sem_sentido")),
+        Valor(c, "presenca_bruta_observacoes"), 0,
+        Valor(c, "presenca_bruta_overflow"),
+        Valor(c, "presenca_bruta_expirados"),
+        0, 0, 0, 0,
+        Valor(c, "terminal_candidatos"),
+        Valor(c, "terminal_retornos_outro_sentido"),
+        Valor(c, "heranca_simulada_180s"), Valor(c, "heranca_acertou"),
+        Valor(c, "heranca_divergiu"), Valor(c, "heranca_sem_retorno"));
+
+    private static ItsDirecionadaDto ItsAcumulada(
+        IReadOnlyDictionary<string, long> c, ItsDirecionadaDto? processo,
+        DateTimeOffset? atualizadoEm) => new(
+        processo?.Ativo ?? false, processo?.Habilitado ?? false,
+        processo?.ConfiguracaoValida ?? true,
+        processo?.PausadoFallback ?? false,
+        Valor(c, "ciclos_observados"), Valor(c, "ciclos_pausados_fallback"),
+        0, 0, 0, 0, 0,
+        Valor(c, "descartes_overflow"),
+        Valor(c, "consultas_http"), Valor(c, "consultas_episodio"),
+        Valor(c, "consultas_controle"),
+        Valor(c, "consultas_minuto_anterior"),
+        Valor(c, "consultas_fallback_minuto_2"),
+        0, Valor(c, "rodadas_sem_orcamento"),
+        Valor(c, "nao_achado_episodio"), Valor(c, "nao_achado_controle"),
+        Valor(c, "provider_incompleto"), Valor(c, "provider_pending"),
+        Valor(c, "falhas_http"), Valor(c, "falhas_timeout"),
+        Valor(c, "falhas_429"),
+        Valor(c, "registros_brutos"), Valor(c, "registros_apos_dedupe"),
+        Valor(c, "duplicados_descartados"),
+        Valor(c, "registros_outro_veiculo"), Valor(c, "registros_invalidos"),
+        Valor(c, "posicao_fornecedor_zirix"),
+        Valor(c, "posicao_fornecedor_conecta"),
+        Valor(c, "posicao_fornecedor_outro"),
+        Valor(c, "sentido_zirix_presente"), Valor(c, "sentido_zirix_ausente"),
+        Valor(c, "route_conecta_presente"), Valor(c, "trip_conecta_ignorado"),
+        Valor(c, "servico_sn884_mapeado"), Valor(c, "servico_divergente"),
+        Valor(c, "gps_util"), Valor(c, "gps_velho"), Valor(c, "gps_futuro"),
+        Valor(c, "gps_incoerente"),
+        Valor(c, "achado_nao_confirmado"), Valor(c, "achado_inutil"),
+        Valor(c, "ponte_correta"), Valor(c, "ponte_errada"),
+        Valor(c, "ponte_errada_linha"), Valor(c, "ponte_errada_sentido"),
+        Valor(c, "ponte_errada_progresso"),
+        Valor(c, "ponte_errada_distancia"), Valor(c, "ponte_sem_retorno"),
+        Valor(c, "controle_id_achado"), Valor(c, "controle_gps_util"),
+        Valor(c, "controle_distancia_ate_100m"),
+        Valor(c, "controle_distancia_101_300m"),
+        Valor(c, "controle_distancia_301_1000m"),
+        Valor(c, "controle_distancia_acima_1000m"),
+        Valor(c, "controle_distancia_soma_metros"),
+        Valor(c, "controle_atraso_ate_30s"),
+        Valor(c, "controle_atraso_31_90s"),
+        Valor(c, "controle_atraso_acima_90s"),
+        Valor(c, "controle_atraso_soma_segundos"),
+        Valor(c, "controle_sentido_confere"),
+        Valor(c, "controle_sentido_divergue"),
+        Valor(c, "controle_sentido_ausente"),
+        atualizadoEm, atualizadoEm,
+        EstratosAcumulados(c), ProvidersAcumulados(c));
+
+    private static IReadOnlyList<ItsDirecionadaEstratoDto> EstratosAcumulados(
+        IReadOnlyDictionary<string, long> c)
+    {
+        var estratos = new List<ItsDirecionadaEstratoDto>();
+        foreach (var tipo in new[] { "sumiu", "sem_sentido" })
+        foreach (var (chave, faixa) in new[]
+            { ("61_120", "61-120"), ("121_300", "121-300"),
+              ("acima_300", ">300") })
+        {
+            var elegiveis = Valor(c, $"estrato_{tipo}_{chave}_elegiveis");
+            var consultados = Valor(c, $"estrato_{tipo}_{chave}_consultados");
+            if (elegiveis > 0 || consultados > 0)
+                estratos.Add(new ItsDirecionadaEstratoDto(
+                    tipo, faixa, elegiveis, consultados));
+        }
+        return estratos;
+    }
+
+    private static IReadOnlyDictionary<string, long> ProvidersAcumulados(
+        IReadOnlyDictionary<string, long> c) => c
+        .Where(x => x.Key.StartsWith("provider_", StringComparison.Ordinal))
+        .ToDictionary(
+            x =>
+            {
+                // Chave gravada sanitizada (zirix_ok); volta a
+                // provider=status como no DTO do processo.
+                var resto = x.Key["provider_".Length..];
+                var corte = resto.IndexOf('_');
+                return corte < 0 ? resto
+                    : $"{resto[..corte]}={resto[(corte + 1)..]}";
+            },
+            x => x.Value, StringComparer.OrdinalIgnoreCase);
+}
+
+public sealed record ContinuidadeJanelaProcessoDto(
+    DateTimeOffset InicioEm,
+    MemoriaVeiculoDto? MemoriaVeiculo,
+    ItsDirecionadaDto? ItsDirecionada);
+
+public sealed record ContinuidadeJanelaAcumuladoDto(
+    DateTimeOffset? DesdeEm, DateTimeOffset? AtualizadoEm,
+    DateTimeOffset? UltimoFlushEm,
+    MemoriaVeiculoDto? MemoriaVeiculo,
+    ItsDirecionadaDto? ItsDirecionada);
+
 
 // Classificacao das perdas de identidade pela memoria em sombra. So
 // observa: nenhum contador aqui muda Radar, ETA ou a coleta.
