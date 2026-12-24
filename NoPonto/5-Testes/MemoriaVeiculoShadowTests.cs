@@ -110,7 +110,7 @@ public sealed class MemoriaVeiculoShadowTests
         var servico = Servico();
         servico.ObservarPresencaBruta([Posicao(SentidoA)], Agora);
         servico.ObservarFunil(new ContinuidadeFunil(10, 9, 1, 2, 1, 4, 1));
-        servico.ObservarCiclo([Posicao(SentidoA, progresso: 0.97)], Agora);
+        servico.ObservarCiclo([Posicao(SentidoA, progresso: 0.99)], Agora);
         servico.ObservarCiclo([Posicao(null, gps: Agora.AddSeconds(60))],
             Agora.AddSeconds(60));
         servico.ObservarCiclo([Posicao(SentidoB, gps: Agora.AddSeconds(120))],
