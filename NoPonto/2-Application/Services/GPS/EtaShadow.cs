@@ -233,7 +233,7 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
     private readonly List<Pendente> _pendentes = [];
     private readonly Dictionary<(string, Guid), DateTimeOffset> _ultimaCaptura = new();
     private readonly Dictionary<(string, Guid), DateTimeOffset> _ultimaEstimativa = new();
-    private readonly Dictionary<string, (bool ComSentido, DateTimeOffset Desde)> _identidade = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (bool ComSentido, DateTimeOffset Desde, DateTimeOffset UltimaObservacaoEm)> _identidade = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EstadoRegua> _regua = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(DateOnly, string, string, string), AcumuladorDia> _candidatoDia = new();
 
@@ -244,6 +244,7 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
         public double SomaErro, SomaAbs;
     }
     private long _descartesOverflow;
+    private long _identidadeOverflow, _reguaOverflow, _identidadeExpirados, _reguaExpirados;
     private volatile bool _paradoPorTeto;
     private readonly DateTimeOffset _iniciadoEm = DateTimeOffset.UtcNow;
     private long _capturadasProcesso, _semPrevisaoProcesso, _fechadasProcesso, _semDesfechoProcesso;
@@ -324,7 +325,9 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                 _ultimoFlushEm, _ultimoFlushCelulas, _totalFlushes, _ultimoTamanhoBytes,
                 _ultimoErroFlushEm, _ultimoErroFlushTipo,
                 _coletaCiclos, _coletaParadas, _coletaFalhas,
-                _paradasUltimoCicloColeta, _ultimoCicloColetaEm);
+                _paradasUltimoCicloColeta, _ultimoCicloColetaEm,
+                _identidadeOverflow, _reguaOverflow, _identidadeExpirados,
+                _reguaExpirados, _regua.Count);
         }
     }
 
@@ -694,7 +697,7 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
     {
         if (!_regua.TryGetValue(posicao.Ordem, out var estado))
         {
-            if (_regua.Count >= options.MaxVeiculosIdentidade) return;
+            if (_regua.Count >= options.MaxVeiculosIdentidade) { _reguaOverflow++; return; }
             // Primeira vez visto ja sem sentido: o inicio real da perda e
             // desconhecido, marca agora e a duracao fica subestimada.
             _regua[posicao.Ordem] = new EstadoRegua
@@ -726,6 +729,13 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
         if (!Ativo) return;
         lock (_gate)
         {
+            var limiteMapa = agora.AddMinutes(-30);
+            foreach (var chave in _identidade.Where(x => x.Value.UltimaObservacaoEm < limiteMapa)
+                         .Select(x => x.Key).ToArray())
+            { _identidade.Remove(chave); _identidadeExpirados++; }
+            foreach (var chave in _regua.Where(x => x.Value.UltimaObservacaoEm < limiteMapa)
+                         .Select(x => x.Key).ToArray())
+            { _regua.Remove(chave); _reguaExpirados++; }
             var (tipoDia, faixa) = PeriodoDe(agora);
             if (posicoes.Count > 0) _ultimaObservacaoIdentidadeEm = agora;
             foreach (var posicao in posicoes)
@@ -735,8 +745,8 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                 if (options.ReguaHonesta) ObservarRegua(posicao, comSentido, agora);
                 if (!_identidade.TryGetValue(posicao.Ordem, out var anterior))
                 {
-                    if (_identidade.Count >= options.MaxVeiculosIdentidade) continue;
-                    _identidade[posicao.Ordem] = (comSentido, agora);
+                    if (_identidade.Count >= options.MaxVeiculosIdentidade) { _identidadeOverflow++; continue; }
+                    _identidade[posicao.Ordem] = (comSentido, agora, agora);
                     continue;
                 }
                 if (anterior.ComSentido && !comSentido)
@@ -747,7 +757,7 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                     var serieIdentidade = Serie(agora, posicao.CodigoLinha ?? "", "identidade");
                     serieIdentidade.SemSentido++;
                     serieIdentidade.PerdasIdentidade++;
-                    _identidade[posicao.Ordem] = (false, agora);
+                    _identidade[posicao.Ordem] = (false, agora, agora);
                 }
                 else if (!anterior.ComSentido && comSentido)
                 {
@@ -764,13 +774,16 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                         celula.HistogramaPerda[bin]++;
                         serie.HistogramaPerda[bin]++;
                     }
-                    _identidade[posicao.Ordem] = (true, agora);
+                    _identidade[posicao.Ordem] = (true, agora, agora);
                 }
                 else if (!comSentido)
                 {
                     Celula(posicao.CodigoLinha ?? "", "identidade", tipoDia, faixa).SemSentido++;
                     Serie(agora, posicao.CodigoLinha ?? "", "identidade").SemSentido++;
+                    _identidade[posicao.Ordem] = (false, anterior.Desde, agora);
                 }
+                else
+                    _identidade[posicao.Ordem] = (true, anterior.Desde, agora);
             }
         }
     }
@@ -847,7 +860,9 @@ public sealed record EtaShadowEstadoProcesso(
     int UltimoFlushCelulas, long TotalFlushes, long UltimoTamanhoBytes,
     DateTimeOffset? UltimoErroFlushEm, string? UltimoErroFlushTipo,
     long ColetaCiclos, long ColetaParadas, long ColetaFalhas,
-    int ParadasUltimoCicloColeta, DateTimeOffset? UltimoCicloColetaEm);
+    int ParadasUltimoCicloColeta, DateTimeOffset? UltimoCicloColetaEm,
+    long IdentidadeOverflow = 0, long ReguaOverflow = 0,
+    long IdentidadeExpirados = 0, long ReguaExpirados = 0, int VeiculosRegua = 0);
 
 // Totais derivados das celulas gravadas. Percentuais em 0-100; nulo quando o
 // denominador ainda nao existe, para nao fingir zero onde nao ha amostra.

@@ -51,13 +51,24 @@ public sealed record CampoMemoria<T>(T Valor, string Fonte, DateTimeOffset Confi
     }
 }
 
+public sealed record ContinuidadeFunil(long EntradaBruta, long AposDedupe,
+    long GpsVelho, long TimestampIgnorado, long SemEnriquecimento,
+    long EnriquecidoComSentido, long EnriquecidoSemSentido);
+
 public sealed record MemoriaVeiculoEstado(
     bool Ativo, bool Habilitado, bool ConfiguracaoValida, bool ItsComplementarEnabled,
     int Veiculos, int MaxVeiculos, long DescartesOverflow,
     long CiclosObservados, long Observacoes, long ForaDeOrdemIgnoradas,
     long SumiuDaFonte, long VoltouSemSentido, long VoltouOutroSentido,
     long ConflitosEntreFontes, long Recuperados, long EpisodiosExpirados,
-    int Confirmados, int Herdados, DateTimeOffset? UltimoCicloEm);
+    int Confirmados, int Herdados, DateTimeOffset? UltimoCicloEm,
+    ContinuidadeFunil? Funil = null, long PresencaBrutaObservacoes = 0,
+    int PresencaBrutaVeiculos = 0, long PresencaBrutaOverflow = 0,
+    long PresencaBrutaExpirados = 0, int AusentesAte60s = 0,
+    int Ausentes61a120s = 0, int Ausentes121a300s = 0, int AusentesAcima300s = 0,
+    long TerminalCandidatos = 0, long TerminalRetornosOutroSentido = 0,
+    long HerancaSimulada180s = 0, long HerancaAcertou = 0,
+    long HerancaDivergiu = 0, long HerancaSemRetorno = 0);
 
 public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
 {
@@ -72,6 +83,9 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
         public bool PresenteNoCicloAnterior;
         public bool Ausente;
         public DateTimeOffset? AusenteDesde;
+        public bool TerminalCandidato;
+        public Guid? HerancaSentido;
+        public DateTimeOffset? HerancaDesde;
     }
 
     private readonly object _gate = new();
@@ -80,9 +94,66 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
     private long _descartesOverflow, _ciclos, _observacoes, _foraDeOrdem;
     private long _sumiu, _voltouSemSentido, _voltouOutroSentido;
     private long _conflitos, _recuperados, _expirados;
+    private long _funilEntrada, _funilDedupe, _funilVelho, _funilTimestamp;
+    private long _funilSemEnriquecimento, _funilComSentido, _funilSemSentido;
+    private readonly Dictionary<string, DateTimeOffset> _presencaBruta =
+        new(StringComparer.OrdinalIgnoreCase);
+    private long _presencaObservacoes, _presencaOverflow, _presencaExpirados;
+    private long _terminalCandidatos, _terminalRetornos;
+    private long _herancaSimulada, _herancaAcertou, _herancaDivergiu, _herancaSemRetorno;
     private DateTimeOffset? _ultimoCicloEm;
 
     public bool Ativo => options.Enabled && options.Valid();
+
+    // Funil reconciliado do ciclo: cada etapa conta a mesma populacao.
+    public void ObservarFunil(ContinuidadeFunil funil)
+    {
+        if (!Ativo) return;
+        lock (_gate)
+        {
+            _funilEntrada += funil.EntradaBruta;
+            _funilDedupe += funil.AposDedupe;
+            _funilVelho += funil.GpsVelho;
+            _funilTimestamp += funil.TimestampIgnorado;
+            _funilSemEnriquecimento += funil.SemEnriquecimento;
+            _funilComSentido += funil.EnriquecidoComSentido;
+            _funilSemSentido += funil.EnriquecidoSemSentido;
+        }
+    }
+
+    // Presenca antes de dedupe/idade/matching. Nao infere sumico de ciclo
+    // parcial: ausencia e apenas idade desde a ultima presenca bruta.
+    public void ObservarPresencaBruta(IReadOnlyList<PosicaoVeiculoDto> posicoes,
+        DateTimeOffset agora)
+    {
+        if (!Ativo) return;
+        lock (_gate)
+        {
+            ExpirarPresenca(agora);
+            foreach (var p in posicoes)
+            {
+                if (string.IsNullOrWhiteSpace(p.Ordem)) continue;
+                var chave = $"{p.ModalFonte}|{p.Ordem.Trim().ToUpperInvariant()}";
+                if (!_presencaBruta.ContainsKey(chave)
+                    && _presencaBruta.Count >= options.MaxVeiculos)
+                {
+                    _presencaOverflow++;
+                    continue;
+                }
+                _presencaBruta[chave] = agora;
+                _presencaObservacoes++;
+            }
+        }
+    }
+
+    private void ExpirarPresenca(DateTimeOffset agora)
+    {
+        var limite = agora.AddMinutes(-options.ExpiracaoMinutos);
+        var remover = _presencaBruta.Where(x => x.Value < limite)
+            .Select(x => x.Key).ToArray();
+        foreach (var chave in remover) _presencaBruta.Remove(chave);
+        _presencaExpirados += remover.Length;
+    }
     public MemoriaVeiculoOptions Options => options;
 
     // Um ciclo do polling, com as posicoes ja enriquecidas. Classifica a
@@ -168,6 +239,38 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
             // atual, mas a divergencia fica contada.
             _conflitos++;
         }
+        if (episodio.HerancaSentido is { } herdado && comSentido)
+        {
+            if (herdado == posicao.SentidoId) _herancaAcertou++;
+            else _herancaDivergiu++;
+            episodio.HerancaSentido = null;
+            episodio.HerancaDesde = null;
+        }
+        else if (!comSentido && episodio.HerancaSentido is null
+                 && sentidoAnterior is { } confirmado
+                 && episodio.Sentido is { } campo
+                 && agora - campo.ConfirmadoEm <= TimeSpan.FromSeconds(180))
+        {
+            // Simulacao apenas: nao publica, nao alimenta ETA/Radar/frequencia.
+            episodio.HerancaSentido = confirmado;
+            episodio.HerancaDesde = agora;
+            _herancaSimulada++;
+        }
+        if (posicao.PosicaoNaRota is >= 0.95 && comSentido
+            && !episodio.TerminalCandidato)
+        {
+            episodio.TerminalCandidato = true;
+            _terminalCandidatos++;
+        }
+        else if (episodio.TerminalCandidato && comSentido
+                 && sentidoAnterior is { } antesTerminal
+                 && antesTerminal != posicao.SentidoId)
+        {
+            episodio.TerminalCandidato = false;
+            _terminalRetornos++;
+        }
+        else if (posicao.PosicaoNaRota is < 0.80)
+            episodio.TerminalCandidato = false;
         var fonte = FonteDe(posicao);
         if (!string.IsNullOrWhiteSpace(posicao.CodigoLinha))
             episodio.Linha = new CampoMemoria<string>(posicao.CodigoLinha, fonte, agora);
@@ -204,7 +307,11 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
             if (episodio.UltimaObservacaoEm < limite)
                 (remover ??= []).Add(ordem);
         if (remover is null) return;
-        foreach (var ordem in remover) _episodios.Remove(ordem);
+        foreach (var ordem in remover)
+        {
+            if (_episodios[ordem].HerancaSentido is not null) _herancaSemRetorno++;
+            _episodios.Remove(ordem);
+        }
         _expirados += remover.Count;
     }
 
@@ -223,6 +330,14 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
                     case EstadoCampoMemoria.Herdado: herdados++; break;
                 }
             }
+            ExpirarPresenca(agora);
+            var aus60 = _presencaBruta.Values.Count(x => agora - x > TimeSpan.FromSeconds(15)
+                && agora - x <= TimeSpan.FromSeconds(60));
+            var aus120 = _presencaBruta.Values.Count(x => agora - x > TimeSpan.FromSeconds(60)
+                && agora - x <= TimeSpan.FromSeconds(120));
+            var aus300 = _presencaBruta.Values.Count(x => agora - x > TimeSpan.FromSeconds(120)
+                && agora - x <= TimeSpan.FromSeconds(300));
+            var ausMais = _presencaBruta.Values.Count(x => agora - x > TimeSpan.FromSeconds(300));
             return new MemoriaVeiculoEstado(
                 Ativo, options.Enabled,
                 options.Valid() && !options.ConfiguracaoInvalida,
@@ -230,7 +345,14 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
                 _episodios.Count, options.MaxVeiculos, _descartesOverflow,
                 _ciclos, _observacoes, _foraDeOrdem, _sumiu, _voltouSemSentido,
                 _voltouOutroSentido, _conflitos, _recuperados, _expirados,
-                confirmados, herdados, _ultimoCicloEm);
+                confirmados, herdados, _ultimoCicloEm,
+                new ContinuidadeFunil(_funilEntrada, _funilDedupe, _funilVelho,
+                    _funilTimestamp, _funilSemEnriquecimento, _funilComSentido,
+                    _funilSemSentido),
+                _presencaObservacoes, _presencaBruta.Count, _presencaOverflow,
+                _presencaExpirados, aus60, aus120, aus300, ausMais,
+                _terminalCandidatos, _terminalRetornos, _herancaSimulada,
+                _herancaAcertou, _herancaDivergiu, _herancaSemRetorno);
         }
     }
 }

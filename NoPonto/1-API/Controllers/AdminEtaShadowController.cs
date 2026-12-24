@@ -406,7 +406,14 @@ public sealed record MemoriaVeiculoDto(
     long Observacoes, long ForaDeOrdemIgnoradas, long SumiuDaFonte,
     long VoltouSemSentido, long VoltouOutroSentido, long ConflitosEntreFontes,
     long Recuperados, long EpisodiosExpirados, int Confirmados, int Herdados,
-    DateTimeOffset? UltimoCicloEm)
+    DateTimeOffset? UltimoCicloEm, ContinuidadeFunilDto? Funil = null,
+    long PresencaBrutaObservacoes = 0, int PresencaBrutaVeiculos = 0,
+    long PresencaBrutaOverflow = 0, long PresencaBrutaExpirados = 0,
+    int AusentesAte60s = 0, int Ausentes61a120s = 0,
+    int Ausentes121a300s = 0, int AusentesAcima300s = 0,
+    long TerminalCandidatos = 0, long TerminalRetornosOutroSentido = 0,
+    long HerancaSimulada180s = 0, long HerancaAcertou = 0,
+    long HerancaDivergiu = 0, long HerancaSemRetorno = 0)
 {
     public static MemoriaVeiculoDto De(MemoriaVeiculoEstado e) => new(
         e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.ItsComplementarEnabled,
@@ -414,8 +421,22 @@ public sealed record MemoriaVeiculoDto(
         e.Observacoes, e.ForaDeOrdemIgnoradas, e.SumiuDaFonte,
         e.VoltouSemSentido, e.VoltouOutroSentido, e.ConflitosEntreFontes,
         e.Recuperados, e.EpisodiosExpirados, e.Confirmados, e.Herdados,
-        e.UltimoCicloEm);
+        e.UltimoCicloEm,
+        e.Funil is null ? null : new ContinuidadeFunilDto(e.Funil.EntradaBruta,
+            e.Funil.AposDedupe, e.Funil.GpsVelho, e.Funil.TimestampIgnorado,
+            e.Funil.SemEnriquecimento, e.Funil.EnriquecidoComSentido,
+            e.Funil.EnriquecidoSemSentido),
+        e.PresencaBrutaObservacoes, e.PresencaBrutaVeiculos,
+        e.PresencaBrutaOverflow, e.PresencaBrutaExpirados, e.AusentesAte60s,
+        e.Ausentes61a120s, e.Ausentes121a300s, e.AusentesAcima300s,
+        e.TerminalCandidatos, e.TerminalRetornosOutroSentido,
+        e.HerancaSimulada180s, e.HerancaAcertou, e.HerancaDivergiu,
+        e.HerancaSemRetorno);
 }
+
+public sealed record ContinuidadeFunilDto(long EntradaBruta, long AposDedupe,
+    long GpsVelho, long TimestampIgnorado, long SemEnriquecimento,
+    long EnriquecidoComSentido, long EnriquecidoSemSentido);
 
 // Coleta automatica: worker consultando paradas em rotacao sozinho, sem
 // depender de usuario abrindo parada no app.
@@ -449,12 +470,15 @@ public sealed record EstadoDto(
 public sealed record MemoriaDto(
     int Pendentes, int MaxPendentes, DateTimeOffset? PendenteMaisAntigaEm,
     DateTimeOffset? ProximaExpiracaoEm, int CelulasAguardandoFlush,
-    int VeiculosIdentidade, int MaxVeiculosIdentidade, long DescartesOverflow)
+    int VeiculosIdentidade, int MaxVeiculosIdentidade, long DescartesOverflow,
+    long IdentidadeOverflow = 0, long ReguaOverflow = 0,
+    long IdentidadeExpirados = 0, long ReguaExpirados = 0, int VeiculosRegua = 0)
 {
     public static MemoriaDto De(EtaShadowEstadoProcesso e) => new(
         e.Pendentes, e.MaxPendentes, e.PendenteMaisAntigaEm, e.ProximaExpiracaoEm,
         e.CelulasEmMemoria, e.VeiculosIdentidade, e.MaxVeiculosIdentidade,
-        e.DescartesOverflow);
+        e.DescartesOverflow, e.IdentidadeOverflow, e.ReguaOverflow,
+        e.IdentidadeExpirados, e.ReguaExpirados, e.VeiculosRegua);
 }
 
 public sealed record FlushDto(
