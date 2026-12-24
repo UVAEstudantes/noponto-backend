@@ -13,7 +13,8 @@ public sealed class MemoriaVeiculoShadowTests
         new(new MemoriaVeiculoOptions { Enabled = true, MaxVeiculos = maxVeiculos });
 
     private static PosicaoVeiculoDto Posicao(Guid? sentido, string veiculo = "B58147",
-        string linha = "838", string fonte = "GTFSRT_BUS", DateTimeOffset? gps = null) => new()
+        string linha = "838", string fonte = "GTFSRT_BUS", DateTimeOffset? gps = null,
+        double? progresso = null) => new()
     {
         Ordem = veiculo,
         CodigoLinha = linha,
@@ -21,6 +22,8 @@ public sealed class MemoriaVeiculoShadowTests
         TimestampGps = gps ?? Agora,
         TimestampServidor = Agora,
         ProvedorFonte = fonte,
+        ModalFonte = "onibus",
+        PosicaoNaRota = progresso,
     };
 
     [Fact]
@@ -99,6 +102,29 @@ public sealed class MemoriaVeiculoShadowTests
         var estado = servico.Estado(Agora.AddMinutes(31));
         Assert.Equal(0, estado.Veiculos);
         Assert.Equal(1, estado.EpisodiosExpirados);
+    }
+
+    [Fact]
+    public void FunilPresencaHerancaETerminalSaoSoMetricas()
+    {
+        var servico = Servico();
+        servico.ObservarPresencaBruta([Posicao(SentidoA)], Agora);
+        servico.ObservarFunil(new ContinuidadeFunil(10, 9, 1, 2, 1, 4, 1));
+        servico.ObservarCiclo([Posicao(SentidoA, progresso: 0.99),
+            Posicao(SentidoA, veiculo: "B58148")], Agora);
+        servico.ObservarCiclo([Posicao(null, veiculo: "B58148", gps: Agora.AddSeconds(60))],
+            Agora.AddSeconds(60));
+        servico.ObservarCiclo([Posicao(SentidoB, gps: Agora.AddSeconds(120)),
+            Posicao(SentidoB, veiculo: "B58148", gps: Agora.AddSeconds(120))],
+            Agora.AddSeconds(120));
+        var estado = servico.Estado(Agora.AddSeconds(120));
+        Assert.Equal(10, estado.Funil!.EntradaBruta);
+        Assert.Equal(1, estado.PresencaBrutaVeiculos);
+        Assert.Equal(1, estado.Ausentes61a120s);
+        Assert.Equal(1, estado.TerminalCandidatos);
+        Assert.Equal(1, estado.TerminalRetornosOutroSentido);
+        Assert.Equal(1, estado.HerancaSimulada180s);
+        Assert.Equal(1, estado.HerancaDivergiu);
     }
 
     [Fact]

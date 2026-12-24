@@ -280,6 +280,7 @@ public sealed class GpsPollingService : BackgroundService
         var posicoesVlt = await ObterVltAsync(ct);
         var posicoes = (loteSppo?.Posicoes ?? []).Concat(resultadoBrt.Posicoes).Concat(posicoesVlt).ToList();
         performance.Entrada = posicoes.Count;
+        try { _memoriaVeiculo?.ObservarPresencaBruta(posicoes, agora); } catch { }
 
         if (posicoes.Count == 0)
         {
@@ -492,7 +493,16 @@ public sealed class GpsPollingService : BackgroundService
             .GetElapsedTime(inicioEtapa).TotalMilliseconds;
         performance.Enriquecidas = resultadosEnriquecidos.Count(p => p.PosicaoNaRota.HasValue);
         try { _etaShadow?.ObservarIdentidade(resultadosEnriquecidos, agora); } catch { }
-        try { _memoriaVeiculo?.ObservarCiclo(resultadosEnriquecidos, agora); } catch { }
+        try
+        {
+            _memoriaVeiculo?.ObservarFunil(new ContinuidadeFunil(
+                posicoes.Count, maisRecentes.Count, descartadosPorIdade,
+                maisRecentesFiltrados.Count - paraProcessar.Count,
+                semEnriquecimento.Count,
+                resultadosEnriquecidos.Count(x => x.SentidoId is { } sid && sid != Guid.Empty),
+                resultadosEnriquecidos.Count(x => x.SentidoId is null || x.SentidoId == Guid.Empty)));
+            _memoriaVeiculo?.ObservarCiclo(resultadosEnriquecidos, agora);
+        } catch { }
         performance.MatchingDiagnostics.EnrichmentComplete = true;
 
         await RegistrarDiagnosticosEstruturaisAsync(resultadosEnriquecidos, ct);
