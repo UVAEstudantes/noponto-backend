@@ -7,6 +7,9 @@ public class TransporteDbContext : DbContext
     public DbSet<Aviso> Avisos => Set<Aviso>();
     public DbSet<AppVersaoAnunciada> AppVersoesAnunciadas => Set<AppVersaoAnunciada>();
     public DbSet<Reporte> Reportes => Set<Reporte>();
+    public DbSet<ReporteMensagem> ReporteMensagens => Set<ReporteMensagem>();
+    public DbSet<ReporteTambemAconteceu> ReporteTambemAconteceu => Set<ReporteTambemAconteceu>();
+    public DbSet<ReporteHistorico> ReporteHistorico => Set<ReporteHistorico>();
     public DbSet<RadarProgramacao> RadarProgramacoes => Set<RadarProgramacao>();
     public DbSet<RadarProgramacaoExecucao> RadarProgramacaoExecucoes => Set<RadarProgramacaoExecucao>();
 
@@ -58,6 +61,9 @@ public class TransporteDbContext : DbContext
         modelBuilder.ApplyConfiguration(new NoPonto.Data.AvisoMapping());
         modelBuilder.ApplyConfiguration(new NoPonto.Data.AppVersaoAnunciadaMapping());
         modelBuilder.ApplyConfiguration(new NoPonto.Data.ReporteMapping());
+        modelBuilder.ApplyConfiguration(new NoPonto.Data.ReporteMensagemMapping());
+        modelBuilder.ApplyConfiguration(new NoPonto.Data.ReporteTambemAconteceuMapping());
+        modelBuilder.ApplyConfiguration(new NoPonto.Data.ReporteHistoricoMapping());
         modelBuilder.ApplyConfiguration(new NoPonto.Data.RadarProgramacaoMapping());
         modelBuilder.ApplyConfiguration(new NoPonto.Data.RadarProgramacaoExecucaoMapping());
         ConfigurarEstruturaTransporteV21(modelBuilder);
