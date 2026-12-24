@@ -602,7 +602,7 @@ public sealed record ContinuidadeJanelasDto(
         Valor(c, "controle_sentido_ausente"),
         atualizadoEm, atualizadoEm,
         EstratosAcumulados(c), ProvidersAcumulados(c),
-        PonteSegura: new ItsPonteSeguraDto(
+        PonteSegura: ItsPonteSeguraDto.Criar(
             Valor(c, "ponte_segura_avaliadas"), Valor(c, "ponte_segura"),
             Valor(c, "ponte_segura_recusada_linha"),
             Valor(c, "ponte_segura_recusada_sentido"),
@@ -785,6 +785,12 @@ public sealed record ItsDirecionadaDto(
 // coerente/avancando e GPS novo, avaliado na consulta. Correta/errada/
 // sem retorno sao o julgamento desse recorte no retorno do GTFS; as
 // recusadas mostram onde o funil perde. So metrica, nada e exibido.
+// Total/Acertou/Divergiu/OutroSentido/OutraLinha/ProgressoRegressivo e
+// os percentuais sao os nomes do contrato do painel (adm PR #49),
+// derivados dos mesmos contadores: total e quem entrou no subgrupo
+// (seguras), divergencia e sobre as julgadas (acertou+divergiu), sem
+// retorno sobre o total e cobertura e seguras sobre avaliadas.
+// Percentual sem base vai nulo, nunca zero enganoso.
 public sealed record ItsPonteSeguraDto(
     long Avaliadas, long Seguras,
     long RecusadaLinha, long RecusadaSentido,
@@ -792,13 +798,39 @@ public sealed record ItsPonteSeguraDto(
     int Pendentes, long Correta, long Errada,
     long ErradaLinha, long ErradaSentido,
     long ErradaProgresso, long ErradaDistancia,
-    long SemRetorno)
+    long SemRetorno,
+    long Total = 0, long Acertou = 0, long Divergiu = 0,
+    long OutroSentido = 0, long OutraLinha = 0,
+    long ProgressoRegressivo = 0,
+    double? DivergenciaPercentual = null,
+    double? SemRetornoPercentual = null,
+    double? CoberturaPercentual = null)
 {
-    public static ItsPonteSeguraDto De(ItsPonteSeguraEstado e) => new(
+    public static ItsPonteSeguraDto De(ItsPonteSeguraEstado e) => Criar(
         e.Avaliadas, e.Seguras, e.RecusadaLinha, e.RecusadaSentido,
         e.RecusadaProgresso, e.RecusadaGps, e.Pendentes, e.Correta,
         e.Errada, e.ErradaLinha, e.ErradaSentido, e.ErradaProgresso,
         e.ErradaDistancia, e.SemRetorno);
+
+    public static ItsPonteSeguraDto Criar(
+        long avaliadas, long seguras, long recusadaLinha,
+        long recusadaSentido, long recusadaProgresso, long recusadaGps,
+        int pendentes, long correta, long errada, long erradaLinha,
+        long erradaSentido, long erradaProgresso, long erradaDistancia,
+        long semRetorno) => new(
+        avaliadas, seguras, recusadaLinha, recusadaSentido,
+        recusadaProgresso, recusadaGps, pendentes, correta, errada,
+        erradaLinha, erradaSentido, erradaProgresso, erradaDistancia,
+        semRetorno,
+        Total: seguras, Acertou: correta, Divergiu: errada,
+        OutroSentido: erradaSentido, OutraLinha: erradaLinha,
+        ProgressoRegressivo: erradaProgresso,
+        DivergenciaPercentual: Percentual(errada, correta + errada),
+        SemRetornoPercentual: Percentual(semRetorno, seguras),
+        CoberturaPercentual: Percentual(seguras, avaliadas));
+
+    private static double? Percentual(long parte, long todo) =>
+        todo > 0 ? Math.Round(parte * 100.0 / todo, 2) : null;
 }
 
 public sealed record ItsDirecionadaEstratoDto(
