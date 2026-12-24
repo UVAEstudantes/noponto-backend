@@ -230,17 +230,9 @@ public sealed partial class ReportesService(
 
         var tipo = NormalizarTipo(pedido.Tipo);
         var categoria = ReportesFormulario.Normalizar(pedido.Categoria);
-        // Interruptor do usuario: desligado nao persiste contexto
-        // estruturado, diagnostico nem log detalhado, mesmo se o payload
-        // trouxer. Ausente assume ligado, como no app antigo.
-        var incluirDiagnostico = pedido.IncluirDiagnostico ?? true;
-        var contextoEstruturado = incluirDiagnostico ? pedido.ContextoEstruturado : null;
-        var titulo = string.IsNullOrWhiteSpace(pedido.Titulo)
-            ? ReportesFormulario.GerarTitulo(tipo, categoria, contextoEstruturado)
-            : pedido.Titulo.Trim();
+        var titulo = TituloDoPedido(pedido, tipo, categoria);
         var texto = pedido.Texto!.Trim();
-        var contexto = Limpar(pedido.Contexto)
-            ?? ReportesFormulario.ResumoContexto(contextoEstruturado);
+        var contexto = ContextoDoPedido(pedido);
 
         // App antigo sem chave: mesmo conteudo da mesma instalacao na
         // janela e retry, nao reporte novo. Sem instalacao nao dedupa por
@@ -290,44 +282,7 @@ public sealed partial class ReportesService(
                 RetryAfterSegundos: 5, CodigoLimite: "reporte_em_processamento");
         }
 
-        var reporte = new Reporte
-        {
-            Id = Guid.NewGuid(),
-            Tipo = tipo,
-            Categoria = categoria,
-            Titulo = titulo,
-            Texto = texto,
-            Quando = ReportesFormulario.Normalizar(pedido.Quando),
-            Frequencia = ReportesFormulario.Normalizar(pedido.Frequencia),
-            Impacto = ReportesFormulario.Normalizar(pedido.Impacto),
-            Nota = pedido.Nota,
-            OcorridoEm = pedido.OcorridoEm,
-            VersaoApp = Limpar(pedido.VersaoApp),
-            Plataforma = Limpar(pedido.Plataforma),
-            Contexto = contexto,
-            ContextoEstruturado = ReportesFormulario.MontarContextoJson(contextoEstruturado),
-            ModalContexto = ReportesFormulario.Normalizar(contextoEstruturado?.Modal),
-            LinhaCodigoContexto = Limpar(contextoEstruturado?.LinhaCodigo),
-            Diagnostico = incluirDiagnostico
-                ? ReportesFormulario.MontarDiagnosticoJson(pedido.Diagnostico)
-                : null,
-            ModeloAparelho = Limpar(pedido.ModeloAparelho),
-            VersaoSistema = Limpar(pedido.VersaoSistema),
-            BateriaPercentual = pedido.BateriaPercentual,
-            BateriaCarregando = pedido.BateriaCarregando,
-            ModoEconomiaBateria = pedido.ModoEconomiaBateria,
-            TipoRede = LimparMinusculo(pedido.TipoRede),
-            UltimaFuncionalidade = Limpar(pedido.UltimaFuncionalidade),
-            FluxoLogs = incluirDiagnostico ? Limpar(pedido.FluxoLogs) : null,
-            PermissaoNotificacao = LimparMinusculo(pedido.PermissaoNotificacao),
-            Tema = LimparMinusculo(pedido.Tema),
-            EscalaFonte = pedido.EscalaFonte,
-            TamanhoTela = Limpar(pedido.TamanhoTela),
-            InstalacaoId = instalacaoId,
-            Estado = "novo",
-            Prioridade = "media",
-            CriadoEm = agora,
-        };
+        var reporte = MontarReporte(pedido, agora, instalacaoId);
         try
         {
             db.Reportes.Add(reporte);
@@ -375,6 +330,76 @@ public sealed partial class ReportesService(
             logger?.LogWarning(ex, "Falha ao notificar reporte novo {ReporteId}.", reporte.Id);
         }
         return new(new ReporteCriadoDto(reporte.Id.ToString()), []);
+    }
+
+    // Titulo final: o do app, ou gerado da categoria e do contexto.
+    // Com o diagnostico desligado, o contexto nao entra nem no titulo.
+    internal static string TituloDoPedido(
+        CriarReporteRequest pedido, string tipo, string? categoria) =>
+        string.IsNullOrWhiteSpace(pedido.Titulo)
+            ? ReportesFormulario.GerarTitulo(tipo, categoria,
+                (pedido.IncluirDiagnostico ?? true)
+                    ? pedido.ContextoEstruturado
+                    : null)
+            : pedido.Titulo.Trim();
+
+    // Contexto em texto: o do app, ou o resumo do contexto estruturado
+    // quando o diagnostico esta ligado.
+    internal static string? ContextoDoPedido(CriarReporteRequest pedido) =>
+        Limpar(pedido.Contexto)
+        ?? ((pedido.IncluirDiagnostico ?? true)
+            ? ReportesFormulario.ResumoContexto(pedido.ContextoEstruturado)
+            : null);
+
+    // Monta a entidade a partir do pedido validado. Interruptor do
+    // usuario desligado nao persiste contexto estruturado, diagnostico
+    // nem log detalhado, mesmo se o payload trouxer; ausente assume
+    // ligado, como no app antigo.
+    internal static Reporte MontarReporte(
+        CriarReporteRequest pedido, DateTimeOffset agora, Guid? instalacaoId)
+    {
+        var tipo = NormalizarTipo(pedido.Tipo);
+        var categoria = ReportesFormulario.Normalizar(pedido.Categoria);
+        var incluirDiagnostico = pedido.IncluirDiagnostico ?? true;
+        var contextoEstruturado = incluirDiagnostico ? pedido.ContextoEstruturado : null;
+        return new Reporte
+        {
+            Id = Guid.NewGuid(),
+            Tipo = tipo,
+            Categoria = categoria,
+            Titulo = TituloDoPedido(pedido, tipo, categoria),
+            Texto = pedido.Texto!.Trim(),
+            Quando = ReportesFormulario.Normalizar(pedido.Quando),
+            Frequencia = ReportesFormulario.Normalizar(pedido.Frequencia),
+            Impacto = ReportesFormulario.Normalizar(pedido.Impacto),
+            Nota = pedido.Nota,
+            OcorridoEm = pedido.OcorridoEm,
+            VersaoApp = Limpar(pedido.VersaoApp),
+            Plataforma = Limpar(pedido.Plataforma),
+            Contexto = ContextoDoPedido(pedido),
+            ContextoEstruturado = ReportesFormulario.MontarContextoJson(contextoEstruturado),
+            ModalContexto = ReportesFormulario.Normalizar(contextoEstruturado?.Modal),
+            LinhaCodigoContexto = Limpar(contextoEstruturado?.LinhaCodigo),
+            Diagnostico = incluirDiagnostico
+                ? ReportesFormulario.MontarDiagnosticoJson(pedido.Diagnostico)
+                : null,
+            ModeloAparelho = Limpar(pedido.ModeloAparelho),
+            VersaoSistema = Limpar(pedido.VersaoSistema),
+            BateriaPercentual = pedido.BateriaPercentual,
+            BateriaCarregando = pedido.BateriaCarregando,
+            ModoEconomiaBateria = pedido.ModoEconomiaBateria,
+            TipoRede = LimparMinusculo(pedido.TipoRede),
+            UltimaFuncionalidade = Limpar(pedido.UltimaFuncionalidade),
+            FluxoLogs = incluirDiagnostico ? Limpar(pedido.FluxoLogs) : null,
+            PermissaoNotificacao = LimparMinusculo(pedido.PermissaoNotificacao),
+            Tema = LimparMinusculo(pedido.Tema),
+            EscalaFonte = pedido.EscalaFonte,
+            TamanhoTela = Limpar(pedido.TamanhoTela),
+            InstalacaoId = instalacaoId,
+            Estado = "novo",
+            Prioridade = "media",
+            CriadoEm = agora,
+        };
     }
 
     // Espera em segundos ate liberar vaga, ou null se pode enviar.

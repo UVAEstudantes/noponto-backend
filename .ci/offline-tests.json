@@ -52,7 +52,11 @@
     "NoPonto.Tests.EstruturaCuradaImportTests",
     "NoPonto.Tests.BarcasTests",
     "NoPonto.Tests.TremGradeTests",
-    "NoPonto.Tests.ColetaAgregadosTests"
+    "NoPonto.Tests.ColetaAgregadosTests",
+    "NoPonto.Tests.ReportesServiceTests",
+    "NoPonto.Tests.ReportesDiscordTests",
+    "NoPonto.Tests.PainelReportesTests",
+    "NoPonto.Tests.ReportesFeedbackTests"
   ],
   "excluded_methods": [
     "NoPonto.Tests.GpsMatchingDiagnosticsTests.DeterministicAggregationReplay_MeasuresIncrementalCostOnly"

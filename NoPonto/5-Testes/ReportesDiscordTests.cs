@@ -88,10 +88,13 @@ public sealed class ReportesDiscordTests
         Assert.Equal("Redmi Note 10 Pro", campos["Aparelho"]);
         Assert.Equal("Android 13", campos["Sistema"]);
         Assert.Equal("Dados móveis", campos["Rede"]);
-        Assert.Equal(4, campos.Count);
+        // Contexto e ultima tela entram para triar pelo celular; o
+        // diagnostico completo continua so no admin.
+        Assert.Equal("mapa", campos["Contexto"]);
+        Assert.Equal("mapa", campos["Última tela"]);
+        Assert.Equal(6, campos.Count);
         Assert.DoesNotContain("Bateria", campos.Keys);
         Assert.DoesNotContain("Plataforma", campos.Keys);
-        Assert.DoesNotContain("Contexto", campos.Keys);
     }
 
     [Fact]
