@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using NoPonto.Application.Conta;
+using NoPonto.Application.DTOs.Conta;
 using Xunit;
 
 namespace NoPonto.Tests;
@@ -69,6 +70,94 @@ public sealed class ContaTests
         Assert.Contains("ContasCodigosRecuperacao", tabelas);
         Assert.Contains("ContasFavoritos", tabelas);
         Assert.Contains("ContasAvaliacoes", tabelas);
+    }
+
+    [Fact]
+    public void CodigoDeRecuperacaoFormatoAlfabetoEHash()
+    {
+        Assert.Equal(31, CodigoRecuperacaoConta.Alfabeto.Length);
+        Assert.DoesNotContain('0', CodigoRecuperacaoConta.Alfabeto);
+        Assert.DoesNotContain('1', CodigoRecuperacaoConta.Alfabeto);
+        Assert.DoesNotContain('I', CodigoRecuperacaoConta.Alfabeto);
+        Assert.DoesNotContain('L', CodigoRecuperacaoConta.Alfabeto);
+        Assert.DoesNotContain('O', CodigoRecuperacaoConta.Alfabeto);
+
+        var codigo = CodigoRecuperacaoConta.Gerar();
+        Assert.Matches(
+            "^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$", codigo);
+        var normalizado = CodigoRecuperacaoConta.Normalizar(codigo);
+        Assert.Equal(16, normalizado!.Length);
+        // Com ou sem hifen, maiuscula ou minuscula: mesmo codigo.
+        Assert.Equal(normalizado, CodigoRecuperacaoConta.Normalizar(
+            codigo.Replace("-", "").ToLowerInvariant()));
+        Assert.Equal(normalizado, CodigoRecuperacaoConta.Normalizar(
+            codigo.Replace("-", " ")));
+
+        var hash = CodigoRecuperacaoConta.Hash(codigo);
+        Assert.Equal(64, hash.Length);
+        Assert.True(CodigoRecuperacaoConta.Conferir(codigo, hash));
+        Assert.True(CodigoRecuperacaoConta.Conferir(
+            codigo.ToLowerInvariant(), hash));
+        Assert.False(CodigoRecuperacaoConta.Conferir(
+            CodigoRecuperacaoConta.Gerar(), hash));
+        Assert.False(CodigoRecuperacaoConta.Conferir("curto", hash));
+        Assert.False(CodigoRecuperacaoConta.Conferir(codigo, null));
+        Assert.Null(CodigoRecuperacaoConta.Normalizar("OOOO-OOOO-OOOO-OOOO"));
+        Assert.Null(CodigoRecuperacaoConta.Normalizar(null));
+    }
+
+    // Banco nao aberto de proposito: se a guarda nao barrar antes, a
+    // chamada tenta conectar e o teste falha.
+    private static ContaService ServicoSemBanco(LimiteConta limite)
+    {
+        var db = new TransporteDbContext(
+            new DbContextOptionsBuilder<TransporteDbContext>()
+                .UseNpgsql("Host=localhost;Database=not-opened",
+                    x => x.UseNetTopologySuite())
+                .Options);
+        return new ContaService(db, new SenhaConta(), limite);
+    }
+
+    [Fact]
+    public async Task LoginComSenhaCurtaRecusaAntesDoHashEBanco()
+    {
+        var servico = ServicoSemBanco(new LimiteConta());
+        var resultado = await servico.EntrarAsync(
+            new EntrarContaRequest("guilherme", "curta", null),
+            CancellationToken.None);
+        Assert.Equal("credenciais_invalidas", resultado.Erro);
+    }
+
+    [Fact]
+    public async Task RecuperarValidaNovaSenhaAntesDoCodigo()
+    {
+        var servico = ServicoSemBanco(new LimiteConta());
+        var curta = await servico.RecuperarAsync(
+            new RecuperarContaRequest("guilherme", "qualquer", "curta", null),
+            CancellationToken.None);
+        Assert.NotNull(curta.Erros);
+        var comNick = await servico.RecuperarAsync(
+            new RecuperarContaRequest(
+                "guilherme", "qualquer", "guilherme-123", null),
+            CancellationToken.None);
+        Assert.NotNull(comNick.Erros);
+    }
+
+    [Fact]
+    public async Task RecuperarRespeitaLimiteAntesDoBanco()
+    {
+        var limite = new LimiteConta();
+        for (var i = 0; i < 5; i++)
+            limite.Registrar(
+                "recuperar:nick:guilherme", int.MaxValue,
+                TimeSpan.FromMinutes(15));
+        var servico = ServicoSemBanco(limite);
+        var resultado = await servico.RecuperarAsync(
+            new RecuperarContaRequest(
+                "guilherme", "ABCD-EFGH-JKMN-PQRS", "senha-nova-123", null),
+            CancellationToken.None);
+        Assert.Equal("limite_conta", resultado.Erro);
+        Assert.NotNull(resultado.RetryAfterSegundos);
     }
 
     private sealed class RelogioManual(DateTimeOffset agora) : TimeProvider
