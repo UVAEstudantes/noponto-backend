@@ -421,6 +421,221 @@ namespace NoPonto.Migrations
                         });
                 });
 
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaAvaliacao", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AlvoId")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset?>("ApagadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("AtualizadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ContaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Etiquetas")
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Modal")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("Nota")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TipoAlvo")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AlvoId", "CriadoEm");
+
+                    b.HasIndex("ContaId", "AlvoId")
+                        .IsUnique()
+                        .HasFilter("\"ApagadoEm\" IS NULL");
+
+                    b.ToTable("ContasAvaliacoes", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContasAvaliacoes_Etiquetas", "\"Etiquetas\" IS NULL OR jsonb_typeof(\"Etiquetas\") = 'array'");
+
+                            t.HasCheckConstraint("CK_ContasAvaliacoes_Nota", "\"Nota\" >= 1 AND \"Nota\" <= 5");
+
+                            t.HasCheckConstraint("CK_ContasAvaliacoes_TipoAlvo", "\"TipoAlvo\" IN ('linha','parada')");
+                        });
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaCodigoRecuperacao", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CodigoHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ContaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("RevogadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("UsadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CodigoHash")
+                        .IsUnique();
+
+                    b.HasIndex("ContaId", "CriadoEm");
+
+                    b.ToTable("ContasCodigosRecuperacao", (string)null);
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaFavorito", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AlvoId")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<DateTimeOffset?>("ApagadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("AtualizadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ContaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Modal")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<int>("Ordem")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("TipoAlvo")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<long>("Versao")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContaId", "AlvoId")
+                        .IsUnique();
+
+                    b.HasIndex("ContaId", "Ordem");
+
+                    b.ToTable("ContasFavoritos", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContasFavoritos_TipoAlvo", "\"TipoAlvo\" IN ('linha','parada')");
+                        });
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaSessao", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ContaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ExpiraEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("InstalacaoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("RevogadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TokenHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("UltimoUsoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TokenHash")
+                        .IsUnique();
+
+                    b.HasIndex("ContaId", "ExpiraEm");
+
+                    b.ToTable("ContasSessoes", (string)null);
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaUsuario", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ApagadaEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Nick")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("NickNormalizado")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("SenhaHash")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateTimeOffset?>("UltimoAcessoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("NickNormalizado")
+                        .IsUnique()
+                        .HasFilter("\"NickNormalizado\" IS NOT NULL AND \"ApagadaEm\" IS NULL");
+
+                    b.ToTable("ContasUsuarios", (string)null);
+                });
+
             modelBuilder.Entity("NoPonto.Domain.Entities.EventoViagemPersistido", b =>
                 {
                     b.Property<string>("EventId")
@@ -886,6 +1101,25 @@ namespace NoPonto.Migrations
                     b.HasKey("Id");
 
                     b.ToTable("Modais");
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.NickReservado", b =>
+                {
+                    b.Property<string>("NickNormalizado")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("ReservadoAte")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("NickNormalizado");
+
+                    b.HasIndex("ReservadoAte");
+
+                    b.ToTable("NicksReservados", (string)null);
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.OcorrenciaParadaPadrao", b =>
@@ -2261,12 +2495,12 @@ namespace NoPonto.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<string>("Tags")
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("TamanhoTela")
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
-
-                    b.Property<string>("Tags")
-                        .HasColumnType("jsonb");
 
                     b.Property<string>("Tema")
                         .HasMaxLength(10)
@@ -2307,23 +2541,23 @@ namespace NoPonto.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Categoria", "CriadoEm");
+
                     b.HasIndex("Estado", "CriadoEm");
 
                     b.HasIndex("InstalacaoId", "CriadoEm");
-
-                    b.HasIndex("Categoria", "CriadoEm");
 
                     b.HasIndex("Prioridade", "Estado", "CriadoEm");
 
                     b.ToTable("Reportes", null, t =>
                         {
-                            t.HasCheckConstraint("CK_Reportes_Estado", "\"Estado\" IN ('novo','lido','resolvido')");
-
-                            t.HasCheckConstraint("CK_Reportes_Tipo", "\"Tipo\" IN ('problema','sugestao','pergunta','linha_faltando','outro')");
-
                             t.HasCheckConstraint("CK_Reportes_Categoria", "\"Categoria\" IS NULL OR \"Categoria\" IN ('horario_eta','veiculo_nao_passou','parada_linha_errada','tarifa_pagamento','radar_notificacao','mapa','travou_fechou','linha_faltando','parada_faltando','informacao_errada','duvida_uso','melhoria','nova_funcao','outro')");
 
-                            t.HasCheckConstraint("CK_Reportes_Quando", "\"Quando\" IS NULL OR \"Quando\" IN ('agora','hoje','outro_dia')");
+                            t.HasCheckConstraint("CK_Reportes_ContextoEstruturado", "\"ContextoEstruturado\" IS NULL OR jsonb_typeof(\"ContextoEstruturado\") = 'object'");
+
+                            t.HasCheckConstraint("CK_Reportes_Diagnostico", "\"Diagnostico\" IS NULL OR jsonb_typeof(\"Diagnostico\") = 'object'");
+
+                            t.HasCheckConstraint("CK_Reportes_Estado", "\"Estado\" IN ('novo','lido','resolvido')");
 
                             t.HasCheckConstraint("CK_Reportes_Frequencia", "\"Frequencia\" IS NULL OR \"Frequencia\" IN ('uma_vez','as_vezes','sempre')");
 
@@ -2333,11 +2567,11 @@ namespace NoPonto.Migrations
 
                             t.HasCheckConstraint("CK_Reportes_Prioridade", "\"Prioridade\" IN ('baixa','media','alta')");
 
-                            t.HasCheckConstraint("CK_Reportes_Diagnostico", "\"Diagnostico\" IS NULL OR jsonb_typeof(\"Diagnostico\") = 'object'");
-
-                            t.HasCheckConstraint("CK_Reportes_ContextoEstruturado", "\"ContextoEstruturado\" IS NULL OR jsonb_typeof(\"ContextoEstruturado\") = 'object'");
+                            t.HasCheckConstraint("CK_Reportes_Quando", "\"Quando\" IS NULL OR \"Quando\" IN ('agora','hoje','outro_dia')");
 
                             t.HasCheckConstraint("CK_Reportes_Tags", "\"Tags\" IS NULL OR jsonb_typeof(\"Tags\") = 'array'");
+
+                            t.HasCheckConstraint("CK_Reportes_Tipo", "\"Tipo\" IN ('problema','sugestao','pergunta','linha_faltando','outro')");
                         });
                 });
 
@@ -2399,10 +2633,10 @@ namespace NoPonto.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ReporteId", "CriadoEm");
-
                     b.HasIndex("ReporteId", "ChaveIdempotencia")
                         .IsUnique();
+
+                    b.HasIndex("ReporteId", "CriadoEm");
 
                     b.ToTable("ReporteMensagens", null, t =>
                         {
@@ -2770,6 +3004,42 @@ namespace NoPonto.Migrations
                     b.Navigation("Execucao");
 
                     b.Navigation("PadraoVersao");
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaAvaliacao", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.ContaUsuario", null)
+                        .WithMany()
+                        .HasForeignKey("ContaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaCodigoRecuperacao", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.ContaUsuario", null)
+                        .WithMany()
+                        .HasForeignKey("ContaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaFavorito", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.ContaUsuario", null)
+                        .WithMany()
+                        .HasForeignKey("ContaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaSessao", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.ContaUsuario", null)
+                        .WithMany()
+                        .HasForeignKey("ContaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.FormaPagamentoVinculo", b =>
