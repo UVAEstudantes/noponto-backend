@@ -12,11 +12,19 @@ public sealed class ContaUsuarioMapping : IEntityTypeConfiguration<ContaUsuario>
         e.HasKey(x => x.Id);
         e.Property(x => x.Nick).HasMaxLength(20);
         e.Property(x => x.NickNormalizado).HasMaxLength(20);
+        e.Property(x => x.NomeExibicao).HasMaxLength(20);
+        e.Property(x => x.NomeExibicaoNormalizado).HasMaxLength(20);
         e.Property(x => x.SenhaHash).HasMaxLength(512);
         // Unicidade so entre contas vivas; conta apagada e anonima e
         // nao segura o nick (quem segura e NickReservado).
         e.HasIndex(x => x.NickNormalizado).IsUnique()
             .HasFilter("\"NickNormalizado\" IS NOT NULL AND \"ApagadaEm\" IS NULL");
+        // Nome de exibicao unico entre contas vivas. Conta antiga sem
+        // nome (null) nao entra no indice. A colisao cruzada login x
+        // nome de exibicao nao cabe em indice de uma coluna so: quem
+        // fecha e a trava por nome no servico, dentro da transacao.
+        e.HasIndex(x => x.NomeExibicaoNormalizado).IsUnique()
+            .HasFilter("\"NomeExibicaoNormalizado\" IS NOT NULL AND \"ApagadaEm\" IS NULL");
     }
 }
 

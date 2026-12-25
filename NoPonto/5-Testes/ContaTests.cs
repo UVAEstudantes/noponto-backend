@@ -25,7 +25,99 @@ public sealed class ContaTests
     [InlineData("guilherme", "1234567890", false)]
     [InlineData("guilherme", "guilherme-123", false)]
     public void ValidacaoDeNickESenha(string nick, string senha, bool valido) =>
-        Assert.Equal(valido, ContaService.Validar(nick, senha).Count == 0);
+        Assert.Equal(valido, ContaService.Validar(
+            nick, senha, "nome_publico").Count == 0);
+
+    [Theory]
+    [InlineData("Guilherme", true)]
+    [InlineData("Jose_838", true)]
+    [InlineData("JOSÉ", true)]
+    [InlineData("ab", false)]
+    [InlineData("_gui", false)]
+    [InlineData("gui_", false)]
+    [InlineData("gui__838", false)]
+    [InlineData("gui silva", false)]
+    [InlineData("gui!", false)]
+    [InlineData("admin", false)]
+    [InlineData("a_d_m_i_n", false)]
+    [InlineData("nome_muito_longo_12345", false)]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    public void ValidacaoDeNomeExibicao(string? nome, bool valido) =>
+        Assert.Equal(valido,
+            ContaService.ValidarNomeExibicao(nome).Count == 0);
+
+    [Fact]
+    public void NomeExibicaoPreservaCaixaENormalizaSemAcento()
+    {
+        Assert.Equal("José_838",
+            ContaService.LimparNomeExibicao("  José_838 "));
+        Assert.Equal("jose_838",
+            ContaService.NormalizarNomeExibicao("José_838"));
+        Assert.Equal("jose",
+            ContaService.NormalizarNomeExibicao("JOSE"));
+    }
+
+    [Fact]
+    public void CadastroExigeNomeExibicaoESenhaSemNome()
+    {
+        Assert.NotEmpty(ContaService.Validar(
+            "guilherme", "senha-boa-123", null));
+        Assert.NotEmpty(ContaService.Validar(
+            "guilherme", "jose_838-senha", "José_838"));
+        Assert.Empty(ContaService.Validar(
+            "guilherme", "senha-boa-123", "José_838"));
+    }
+
+    // Login e nome de exibicao dividem o mesmo espaco: candidato que
+    // e login de alguem ou nome de exibicao de outra conta esta
+    // ocupado, sem a resposta dizer de qual tipo ele e.
+    [Fact]
+    public void NomeOcupadoFechaColisaoCruzada()
+    {
+        var eu = Guid.NewGuid();
+        var outra = Guid.NewGuid();
+        var contas = new List<(Guid, string?, string?)>
+        {
+            (eu, "meu_login", "meu_nome"),
+            (outra, "login_dela", "nome_dela"),
+            (Guid.NewGuid(), "sem_nome_ainda", null),
+        };
+        // Login de outra conta nao vira meu nome de exibicao.
+        Assert.True(ContaService.NomeOcupado(
+            "login_dela", eu, contas, reservado: false));
+        // Nome de exibicao de outra conta nao vira login nem nome.
+        Assert.True(ContaService.NomeOcupado(
+            "nome_dela", eu, contas, reservado: false));
+        Assert.True(ContaService.NomeOcupado(
+            "nome_dela", null, contas, reservado: false));
+        // Meu proprio login nao vira meu nome de exibicao.
+        Assert.True(ContaService.NomeOcupado(
+            "meu_login", eu, contas, reservado: false));
+        // Meu nome atual nao bloqueia trocar so a caixa.
+        Assert.False(ContaService.NomeOcupado(
+            "meu_nome", eu, contas, reservado: false));
+        // Nome reservado de conta apagada continua ocupado.
+        Assert.True(ContaService.NomeOcupado(
+            "nome_livre", null, contas, reservado: true));
+        Assert.False(ContaService.NomeOcupado(
+            "nome_livre", null, contas, reservado: false));
+    }
+
+    [Fact]
+    public void ModeloTemIndiceUnicoFiltradoDoNomeExibicao()
+    {
+        using var db = new TransporteDbContext(
+            new DbContextOptionsBuilder<TransporteDbContext>()
+                .UseNpgsql("Host=localhost;Database=not-opened", x => x.UseNetTopologySuite())
+                .Options);
+        var conta = db.Model.FindEntityType(typeof(ContaUsuario))!;
+        var indice = conta.GetIndexes().Single(i =>
+            i.Properties.Select(p => p.Name)
+                .SequenceEqual(["NomeExibicaoNormalizado"]));
+        Assert.True(indice.IsUnique);
+        Assert.Contains("IS NOT NULL", indice.GetFilter());
+    }
 
     [Fact]
     public async Task HashArgon2idConfereSenhaCertaERecusaErrada()
@@ -127,6 +219,46 @@ public sealed class ContaTests
             new EntrarContaRequest("guilherme", "curta", null),
             CancellationToken.None);
         Assert.Equal("credenciais_invalidas", resultado.Erro);
+    }
+
+    // Formato invalido, nome reservado, login igual ao nome de
+    // exibicao e pedido vazio respondem nao disponivel sem tocar no
+    // banco e sem dizer o motivo.
+    [Fact]
+    public async Task DisponibilidadeInvalidaRespondeGenericoSemBanco()
+    {
+        var servico = ServicoSemBanco(new LimiteConta());
+        foreach (var pedido in new[]
+        {
+            new DisponibilidadeRequest("ab", null, null),
+            new DisponibilidadeRequest(null, "admin", null),
+            new DisponibilidadeRequest("mesmo_nome", "Mesmo_Nome", null),
+            new DisponibilidadeRequest(null, null, null),
+        })
+        {
+            var resultado = await servico.DisponibilidadeAsync(
+                pedido, CancellationToken.None);
+            Assert.False(resultado.Disponivel);
+            Assert.Null(resultado.Erro);
+        }
+    }
+
+    [Fact]
+    public async Task DisponibilidadeRespeitaLimiteAntesDoBanco()
+    {
+        var instalacao = Guid.NewGuid();
+        var limite = new LimiteConta();
+        for (var i = 0; i < 60; i++)
+            limite.Registrar(
+                $"disponibilidade:instalacao:{instalacao}",
+                int.MaxValue, TimeSpan.FromMinutes(15));
+        var servico = ServicoSemBanco(limite);
+        var resultado = await servico.DisponibilidadeAsync(
+            new DisponibilidadeRequest("nome_livre", null, instalacao),
+            CancellationToken.None);
+        Assert.Equal("limite_conta", resultado.Erro);
+        Assert.NotNull(resultado.RetryAfterSegundos);
+        Assert.Null(resultado.Disponivel);
     }
 
     [Fact]

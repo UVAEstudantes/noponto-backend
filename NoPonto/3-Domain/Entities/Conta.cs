@@ -9,6 +9,13 @@ public sealed class ContaUsuario
     public Guid Id { get; set; }
     public string? Nick { get; set; }
     public string? NickNormalizado { get; set; }
+    // Nome publico, separado do login: e o que aparece para outras
+    // pessoas (avaliacoes). O nick e so login e nunca e exibido.
+    // Conta antiga fica com null ate definir o nome. A caixa digitada
+    // fica em NomeExibicao; a unicidade usa a forma normalizada
+    // (minusculas, sem acento).
+    public string? NomeExibicao { get; set; }
+    public string? NomeExibicaoNormalizado { get; set; }
     public string? SenhaHash { get; set; }
     public DateTimeOffset CriadoEm { get; set; }
     public DateTimeOffset? UltimoAcessoEm { get; set; }

@@ -632,6 +632,14 @@ namespace NoPonto.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("NomeExibicao")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("NomeExibicaoNormalizado")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
                     b.Property<string>("SenhaHash")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
@@ -644,6 +652,10 @@ namespace NoPonto.Migrations
                     b.HasIndex("NickNormalizado")
                         .IsUnique()
                         .HasFilter("\"NickNormalizado\" IS NOT NULL AND \"ApagadaEm\" IS NULL");
+
+                    b.HasIndex("NomeExibicaoNormalizado")
+                        .IsUnique()
+                        .HasFilter("\"NomeExibicaoNormalizado\" IS NOT NULL AND \"ApagadaEm\" IS NULL");
 
                     b.ToTable("ContasUsuarios", (string)null);
                 });
