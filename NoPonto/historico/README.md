@@ -16,4 +16,4 @@ sobrescrever as anteriores. Este índice resume cada dia em uma linha.
 - [2026-12-22](2026-12-22.md) — data do lote de importação normalizada para UTC, trecho do problema derivado do desenho da versão e recálculo POI-parada com pré-filtro geometry.
 - [2026-12-23](2026-12-23.md) — velocidade derivada do VLT para ETA e Radar.
 - [2026-12-24](2026-12-24.md) — ITS direcionada em sombra para ônibus (episódio sumiu/sem sentido, controle pareado e ponte julgada no retorno do GTFS).
-- [2026-12-25](2026-12-25.md) — conta opcional com nick e senha, sessão por token e tabelas das próximas etapas.
+- [2026-12-25](2026-12-25.md) — conta opcional com nick e senha, sessão por token, nome de exibição separado do login, avaliações de linha e parada e lista admin de contas.
