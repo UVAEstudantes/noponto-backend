@@ -536,6 +536,76 @@ public sealed partial class ContaService(
         return new(Conta: ContaDto(conta));
     }
 
+    internal static bool OrdenacaoContasValida(string? ordenacao) =>
+        ordenacao is null or "" or "-criadaEm" or "criadaEm"
+            or "-nomeExibicao" or "nomeExibicao"
+            or "-ultimoAcessoEm" or "ultimoAcessoEm";
+
+    // Lista de contas para a administracao, sem login nem dado
+    // sensivel. Busca pelo nome de exibicao sem diferenciar caixa nem
+    // acento; ordenacao padrao da mais nova para a mais antiga.
+    public async Task<(IReadOnlyList<ContaAdminDto> Itens, int Total)>
+        ListarContasAdminAsync(
+            int pagina, int tamanho, string? busca, string? ordenacao,
+            CancellationToken ct)
+    {
+        pagina = Math.Max(1, pagina);
+        tamanho = Math.Clamp(tamanho, 1, 100);
+        var consulta = db.ContasUsuarios.Where(c => c.ApagadaEm == null);
+        var termo = NormalizarNomeExibicao(busca);
+        if (termo.Length > 0)
+            consulta = consulta.Where(c =>
+                c.NomeExibicaoNormalizado != null &&
+                c.NomeExibicaoNormalizado.Contains(termo));
+        consulta = ordenacao switch
+        {
+            "criadaEm" => consulta.OrderBy(c => c.CriadoEm),
+            "nomeExibicao" => consulta
+                .OrderBy(c => c.NomeExibicaoNormalizado)
+                .ThenByDescending(c => c.CriadoEm),
+            "-nomeExibicao" => consulta
+                .OrderByDescending(c => c.NomeExibicaoNormalizado)
+                .ThenByDescending(c => c.CriadoEm),
+            "ultimoAcessoEm" => consulta
+                .OrderBy(c => c.UltimoAcessoEm)
+                .ThenByDescending(c => c.CriadoEm),
+            "-ultimoAcessoEm" => consulta
+                .OrderByDescending(c => c.UltimoAcessoEm)
+                .ThenByDescending(c => c.CriadoEm),
+            _ => consulta.OrderByDescending(c => c.CriadoEm),
+        };
+
+        var total = await consulta.CountAsync(ct);
+        var contas = await consulta
+            .Skip((pagina - 1) * tamanho)
+            .Take(tamanho)
+            .ToListAsync(ct);
+        var ids = contas.Select(c => c.Id).ToList();
+        var favoritos = await db.ContasFavoritos
+            .Where(f => ids.Contains(f.ContaId) && f.ApagadoEm == null)
+            .GroupBy(f => f.ContaId)
+            .Select(g => new { ContaId = g.Key, Total = g.Count() })
+            .ToDictionaryAsync(g => g.ContaId, g => g.Total, ct);
+        var avaliacoes = await db.ContasAvaliacoes
+            .Where(a => ids.Contains(a.ContaId) && a.ApagadoEm == null)
+            .GroupBy(a => a.ContaId)
+            .Select(g => new
+            {
+                ContaId = g.Key,
+                Total = g.Count(),
+                Comentarios = g.Count(a => a.Comentario != null),
+            })
+            .ToDictionaryAsync(g => g.ContaId, ct);
+        var itens = contas.Select(c => new ContaAdminDto(
+            AvaliacoesConta.IdCurto(c.Id), c.NomeExibicao, c.CriadoEm,
+            c.UltimoAcessoEm,
+            favoritos.GetValueOrDefault(c.Id),
+            avaliacoes.TryGetValue(c.Id, out var a) ? a.Total : 0,
+            avaliacoes.TryGetValue(c.Id, out var b) ? b.Comentarios : 0,
+            c.AvaliacoesBloqueadasEm is not null)).ToList();
+        return (itens, total);
+    }
+
     public async Task<ResultadoConta> FavoritosAsync(
         string? token, CancellationToken ct)
     {

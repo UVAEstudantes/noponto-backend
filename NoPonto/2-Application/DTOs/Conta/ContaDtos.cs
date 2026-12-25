@@ -33,6 +33,16 @@ public sealed record SessaoContaDto(
     string Nick, string Login, string? NomeExibicao,
     string Token, DateTimeOffset ExpiraEm, string? CodigoRecuperacao);
 public sealed record CodigoRecuperacaoDto(string CodigoRecuperacao);
+
+// Conta como a administracao lista: nome de exibicao, datas, contagens
+// e bloqueio de avaliar, com id curto para moderacao. Nunca login,
+// senha, codigo, token nem favoritos detalhados. Reporte nao entra na
+// contagem porque reporte nao tem vinculo com conta.
+public sealed record ContaAdminDto(
+    string IdCurto, string? NomeExibicao,
+    DateTimeOffset CriadaEm, DateTimeOffset? UltimoAcessoEm,
+    int Favoritos, int Avaliacoes, int Comentarios,
+    bool BloqueadaAvaliar);
 public sealed record MinhaContaDto(
     string Nick, string Login, string? NomeExibicao, DateTimeOffset CriadoEm);
 

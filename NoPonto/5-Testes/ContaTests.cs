@@ -119,6 +119,36 @@ public sealed class ContaTests
         Assert.Contains("IS NOT NULL", indice.GetFilter());
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("-criadaEm", true)]
+    [InlineData("criadaEm", true)]
+    [InlineData("-nomeExibicao", true)]
+    [InlineData("ultimoAcessoEm", true)]
+    [InlineData("-login", false)]
+    [InlineData("nick", false)]
+    public void OrdenacaoDaListaAdminDeContas(
+        string? ordenacao, bool valida) =>
+        Assert.Equal(valida,
+            ContaService.OrdenacaoContasValida(ordenacao));
+
+    // A lista admin nao pode carregar login nem dado sensivel: se um
+    // campo desses entrar no DTO, este teste quebra.
+    [Fact]
+    public void ContaAdminDtoNaoTemLoginNemDadoSensivel()
+    {
+        var campos = typeof(ContaAdminDto).GetProperties()
+            .Select(p => p.Name).ToHashSet();
+        Assert.Equal(
+            new HashSet<string>
+            {
+                "IdCurto", "NomeExibicao", "CriadaEm", "UltimoAcessoEm",
+                "Favoritos", "Avaliacoes", "Comentarios",
+                "BloqueadaAvaliar",
+            },
+            campos);
+    }
+
     [Fact]
     public async Task HashArgon2idConfereSenhaCertaERecusaErrada()
     {

@@ -42,6 +42,7 @@
     <Compile Include="1-API/Controllers/Admin/AdminAvisosController.cs" />
     <Compile Include="1-API/Controllers/Admin/AdminReportesController.cs" />
     <Compile Include="1-API/Controllers/Admin/AdminAvaliacoesController.cs" />
+    <Compile Include="1-API/Controllers/Admin/AdminContasController.cs" />
     <Compile Remove="1-API/Controllers/ItinerariosController.cs" />
     <Compile Remove="1-API/Controllers/LinhasController.cs" />
     <Compile Remove="1-API/Controllers/ParadasController.cs" />
