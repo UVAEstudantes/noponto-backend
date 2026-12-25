@@ -608,8 +608,9 @@ public sealed record ContinuidadeJanelasDto(
             Valor(c, "ponte_segura_recusada_sentido"),
             Valor(c, "ponte_segura_recusada_progresso"),
             Valor(c, "ponte_segura_recusada_gps"),
-            // Pendente e instantaneo: no acumulado vai zerado, como os
-            // demais medidores; o retrato de agora e so do processo.
+            // Pendente no acumulado e derivado em Criar (entradas menos
+            // desfechos): zerar quebrava a conta entradas = desfechos +
+            // pendentes e fazia o acumulado parecer nao acumular.
             0, Valor(c, "ponte_segura_correta"),
             Valor(c, "ponte_segura_errada"),
             Valor(c, "ponte_segura_errada_linha"),
@@ -788,8 +789,11 @@ public sealed record ItsDirecionadaDto(
 // Total/Acertou/Divergiu/OutroSentido/OutraLinha/ProgressoRegressivo e
 // os percentuais sao os nomes do contrato do painel (adm PR #49),
 // derivados dos mesmos contadores: total e quem entrou no subgrupo
-// (seguras), divergencia e sobre as julgadas (acertou+divergiu), sem
-// retorno sobre o total e cobertura e seguras sobre avaliadas.
+// (seguras), desfechos e quem ja fechou (acertou+divergiu+sem retorno),
+// pendentes e o resto (total - desfechos, nunca negativo), divergencia
+// e sobre as julgadas (acertou+divergiu), sem retorno e sobre os
+// desfechos fechados (pendente ainda nao e sem retorno) e cobertura e
+// seguras sobre avaliadas. Entradas = desfechos + pendentes sempre.
 // Percentual sem base vai nulo, nunca zero enganoso.
 public sealed record ItsPonteSeguraDto(
     long Avaliadas, long Seguras,
@@ -799,7 +803,7 @@ public sealed record ItsPonteSeguraDto(
     long ErradaLinha, long ErradaSentido,
     long ErradaProgresso, long ErradaDistancia,
     long SemRetorno,
-    long Total = 0, long Acertou = 0, long Divergiu = 0,
+    long Total = 0, long Desfechos = 0, long Acertou = 0, long Divergiu = 0,
     long OutroSentido = 0, long OutraLinha = 0,
     long ProgressoRegressivo = 0,
     double? DivergenciaPercentual = null,
@@ -817,17 +821,27 @@ public sealed record ItsPonteSeguraDto(
         long recusadaSentido, long recusadaProgresso, long recusadaGps,
         int pendentes, long correta, long errada, long erradaLinha,
         long erradaSentido, long erradaProgresso, long erradaDistancia,
-        long semRetorno) => new(
-        avaliadas, seguras, recusadaLinha, recusadaSentido,
-        recusadaProgresso, recusadaGps, pendentes, correta, errada,
-        erradaLinha, erradaSentido, erradaProgresso, erradaDistancia,
-        semRetorno,
-        Total: seguras, Acertou: correta, Divergiu: errada,
-        OutroSentido: erradaSentido, OutraLinha: erradaLinha,
-        ProgressoRegressivo: erradaProgresso,
-        DivergenciaPercentual: Percentual(errada, correta + errada),
-        SemRetornoPercentual: Percentual(semRetorno, seguras),
-        CoberturaPercentual: Percentual(seguras, avaliadas));
+        long semRetorno)
+    {
+        var desfechos = correta + errada + semRetorno;
+        // Pendente derivado dos contadores, nao do retrato: no processo
+        // bate com as pontes aguardando retorno e no acumulado mantem
+        // entradas = desfechos + pendentes mesmo apos restart (o
+        // medidor instantaneo zerava e a conta nao fechava).
+        var pendentesDerivados = (int)Math.Max(0, seguras - desfechos);
+        return new(
+            avaliadas, seguras, recusadaLinha, recusadaSentido,
+            recusadaProgresso, recusadaGps, pendentesDerivados, correta,
+            errada, erradaLinha, erradaSentido, erradaProgresso,
+            erradaDistancia, semRetorno,
+            Total: seguras, Desfechos: desfechos, Acertou: correta,
+            Divergiu: errada,
+            OutroSentido: erradaSentido, OutraLinha: erradaLinha,
+            ProgressoRegressivo: erradaProgresso,
+            DivergenciaPercentual: Percentual(errada, correta + errada),
+            SemRetornoPercentual: Percentual(semRetorno, desfechos),
+            CoberturaPercentual: Percentual(seguras, avaliadas));
+    }
 
     private static double? Percentual(long parte, long todo) =>
         todo > 0 ? Math.Round(parte * 100.0 / todo, 2) : null;
