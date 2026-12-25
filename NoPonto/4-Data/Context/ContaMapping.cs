@@ -69,7 +69,10 @@ public sealed class ContaFavoritoMapping : IEntityTypeConfiguration<ContaFavorit
         e.HasKey(x => x.Id);
         e.Property(x => x.TipoAlvo).HasMaxLength(10).IsRequired();
         e.Property(x => x.AlvoId).HasMaxLength(120).IsRequired();
+        e.Property(x => x.Codigo).HasMaxLength(40);
+        e.Property(x => x.Nome).HasMaxLength(200);
         e.Property(x => x.Modal).HasMaxLength(20);
+        e.Property(x => x.ModalId).HasMaxLength(80);
         e.HasIndex(x => new { x.ContaId, x.AlvoId }).IsUnique();
         e.HasIndex(x => new { x.ContaId, x.Ordem });
         e.HasOne<ContaUsuario>().WithMany().HasForeignKey(x => x.ContaId)

@@ -11,6 +11,8 @@ public sealed record ResultadoConta(
     SessaoContaDto? Sessao = null,
     MinhaContaDto? Conta = null,
     CodigoRecuperacaoDto? Codigo = null,
+    FavoritosContaDto? Favoritos = null,
+    bool ConflitoVersao = false,
     IReadOnlyList<string>? Erros = null,
     string? Erro = null,
     int? RetryAfterSegundos = null);
@@ -369,6 +371,56 @@ public sealed partial class ContaService(
             await db.SaveChangesAsync(ct);
         }
         return new(Conta: new MinhaContaDto(conta.Nick!, conta.CriadoEm));
+    }
+
+    public async Task<ResultadoConta> FavoritosAsync(
+        string? token, CancellationToken ct)
+    {
+        var (conta, _) = await ResolverSessaoAsync(token, ct);
+        if (conta is null) return new(Erro: "sessao_invalida");
+        var linhas = await db.ContasFavoritos
+            .Where(f => f.ContaId == conta.Id)
+            .ToListAsync(ct);
+        var versao = linhas.Count == 0 ? 0 : linhas.Max(f => f.Versao);
+        return new(Favoritos: new FavoritosContaDto(
+            versao, FavoritosConta.Ativos(linhas)));
+    }
+
+    // PUT da lista completa. Sem unir, versaoBase velha e conflito e
+    // devolve a lista atual para o app se atualizar. Com unir
+    // (primeiro login) junta local e servidor ignorando a base.
+    // Transacao com trava da conta serializa dois aparelhos.
+    public async Task<ResultadoConta> SalvarFavoritosAsync(
+        string? token, SalvarFavoritosRequest pedido, CancellationToken ct)
+    {
+        var (conta, _) = await ResolverSessaoAsync(token, ct);
+        if (conta is null) return new(Erro: "sessao_invalida");
+        if (pedido.VersaoBase < 0)
+            return new(Erros: ["versaoBase invalida."]);
+
+        var agora = Clock.GetUtcNow();
+        var erros = FavoritosConta.Validar(
+            pedido.Favoritos, agora, out var validados);
+        if (erros.Count > 0) return new(Erros: erros);
+
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        await TravarContaAsync(conta.Id, ct);
+        var linhas = await db.ContasFavoritos
+            .Where(f => f.ContaId == conta.Id)
+            .ToListAsync(ct);
+        var plano = FavoritosConta.Planejar(
+            linhas, validados, pedido.Unir == true, pedido.VersaoBase,
+            conta.Id, agora);
+        var dto = new FavoritosContaDto(plano.Versao, plano.Favoritos);
+        if (plano.Conflito)
+            return new(
+                Favoritos: dto, ConflitoVersao: true,
+                Erro: "versao_desatualizada");
+
+        db.ContasFavoritos.AddRange(plano.Novos);
+        await db.SaveChangesAsync(ct);
+        await transacao.CommitAsync(ct);
+        return new(Favoritos: dto);
     }
 
     public async Task<bool> SairAsync(string? token, CancellationToken ct)

@@ -87,6 +87,41 @@ public sealed class ContaController(ContaService contas) : ControllerBase
         return resultado.Conta is { } conta ? Ok(conta) : Erro(resultado);
     }
 
+    [HttpGet("favoritos")]
+    [ProducesResponseType<FavoritosContaDto>(200)]
+    [ProducesResponseType(401)]
+    public async Task<ActionResult<FavoritosContaDto>> Favoritos(
+        CancellationToken ct)
+    {
+        var resultado = await contas.FavoritosAsync(Token(), ct);
+        return resultado.Favoritos is { } favoritos
+            ? Ok(favoritos)
+            : Erro(resultado);
+    }
+
+    // Conflito de versao devolve 409 com a lista atual no corpo, para
+    // o app trocar a base e tentar de novo sem outra chamada.
+    [HttpPut("favoritos")]
+    [ProducesResponseType<FavoritosContaDto>(200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(409)]
+    public async Task<ActionResult<FavoritosContaDto>> SalvarFavoritos(
+        [FromBody] SalvarFavoritosRequest pedido, CancellationToken ct)
+    {
+        var resultado = await contas.SalvarFavoritosAsync(Token(), pedido, ct);
+        if (resultado.ConflitoVersao && resultado.Favoritos is { } atual)
+            return Conflict(new
+            {
+                erro = "versao_desatualizada",
+                versao = atual.Versao,
+                favoritos = atual.Favoritos,
+            });
+        return resultado.Favoritos is { } favoritos
+            ? Ok(favoritos)
+            : Erro(resultado);
+    }
+
     [HttpPost("sair")]
     [ProducesResponseType(204)]
     [ProducesResponseType(401)]

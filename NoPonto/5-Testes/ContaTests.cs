@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using NoPonto.Application.Conta;
 using NoPonto.Application.DTOs.Conta;
+using NoPonto.Domain.Entities;
 using Xunit;
 
 namespace NoPonto.Tests;
@@ -158,6 +159,174 @@ public sealed class ContaTests
             CancellationToken.None);
         Assert.Equal("limite_conta", resultado.Erro);
         Assert.NotNull(resultado.RetryAfterSegundos);
+    }
+
+    private static readonly DateTimeOffset Agora =
+        new(2026, 12, 25, 18, 0, 0, TimeSpan.Zero);
+    private static readonly Guid ContaId = Guid.NewGuid();
+
+    private static FavoritoContaDto Favorito(
+        string linhaId, string modal = "onibus",
+        DateTimeOffset? adicionadaEm = null) => new(
+        linhaId, linhaId, $"Linha {linhaId}", modal, null,
+        adicionadaEm ?? Agora.AddDays(-1));
+
+    private static ContaFavorito Linha(
+        string alvoId, int ordem, long versao,
+        DateTimeOffset? apagadoEm = null) => new()
+    {
+        Id = Guid.NewGuid(),
+        ContaId = ContaId,
+        TipoAlvo = "linha",
+        AlvoId = alvoId,
+        Codigo = alvoId,
+        Nome = $"Linha {alvoId}",
+        Modal = "onibus",
+        Ordem = ordem,
+        Versao = versao,
+        CriadoEm = Agora.AddDays(-2),
+        AtualizadoEm = Agora.AddDays(-2),
+        ApagadoEm = apagadoEm,
+    };
+
+    private static IReadOnlyList<FavoritoValidado> Validados(
+        params FavoritoContaDto[] favoritos)
+    {
+        var erros = FavoritosConta.Validar(favoritos, Agora, out var lista);
+        Assert.Empty(erros);
+        return lista;
+    }
+
+    [Fact]
+    public void FavoritosValidacaoLimitesEModal()
+    {
+        Assert.NotEmpty(FavoritosConta.Validar(null, Agora, out _));
+        Assert.NotEmpty(FavoritosConta.Validar(
+            Enumerable.Range(0, 201).Select(i => Favorito($"l{i}")).ToList(),
+            Agora, out _));
+        Assert.NotEmpty(FavoritosConta.Validar(
+            [Favorito("838", modal: "aviao")], Agora, out _));
+        Assert.NotEmpty(FavoritosConta.Validar(
+            [Favorito("")], Agora, out _));
+        Assert.NotEmpty(FavoritosConta.Validar(
+            [new FavoritoContaDto("838", new string('9', 41), "x",
+                "onibus", null, null)], Agora, out _));
+        // Duplicado fica so o primeiro; adicionadaEm futura vira agora.
+        var lista = Validados(
+            Favorito("838", adicionadaEm: Agora.AddDays(30)),
+            Favorito("838"));
+        Assert.Single(lista);
+        Assert.Equal(Agora, lista[0].AdicionadaEm);
+    }
+
+    [Fact]
+    public void FavoritosPrimeiroPutCarimbaVersaoUm()
+    {
+        var plano = FavoritosConta.Planejar(
+            [], Validados(Favorito("838"), Favorito("855", "brt")),
+            unir: false, versaoBase: 0, ContaId, Agora);
+        Assert.False(plano.Conflito);
+        Assert.Equal(1, plano.Versao);
+        Assert.Equal(2, plano.Novos.Count);
+        Assert.All(plano.Novos, f => Assert.Equal(1, f.Versao));
+        Assert.Equal(["838", "855"],
+            plano.Favoritos.Select(f => f.LinhaId!).ToArray());
+    }
+
+    [Fact]
+    public void FavoritosPutSemMudancaMantemVersao()
+    {
+        var existentes = new List<ContaFavorito>
+            { Linha("838", 0, 3), Linha("855", 1, 3) };
+        var plano = FavoritosConta.Planejar(
+            existentes, Validados(Favorito("838"), Favorito("855")),
+            unir: false, versaoBase: 3, ContaId, Agora);
+        Assert.False(plano.Conflito);
+        Assert.Equal(3, plano.Versao);
+        Assert.Empty(plano.Novos);
+        Assert.All(existentes, f => Assert.Equal(3, f.Versao));
+    }
+
+    [Fact]
+    public void FavoritosConflitoDevolveListaAtual()
+    {
+        var existentes = new List<ContaFavorito>
+            { Linha("838", 0, 4), Linha("855", 1, 2, Agora.AddHours(-1)) };
+        var plano = FavoritosConta.Planejar(
+            existentes, Validados(Favorito("884")),
+            unir: false, versaoBase: 3, ContaId, Agora);
+        Assert.True(plano.Conflito);
+        Assert.Equal(4, plano.Versao);
+        Assert.Equal(["838"],
+            plano.Favoritos.Select(f => f.LinhaId!).ToArray());
+    }
+
+    [Fact]
+    public void FavoritosRemocaoViraLapideECarimbaSoAlteradas()
+    {
+        var existentes = new List<ContaFavorito>
+            { Linha("838", 0, 2), Linha("855", 1, 2) };
+        var plano = FavoritosConta.Planejar(
+            existentes, Validados(Favorito("838")),
+            unir: false, versaoBase: 2, ContaId, Agora);
+        Assert.Equal(3, plano.Versao);
+        Assert.Equal(["838"],
+            plano.Favoritos.Select(f => f.LinhaId!).ToArray());
+        Assert.Equal(2, existentes[0].Versao);
+        Assert.Equal(Agora, existentes[1].ApagadoEm);
+        Assert.Equal(3, existentes[1].Versao);
+    }
+
+    [Fact]
+    public void FavoritosReordenarCarimbaMovidas()
+    {
+        var existentes = new List<ContaFavorito>
+            { Linha("838", 0, 2), Linha("855", 1, 2) };
+        var plano = FavoritosConta.Planejar(
+            existentes, Validados(Favorito("855"), Favorito("838")),
+            unir: false, versaoBase: 2, ContaId, Agora);
+        Assert.Equal(3, plano.Versao);
+        Assert.Equal(["855", "838"],
+            plano.Favoritos.Select(f => f.LinhaId!).ToArray());
+        Assert.All(existentes, f => Assert.Equal(3, f.Versao));
+    }
+
+    [Fact]
+    public void FavoritosUnirJuntaSemRessuscitarRemocaoNova()
+    {
+        var existentes = new List<ContaFavorito>
+        {
+            Linha("838", 0, 5),
+            Linha("855", 1, 6, Agora.AddHours(-2)),
+            Linha("884", 2, 4, Agora.AddDays(-3)),
+        };
+        // Local tinha 855 adicionada antes da remocao no servidor e
+        // 884 adicionada depois da remocao dela; 838 ja estava la.
+        var plano = FavoritosConta.Planejar(
+            existentes,
+            Validados(
+                Favorito("855", adicionadaEm: Agora.AddDays(-1)),
+                Favorito("884", adicionadaEm: Agora.AddHours(-1)),
+                Favorito("67", "brt")),
+            unir: true, versaoBase: 0, ContaId, Agora);
+        Assert.False(plano.Conflito);
+        Assert.Equal(7, plano.Versao);
+        Assert.Equal(["884", "67", "838"],
+            plano.Favoritos.Select(f => f.LinhaId!).ToArray());
+        Assert.NotNull(existentes[1].ApagadoEm);
+        Assert.Null(existentes[2].ApagadoEm);
+        Assert.Equal(7, existentes[2].Versao);
+    }
+
+    [Fact]
+    public void FavoritosUnirSemNovidadeMantemVersao()
+    {
+        var existentes = new List<ContaFavorito> { Linha("838", 0, 5) };
+        var plano = FavoritosConta.Planejar(
+            existentes, Validados(Favorito("838")),
+            unir: true, versaoBase: 0, ContaId, Agora);
+        Assert.Equal(5, plano.Versao);
+        Assert.Empty(plano.Novos);
     }
 
     private sealed class RelogioManual(DateTimeOffset agora) : TimeProvider

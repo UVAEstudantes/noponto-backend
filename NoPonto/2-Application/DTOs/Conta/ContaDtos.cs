@@ -15,3 +15,17 @@ public sealed record SessaoContaDto(
     string Nick, string Token, DateTimeOffset ExpiraEm, string? CodigoRecuperacao);
 public sealed record CodigoRecuperacaoDto(string CodigoRecuperacao);
 public sealed record MinhaContaDto(string Nick, DateTimeOffset CriadoEm);
+
+// Favorito como o app guarda localmente. AdicionadaEm pode vir nula
+// de lista antiga; o servidor usa o momento da sincronizacao.
+public sealed record FavoritoContaDto(
+    string? LinhaId, string? Codigo, string? Nome, string? Modal,
+    string? ModalId, DateTimeOffset? AdicionadaEm);
+public sealed record FavoritosContaDto(
+    long Versao, IReadOnlyList<FavoritoContaDto> Favoritos);
+
+// Unir so no primeiro login deste aparelho: junta a lista local com a
+// do servidor ignorando a versaoBase. Depois disso a lista tem versao
+// e PUT com versaoBase velha recebe conflito.
+public sealed record SalvarFavoritosRequest(
+    long VersaoBase, IReadOnlyList<FavoritoContaDto>? Favoritos, bool? Unir);
