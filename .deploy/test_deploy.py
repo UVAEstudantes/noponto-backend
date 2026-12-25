@@ -478,8 +478,36 @@ class DeployTests(unittest.TestCase):
         # completo estourou o timeout no servidor caseiro.
         self.assertIn('-Fc -Z1', fonte)
         self.assertIn('--exclude-table-data=', fonte)
-        for tabela in ('HistoricoPassagens', 'PosicoesVeiculo'):
-            self.assertIn(tabela, fonte)
+        # Timeout abaixo do teto de 900 s do job de deploy, com folga
+        # para aplicar a migration e o health check depois do backup.
+        self.assertIn('BACKUP_TIMEOUT_SEGUNDOS = 600', fonte)
+        import ast
+        arvore = ast.parse(fonte)
+        sem_dados = next(
+            {elt.value for elt in no.value.elts}
+            for no in arvore.body
+            if isinstance(no, ast.Assign)
+            and getattr(no.targets[0], 'id', '') == 'BACKUP_SEM_DADOS')
+        # Historico, shadow, agregados derivados/importados e estado
+        # operacional regeneravel entram so com schema.
+        regeneraveis = {
+            'PosicoesVeiculo', 'HistoricoPassagens', 'EventosViagem',
+            'TelemetriasVeiculoMl', 'PrevisoesEtaV2',
+            'PositionCorrectionShadowOrigins', 'EtaShadowAgregados',
+            'EtaShadowSerieHora', 'EtaTrechosAgregados',
+            'EtaCandidatoSerieDia', 'FrequenciaAgregados',
+            'FrequenciaDiariaAgregados', 'JaePerfilAgregados',
+            'ColetaContinuidadeAgregados', 'ViagensOperacionais',
+            'OutboxViagens'}
+        self.assertLessEqual(regeneraveis, sem_dados)
+        # Dado de negocio nunca sai do backup pre-migration.
+        negocio = {
+            'ContasUsuarios', 'ContasSessoes', 'ContasFavoritos',
+            'ContasAvaliacoes', 'ContasCodigosRecuperacao',
+            'NicksReservados', 'Reportes', 'ReporteMensagens',
+            'RadarProgramacoes', 'Linhas', 'Sentidos', 'Paradas',
+            'Tarifas', 'FormasPagamento', 'Avisos'}
+        self.assertTrue(negocio.isdisjoint(sem_dados))
         # Timeout nomeia passo e tempo, mata o grupo e o pg_dump interno.
         self.assertIn('Backup pre-migration estourou o timeout de %d s', fonte)
         self.assertIn('os.killpg(processo.pid, signal.SIGKILL)', fonte)

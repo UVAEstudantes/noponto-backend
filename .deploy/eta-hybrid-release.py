@@ -316,14 +316,26 @@ def _migration_command(image, env_file, mode, timeout=300):
 # o deploy antes da migration. O backup pre-migration protege estrutura e
 # dado de negocio contra migration ruim; historico regeneravel entra so
 # com schema, sem dados. Compressao leve (-Z1) troca tamanho por CPU, que
-# e o recurso escasso aqui. Timeout abaixo do teto do job com folga para
-# aplicar a migration depois.
-BACKUP_TIMEOUT_SEGUNDOS = 420
+# e o recurso escasso aqui.
+# Em 2026-12-25 o backup leve estourou os 420 s de novo (job de 7m57s,
+# API antiga intacta): os agregados criados depois de 2026-12-21
+# (trechos/candidato do shadow, frequencia, perfil Jae importado e
+# coleta) e o estado operacional de viagem nao estavam na exclusao e o
+# banco seguiu crescendo. Entram so tabelas derivadas, importadas ou de
+# estado operacional regeneravel pelo fluxo de GPS; conta, reportes,
+# radar, cadastros e tarifas continuam inteiros no dump. Timeout de
+# 600 s: o job de deploy tem teto de 900 s e o restante da run que
+# falhou somou cerca de 1 min, entao sobra folga para aplicar a
+# migration e o health check depois do backup.
+BACKUP_TIMEOUT_SEGUNDOS = 600
 BACKUP_SEM_DADOS = (
     'PosicoesVeiculo', 'HistoricoPassagens', 'EventosViagem',
     'TelemetriasVeiculoMl', 'PrevisoesEtaV2',
     'PositionCorrectionShadowOrigins', 'EtaShadowAgregados',
-    'EtaShadowSerieHora',
+    'EtaShadowSerieHora', 'EtaTrechosAgregados', 'EtaCandidatoSerieDia',
+    'FrequenciaAgregados', 'FrequenciaDiariaAgregados',
+    'JaePerfilAgregados', 'ColetaContinuidadeAgregados',
+    'ViagensOperacionais', 'OutboxViagens',
 )
 
 def _diretorio_backup():
