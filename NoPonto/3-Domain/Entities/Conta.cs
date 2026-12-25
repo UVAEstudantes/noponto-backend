@@ -49,16 +49,21 @@ public sealed class ContaCodigoRecuperacao
     public DateTimeOffset? RevogadoEm { get; set; }
 }
 
-// Tabela da etapa de favoritos sincronizados. AlvoId estavel do
-// cadastro, nunca so o codigo exibido. ApagadoEm e lapide de
+// Favoritos sincronizados. AlvoId e o linhaId estavel do cadastro,
+// nunca so o codigo exibido; Codigo/Nome/ModalId guardam o que o app
+// mostra sem precisar recarregar o cadastro. ApagadoEm e lapide de
 // sincronizacao: favorito removido nao reaparece de outro aparelho.
+// CriadoEm guarda quando a pessoa adicionou (adicionadaEm do app).
 public sealed class ContaFavorito
 {
     public Guid Id { get; set; }
     public Guid ContaId { get; set; }
     public string TipoAlvo { get; set; } = "linha";
     public string AlvoId { get; set; } = "";
+    public string? Codigo { get; set; }
+    public string? Nome { get; set; }
     public string? Modal { get; set; }
+    public string? ModalId { get; set; }
     public int Ordem { get; set; }
     public long Versao { get; set; }
     public DateTimeOffset CriadoEm { get; set; }

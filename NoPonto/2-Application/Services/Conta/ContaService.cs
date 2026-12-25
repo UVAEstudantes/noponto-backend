@@ -10,6 +10,9 @@ namespace NoPonto.Application.Conta;
 public sealed record ResultadoConta(
     SessaoContaDto? Sessao = null,
     MinhaContaDto? Conta = null,
+    CodigoRecuperacaoDto? Codigo = null,
+    FavoritosContaDto? Favoritos = null,
+    bool ConflitoVersao = false,
     IReadOnlyList<string>? Erros = null,
     string? Erro = null,
     int? RetryAfterSegundos = null);
@@ -54,6 +57,16 @@ public sealed partial class ContaService(
             erros.Add("Nick deve ter de 3 a 20 caracteres, so letras sem acento, numeros e _, sem comecar ou terminar com _.");
         else if (NicksReservados.Contains(normalizado.Replace("_", "")))
             erros.Add("Esse nick e reservado. Escolha outro.");
+        erros.AddRange(ValidarSenha(nick, senha));
+        return erros;
+    }
+
+    // Regra da senha sozinha, para trocar/recuperar validarem a nova
+    // senha antes de conferir codigo ou gastar hash.
+    public static IReadOnlyList<string> ValidarSenha(string? nick, string? senha)
+    {
+        var erros = new List<string>();
+        var normalizado = NormalizarNick(nick);
         if (string.IsNullOrEmpty(senha) || senha.Length < 10)
             erros.Add("Senha deve ter pelo menos 10 caracteres.");
         else if (senha.Length > 128)
@@ -103,6 +116,8 @@ public sealed partial class ContaService(
         db.ContasUsuarios.Add(conta);
         var sessao = NovaSessao(conta.Id, pedido.InstalacaoId, agora);
         db.ContasSessoes.Add(sessao.Registro);
+        var codigo = NovoCodigo(conta.Id, agora);
+        db.ContasCodigosRecuperacao.Add(codigo.Registro);
         try
         {
             await db.SaveChangesAsync(ct);
@@ -112,15 +127,18 @@ public sealed partial class ContaService(
             // Corrida entre duas criacoes com o mesmo nick.
             return new(Erro: "nick_em_uso");
         }
-        return new(Sessao: new SessaoContaDto(nick, sessao.Token, sessao.Registro.ExpiraEm));
+        return new(Sessao: new SessaoContaDto(
+            nick, sessao.Token, sessao.Registro.ExpiraEm, codigo.Codigo));
     }
 
     public async Task<ResultadoConta> EntrarAsync(
         EntrarContaRequest pedido, CancellationToken ct)
     {
         var nick = NormalizarNick(pedido.Nick);
+        // Senha fora do tamanho possivel recusa antes do Argon2, com o
+        // mesmo erro generico de senha errada.
         if (nick.Length == 0 || string.IsNullOrEmpty(pedido.Senha) ||
-            pedido.Senha.Length > 128)
+            pedido.Senha.Length < 10 || pedido.Senha.Length > 128)
             return new(Erro: "credenciais_invalidas");
 
         // Limite antes do hash, por nick, instalacao e teto global.
@@ -153,7 +171,187 @@ public sealed partial class ContaService(
         db.ContasSessoes.Add(sessao.Registro);
         await db.SaveChangesAsync(ct);
         return new(Sessao: new SessaoContaDto(
-            conta.Nick!, sessao.Token, sessao.Registro.ExpiraEm));
+            conta.Nick!, sessao.Token, sessao.Registro.ExpiraEm, null));
+    }
+
+    // Recuperar com o codigo longo: a nova senha e validada antes de
+    // olhar o codigo, o limite vem antes de qualquer hash e o erro e
+    // generico (nick inexistente, sem codigo e codigo errado respondem
+    // igual). Sucesso consome o codigo, revoga todas as sessoes, troca
+    // a senha e entrega sessao nova com um codigo novo.
+    public async Task<ResultadoConta> RecuperarAsync(
+        RecuperarContaRequest pedido, CancellationToken ct)
+    {
+        var nick = NormalizarNick(pedido.Nick);
+        var erros = ValidarSenha(nick, pedido.NovaSenha);
+        if (erros.Count > 0) return new(Erros: erros);
+
+        var espera = limite.Consultar($"recuperar:nick:{nick}", 5, JanelaLogin)
+            ?? (pedido.InstalacaoId is { } instalacao
+                ? limite.Consultar(
+                    $"recuperar:instalacao:{instalacao}", 10, JanelaLogin)
+                : null)
+            ?? limite.Consultar("recuperar:global", 100, JanelaLogin);
+        if (espera is { } segundos)
+            return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
+
+        var conta = await db.ContasUsuarios.FirstOrDefaultAsync(
+            c => c.NickNormalizado == nick && c.ApagadaEm == null, ct);
+        var codigoAtivo = conta is null
+            ? null
+            : await CodigoAtivoAsync(conta.Id, ct);
+        if (conta is null || codigoAtivo is null ||
+            !CodigoRecuperacaoConta.Conferir(
+                pedido.CodigoRecuperacao, codigoAtivo.CodigoHash))
+        {
+            RegistrarFalhaRecuperacao(nick, pedido.InstalacaoId);
+            return new(Erro: "recuperacao_invalida");
+        }
+
+        var agora = Clock.GetUtcNow();
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        await TravarContaAsync(conta.Id, ct);
+
+        // Uso unico de verdade: so uma recuperacao concorrente marca o
+        // codigo como usado; a outra cai no erro generico.
+        var consumidos = await db.ContasCodigosRecuperacao
+            .Where(c => c.Id == codigoAtivo.Id &&
+                        c.UsadoEm == null && c.RevogadoEm == null)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(c => c.UsadoEm, agora), ct);
+        if (consumidos == 0)
+        {
+            RegistrarFalhaRecuperacao(nick, pedido.InstalacaoId);
+            return new(Erro: "recuperacao_invalida");
+        }
+
+        var hash = await senhas.GerarHashAsync(pedido.NovaSenha!, ct);
+        if (hash is null)
+        {
+            // Fila do Argon2 cheia: volta tudo e o codigo continua
+            // valendo para tentar de novo.
+            await transacao.RollbackAsync(ct);
+            return new(Erro: "limite_conta", RetryAfterSegundos: 5);
+        }
+
+        await db.ContasCodigosRecuperacao
+            .Where(c => c.ContaId == conta.Id &&
+                        c.UsadoEm == null && c.RevogadoEm == null)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(c => c.RevogadoEm, agora), ct);
+        await db.ContasSessoes
+            .Where(s => s.ContaId == conta.Id && s.RevogadoEm == null)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(x => x.RevogadoEm, agora), ct);
+
+        conta.SenhaHash = hash;
+        conta.UltimoAcessoEm = agora;
+        var sessao = NovaSessao(conta.Id, pedido.InstalacaoId, agora);
+        db.ContasSessoes.Add(sessao.Registro);
+        var codigo = NovoCodigo(conta.Id, agora);
+        db.ContasCodigosRecuperacao.Add(codigo.Registro);
+        await db.SaveChangesAsync(ct);
+        await transacao.CommitAsync(ct);
+
+        limite.LimparChave($"recuperar:nick:{nick}");
+        limite.LimparChave($"login:nick:{nick}");
+        return new(Sessao: new SessaoContaDto(
+            conta.Nick!, sessao.Token, sessao.Registro.ExpiraEm, codigo.Codigo));
+    }
+
+    // Regenerar exige a senha atual e revoga o codigo anterior. Conta
+    // antiga, ainda sem codigo, gera o primeiro por aqui.
+    public async Task<ResultadoConta> RegenerarCodigoAsync(
+        string? token, RegenerarCodigoRequest pedido, CancellationToken ct)
+    {
+        var (conta, _) = await ResolverSessaoAsync(token, ct);
+        if (conta is null) return new(Erro: "sessao_invalida");
+
+        var espera = limite.Consultar(
+            $"regenerar:{conta.Id}", 5, JanelaLogin);
+        if (espera is { } segundos)
+            return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
+        if (!SenhaAtualPossivel(pedido.SenhaAtual))
+        {
+            limite.Registrar($"regenerar:{conta.Id}", int.MaxValue, JanelaLogin);
+            return new(Erro: "senha_incorreta");
+        }
+
+        var confere = await senhas.ConferirAsync(
+            pedido.SenhaAtual!, conta.SenhaHash, ct);
+        if (confere is null)
+            return new(Erro: "limite_conta", RetryAfterSegundos: 5);
+        if (confere != true)
+        {
+            limite.Registrar($"regenerar:{conta.Id}", int.MaxValue, JanelaLogin);
+            return new(Erro: "senha_incorreta");
+        }
+
+        var agora = Clock.GetUtcNow();
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        await TravarContaAsync(conta.Id, ct);
+        await db.ContasCodigosRecuperacao
+            .Where(c => c.ContaId == conta.Id &&
+                        c.UsadoEm == null && c.RevogadoEm == null)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(c => c.RevogadoEm, agora), ct);
+        var codigo = NovoCodigo(conta.Id, agora);
+        db.ContasCodigosRecuperacao.Add(codigo.Registro);
+        await db.SaveChangesAsync(ct);
+        await transacao.CommitAsync(ct);
+        return new(Codigo: new CodigoRecuperacaoDto(codigo.Codigo));
+    }
+
+    // Trocar a senha exige a atual, valida a nova antes do hash e
+    // revoga as outras sessoes, mantendo a sessao que pediu.
+    public async Task<ResultadoConta> TrocarSenhaAsync(
+        string? token, TrocarSenhaRequest pedido, CancellationToken ct)
+    {
+        var (conta, sessao) = await ResolverSessaoAsync(token, ct);
+        if (conta is null || sessao is null)
+            return new(Erro: "sessao_invalida");
+
+        var erros = ValidarSenha(conta.Nick, pedido.NovaSenha);
+        if (erros.Count > 0) return new(Erros: erros);
+
+        var espera = limite.Consultar(
+            $"trocar-senha:{conta.Id}", 5, JanelaLogin);
+        if (espera is { } segundos)
+            return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
+        if (!SenhaAtualPossivel(pedido.SenhaAtual))
+        {
+            limite.Registrar(
+                $"trocar-senha:{conta.Id}", int.MaxValue, JanelaLogin);
+            return new(Erro: "senha_incorreta");
+        }
+
+        var confere = await senhas.ConferirAsync(
+            pedido.SenhaAtual!, conta.SenhaHash, ct);
+        if (confere is null)
+            return new(Erro: "limite_conta", RetryAfterSegundos: 5);
+        if (confere != true)
+        {
+            limite.Registrar(
+                $"trocar-senha:{conta.Id}", int.MaxValue, JanelaLogin);
+            return new(Erro: "senha_incorreta");
+        }
+
+        var hash = await senhas.GerarHashAsync(pedido.NovaSenha!, ct);
+        if (hash is null)
+            return new(Erro: "limite_conta", RetryAfterSegundos: 5);
+
+        var agora = Clock.GetUtcNow();
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        await TravarContaAsync(conta.Id, ct);
+        await db.ContasSessoes
+            .Where(s => s.ContaId == conta.Id && s.Id != sessao.Id &&
+                        s.RevogadoEm == null)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(x => x.RevogadoEm, agora), ct);
+        conta.SenhaHash = hash;
+        await db.SaveChangesAsync(ct);
+        await transacao.CommitAsync(ct);
+        return new();
     }
 
     public async Task<ResultadoConta> MinhaContaAsync(
@@ -175,6 +373,56 @@ public sealed partial class ContaService(
         return new(Conta: new MinhaContaDto(conta.Nick!, conta.CriadoEm));
     }
 
+    public async Task<ResultadoConta> FavoritosAsync(
+        string? token, CancellationToken ct)
+    {
+        var (conta, _) = await ResolverSessaoAsync(token, ct);
+        if (conta is null) return new(Erro: "sessao_invalida");
+        var linhas = await db.ContasFavoritos
+            .Where(f => f.ContaId == conta.Id)
+            .ToListAsync(ct);
+        var versao = linhas.Count == 0 ? 0 : linhas.Max(f => f.Versao);
+        return new(Favoritos: new FavoritosContaDto(
+            versao, FavoritosConta.Ativos(linhas)));
+    }
+
+    // PUT da lista completa. Sem unir, versaoBase velha e conflito e
+    // devolve a lista atual para o app se atualizar. Com unir
+    // (primeiro login) junta local e servidor ignorando a base.
+    // Transacao com trava da conta serializa dois aparelhos.
+    public async Task<ResultadoConta> SalvarFavoritosAsync(
+        string? token, SalvarFavoritosRequest pedido, CancellationToken ct)
+    {
+        var (conta, _) = await ResolverSessaoAsync(token, ct);
+        if (conta is null) return new(Erro: "sessao_invalida");
+        if (pedido.VersaoBase < 0)
+            return new(Erros: ["versaoBase invalida."]);
+
+        var agora = Clock.GetUtcNow();
+        var erros = FavoritosConta.Validar(
+            pedido.Favoritos, agora, out var validados);
+        if (erros.Count > 0) return new(Erros: erros);
+
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        await TravarContaAsync(conta.Id, ct);
+        var linhas = await db.ContasFavoritos
+            .Where(f => f.ContaId == conta.Id)
+            .ToListAsync(ct);
+        var plano = FavoritosConta.Planejar(
+            linhas, validados, pedido.Unir == true, pedido.VersaoBase,
+            conta.Id, agora);
+        var dto = new FavoritosContaDto(plano.Versao, plano.Favoritos);
+        if (plano.Conflito)
+            return new(
+                Favoritos: dto, ConflitoVersao: true,
+                Erro: "versao_desatualizada");
+
+        db.ContasFavoritos.AddRange(plano.Novos);
+        await db.SaveChangesAsync(ct);
+        await transacao.CommitAsync(ct);
+        return new(Favoritos: dto);
+    }
+
     public async Task<bool> SairAsync(string? token, CancellationToken ct)
     {
         var (_, sessao) = await ResolverSessaoAsync(token, ct);
@@ -184,21 +432,34 @@ public sealed partial class ContaService(
         return true;
     }
 
+    // Apagar exige senha atual E codigo de recuperacao: sessao aberta
+    // num celular desbloqueado nao basta. Conta antiga ainda sem
+    // codigo recebe codigo_necessario para gerar um antes; codigo
+    // errado e generico e nao apaga nada. No sucesso o codigo some
+    // junto com o resto, na mesma transacao do soft delete.
     public async Task<ResultadoConta> ApagarAsync(
         string? token, ApagarContaRequest pedido, CancellationToken ct)
     {
         var (conta, _) = await ResolverSessaoAsync(token, ct);
         if (conta is null) return new(Erro: "sessao_invalida");
-        if (string.IsNullOrEmpty(pedido.Senha) || pedido.Senha.Length > 128)
-            return new(Erro: "senha_incorreta");
 
+        // Limite antes do hash e antes de conferir o codigo.
         var espera = limite.Consultar(
             $"apagar:{conta.Id}", 5, JanelaLogin);
         if (espera is { } segundos)
             return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
 
+        var codigoAtivo = await CodigoAtivoAsync(conta.Id, ct);
+        if (codigoAtivo is null)
+            return new(Erro: "codigo_necessario");
+
+        if (!SenhaAtualPossivel(pedido.SenhaAtual))
+        {
+            limite.Registrar($"apagar:{conta.Id}", int.MaxValue, JanelaLogin);
+            return new(Erro: "senha_incorreta");
+        }
         var confere = await senhas.ConferirAsync(
-            pedido.Senha, conta.SenhaHash, ct);
+            pedido.SenhaAtual!, conta.SenhaHash, ct);
         if (confere is null)
             return new(Erro: "limite_conta", RetryAfterSegundos: 5);
         if (confere != true)
@@ -206,10 +467,17 @@ public sealed partial class ContaService(
             limite.Registrar($"apagar:{conta.Id}", int.MaxValue, JanelaLogin);
             return new(Erro: "senha_incorreta");
         }
+        if (!CodigoRecuperacaoConta.Conferir(
+                pedido.CodigoRecuperacao, codigoAtivo.CodigoHash))
+        {
+            limite.Registrar($"apagar:{conta.Id}", int.MaxValue, JanelaLogin);
+            return new(Erro: "codigo_invalido");
+        }
 
         var agora = Clock.GetUtcNow();
         var nick = conta.NickNormalizado!;
         await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        await TravarContaAsync(conta.Id, ct);
 
         var reserva = await db.NicksReservados
             .FirstOrDefaultAsync(n => n.NickNormalizado == nick, ct);
@@ -279,6 +547,50 @@ public sealed partial class ContaService(
             UltimoUsoEm = agora,
             ExpiraEm = agora.AddDays(90),
         }, token);
+    }
+
+    private async Task<ContaCodigoRecuperacao?> CodigoAtivoAsync(
+        Guid contaId, CancellationToken ct) =>
+        await db.ContasCodigosRecuperacao
+            .Where(c => c.ContaId == contaId &&
+                        c.UsadoEm == null && c.RevogadoEm == null)
+            .OrderByDescending(c => c.CriadoEm)
+            .FirstOrDefaultAsync(ct);
+
+    private void RegistrarFalhaRecuperacao(string nick, Guid? instalacaoId)
+    {
+        limite.Registrar($"recuperar:nick:{nick}", int.MaxValue, JanelaLogin);
+        if (instalacaoId is { } instalacao)
+            limite.Registrar(
+                $"recuperar:instalacao:{instalacao}", int.MaxValue, JanelaLogin);
+        limite.Registrar("recuperar:global", int.MaxValue, JanelaLogin);
+    }
+
+    // Senha atual fora do tamanho que a criacao aceita nunca confere;
+    // recusar antes do Argon2 economiza o servidor fraco.
+    private static bool SenhaAtualPossivel(string? senha) =>
+        !string.IsNullOrEmpty(senha) && senha.Length is >= 10 and <= 128;
+
+    // Trava a linha da conta ate o fim da transacao para serializar
+    // recuperar/regenerar/trocar/apagar da mesma conta.
+    private async Task TravarContaAsync(Guid contaId, CancellationToken ct) =>
+        await db.ContasUsuarios
+            .FromSqlInterpolated(
+                $"SELECT * FROM \"ContasUsuarios\" WHERE \"Id\" = {contaId} FOR UPDATE")
+            .AsNoTracking()
+            .FirstOrDefaultAsync(ct);
+
+    private static (ContaCodigoRecuperacao Registro, string Codigo) NovoCodigo(
+        Guid contaId, DateTimeOffset agora)
+    {
+        var codigo = CodigoRecuperacaoConta.Gerar();
+        return (new ContaCodigoRecuperacao
+        {
+            Id = Guid.NewGuid(),
+            ContaId = contaId,
+            CodigoHash = CodigoRecuperacaoConta.Hash(codigo),
+            CriadoEm = agora,
+        }, codigo);
     }
 
     private static string HashToken(string token) =>

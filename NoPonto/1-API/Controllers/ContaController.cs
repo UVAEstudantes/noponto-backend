@@ -36,6 +36,48 @@ public sealed class ContaController(ContaService contas) : ControllerBase
         return resultado.Sessao is { } sessao ? Ok(sessao) : Erro(resultado);
     }
 
+    // Recuperar com o codigo longo mostrado na criacao. Devolve
+    // sessao nova e um codigo novo; o antigo morre no uso.
+    [HttpPost("recuperar")]
+    [ProducesResponseType<SessaoContaDto>(200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(429)]
+    public async Task<ActionResult<SessaoContaDto>> Recuperar(
+        [FromBody] RecuperarContaRequest pedido, CancellationToken ct)
+    {
+        var resultado = await contas.RecuperarAsync(pedido, ct);
+        return resultado.Sessao is { } sessao ? Ok(sessao) : Erro(resultado);
+    }
+
+    // Gerar codigo novo com a senha atual; revoga o anterior. Conta
+    // antiga ainda sem codigo gera o primeiro aqui.
+    [HttpPost("codigo-recuperacao/regenerar")]
+    [ProducesResponseType<CodigoRecuperacaoDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(429)]
+    public async Task<ActionResult<CodigoRecuperacaoDto>> RegenerarCodigo(
+        [FromBody] RegenerarCodigoRequest pedido, CancellationToken ct)
+    {
+        var resultado = await contas.RegenerarCodigoAsync(Token(), pedido, ct);
+        return resultado.Codigo is { } codigo ? Ok(codigo) : Erro(resultado);
+    }
+
+    [HttpPost("trocar-senha")]
+    [ProducesResponseType(204)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(429)]
+    public async Task<IActionResult> TrocarSenha(
+        [FromBody] TrocarSenhaRequest pedido, CancellationToken ct)
+    {
+        var resultado = await contas.TrocarSenhaAsync(Token(), pedido, ct);
+        return resultado.Erro is null && resultado.Erros is null &&
+               resultado.RetryAfterSegundos is null
+            ? NoContent()
+            : Erro(resultado);
+    }
+
     [HttpGet("eu")]
     [ProducesResponseType<MinhaContaDto>(200)]
     [ProducesResponseType(401)]
@@ -43,6 +85,41 @@ public sealed class ContaController(ContaService contas) : ControllerBase
     {
         var resultado = await contas.MinhaContaAsync(Token(), ct);
         return resultado.Conta is { } conta ? Ok(conta) : Erro(resultado);
+    }
+
+    [HttpGet("favoritos")]
+    [ProducesResponseType<FavoritosContaDto>(200)]
+    [ProducesResponseType(401)]
+    public async Task<ActionResult<FavoritosContaDto>> Favoritos(
+        CancellationToken ct)
+    {
+        var resultado = await contas.FavoritosAsync(Token(), ct);
+        return resultado.Favoritos is { } favoritos
+            ? Ok(favoritos)
+            : Erro(resultado);
+    }
+
+    // Conflito de versao devolve 409 com a lista atual no corpo, para
+    // o app trocar a base e tentar de novo sem outra chamada.
+    [HttpPut("favoritos")]
+    [ProducesResponseType<FavoritosContaDto>(200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(409)]
+    public async Task<ActionResult<FavoritosContaDto>> SalvarFavoritos(
+        [FromBody] SalvarFavoritosRequest pedido, CancellationToken ct)
+    {
+        var resultado = await contas.SalvarFavoritosAsync(Token(), pedido, ct);
+        if (resultado.ConflitoVersao && resultado.Favoritos is { } atual)
+            return Conflict(new
+            {
+                erro = "versao_desatualizada",
+                versao = atual.Versao,
+                favoritos = atual.Favoritos,
+            });
+        return resultado.Favoritos is { } favoritos
+            ? Ok(favoritos)
+            : Erro(resultado);
     }
 
     [HttpPost("sair")]
@@ -53,10 +130,13 @@ public sealed class ContaController(ContaService contas) : ControllerBase
             ? NoContent()
             : Unauthorized(new { erro = "sessao_invalida" });
 
-    // Apagar exige a senha atual: celular desbloqueado nao basta.
+    // Apagar exige senha atual e codigo de recuperacao: celular
+    // desbloqueado nao basta. Conta sem codigo recebe 409
+    // codigo_necessario e precisa gerar um antes.
     [HttpDelete]
     [ProducesResponseType(204)]
     [ProducesResponseType(401)]
+    [ProducesResponseType(409)]
     [ProducesResponseType(429)]
     public async Task<IActionResult> Apagar(
         [FromBody] ApagarContaRequest pedido, CancellationToken ct)
@@ -91,7 +171,13 @@ public sealed class ContaController(ContaService contas) : ControllerBase
         return resultado.Erro switch
         {
             "nick_em_uso" => Conflict(new { erro = resultado.Erro }),
-            "credenciais_invalidas" or "sessao_invalida" or "senha_incorreta" =>
+            "codigo_necessario" => Conflict(new
+            {
+                erro = resultado.Erro,
+                mensagem = "Gere um codigo de recuperacao antes de apagar a conta.",
+            }),
+            "credenciais_invalidas" or "sessao_invalida" or "senha_incorreta"
+                or "recuperacao_invalida" or "codigo_invalido" =>
                 Unauthorized(new { erro = resultado.Erro }),
             _ => BadRequest(new { erro = resultado.Erro ?? "pedido_invalido" }),
         };
