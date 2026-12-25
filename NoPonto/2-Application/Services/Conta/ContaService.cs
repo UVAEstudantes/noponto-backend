@@ -757,6 +757,15 @@ public sealed partial class ContaService(
                 ct);
     }
 
+    // Conta da sessao para servicos vizinhos (avaliacoes), sem expor
+    // a sessao em si.
+    internal async Task<ContaUsuario?> ResolverContaAsync(
+        string? token, CancellationToken ct)
+    {
+        var (conta, _) = await ResolverSessaoAsync(token, ct);
+        return conta;
+    }
+
     private async Task<(ContaUsuario?, ContaSessao?)> ResolverSessaoAsync(
         string? token, CancellationToken ct)
     {

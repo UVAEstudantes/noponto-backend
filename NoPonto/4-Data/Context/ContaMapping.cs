@@ -100,15 +100,20 @@ public sealed class ContaAvaliacaoMapping : IEntityTypeConfiguration<ContaAvalia
                 "\"Nota\" >= 1 AND \"Nota\" <= 5");
             t.HasCheckConstraint("CK_ContasAvaliacoes_Etiquetas",
                 "\"Etiquetas\" IS NULL OR jsonb_typeof(\"Etiquetas\") = 'array'");
+            t.HasCheckConstraint("CK_ContasAvaliacoes_Comentario",
+                "\"Comentario\" IS NULL OR char_length(\"Comentario\") <= 280");
         });
         e.HasKey(x => x.Id);
         e.Property(x => x.TipoAlvo).HasMaxLength(10).IsRequired();
         e.Property(x => x.AlvoId).HasMaxLength(120).IsRequired();
         e.Property(x => x.Modal).HasMaxLength(20);
         e.Property(x => x.Etiquetas).HasColumnType("jsonb");
-        e.HasIndex(x => new { x.ContaId, x.AlvoId }).IsUnique()
+        e.Property(x => x.Comentario).HasMaxLength(280);
+        // Uma avaliacao viva por conta, tipo e alvo: linha e parada
+        // com o mesmo id nao se confundem.
+        e.HasIndex(x => new { x.ContaId, x.TipoAlvo, x.AlvoId }).IsUnique()
             .HasFilter("\"ApagadoEm\" IS NULL");
-        e.HasIndex(x => new { x.AlvoId, x.CriadoEm });
+        e.HasIndex(x => new { x.TipoAlvo, x.AlvoId, x.AtualizadoEm });
         e.HasOne<ContaUsuario>().WithMany().HasForeignKey(x => x.ContaId)
             .OnDelete(DeleteBehavior.Cascade);
     }

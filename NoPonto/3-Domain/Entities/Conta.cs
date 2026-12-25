@@ -17,6 +17,10 @@ public sealed class ContaUsuario
     public string? NomeExibicao { get; set; }
     public string? NomeExibicaoNormalizado { get; set; }
     public string? SenhaHash { get; set; }
+    // Bloqueio de avaliar aplicado pela administracao. Nulo e conta
+    // livre; preenchido, a conta nao cria nem edita avaliacao, mas
+    // continua usando o resto e pode apagar as proprias.
+    public DateTimeOffset? AvaliacoesBloqueadasEm { get; set; }
     public DateTimeOffset CriadoEm { get; set; }
     public DateTimeOffset? UltimoAcessoEm { get; set; }
     public DateTimeOffset? ApagadaEm { get; set; }
@@ -78,8 +82,13 @@ public sealed class ContaFavorito
     public DateTimeOffset? ApagadoEm { get; set; }
 }
 
-// Tabela da etapa de avaliacoes. AlvoId obrigatorio e estavel evita
-// duplicata com coluna nula no indice unico.
+// Avaliacao de linha ou de parada/estacao, uma por conta e alvo. O
+// AlvoId e o id estavel que o app ja usa (linhaId do cadastro, id da
+// parada observada), nunca so o codigo exibido. Quem aparece para
+// outras pessoas e o nome de exibicao da conta; login e id da conta
+// nao vao para a resposta publica. ApagadoEm e a lapide de quem
+// apagou a propria avaliacao (comentario e etiquetas somem junto);
+// OcultaEm e a moderacao da administracao, reversivel.
 public sealed class ContaAvaliacao
 {
     public Guid Id { get; set; }
@@ -89,7 +98,9 @@ public sealed class ContaAvaliacao
     public string? Modal { get; set; }
     public int Nota { get; set; }
     public string? Etiquetas { get; set; }
+    public string? Comentario { get; set; }
     public DateTimeOffset CriadoEm { get; set; }
     public DateTimeOffset AtualizadoEm { get; set; }
     public DateTimeOffset? ApagadoEm { get; set; }
+    public DateTimeOffset? OcultaEm { get; set; }
 }
