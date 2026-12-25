@@ -103,6 +103,8 @@ public sealed class ItsPonteFiltroSeguroTests
         Assert.Equal(0, dto.OutraLinha);
         Assert.Equal(0, dto.ProgressoRegressivo);
         Assert.Equal(0, dto.ErradaDistancia);
+        Assert.Equal(6, dto.Desfechos);
+        Assert.Equal(0, dto.Pendentes);
         Assert.Equal(20, dto.DivergenciaPercentual);
         Assert.Equal(16.67, dto.SemRetornoPercentual);
         Assert.Equal(60, dto.CoberturaPercentual);
@@ -112,5 +114,30 @@ public sealed class ItsPonteFiltroSeguroTests
         Assert.Null(vazio.DivergenciaPercentual);
         Assert.Null(vazio.SemRetornoPercentual);
         Assert.Null(vazio.CoberturaPercentual);
+    }
+}
+
+public sealed class ItsPonteSeguraDtoReconciliacaoTests
+{
+    [Fact]
+    public void EntradasFechamComDesfechosEPendentes()
+    {
+        // Caso real de 2026-12-24: 10 entraram, 8 fecharam, 2 aguardam.
+        // Sem retorno e sobre os 8 desfechos, nao sobre as 10 entradas;
+        // pendente derivado fecha a conta tambem no acumulado, onde o
+        // medidor instantaneo vem zerado.
+        var dto = ItsPonteSeguraDto.Criar(
+            avaliadas: 40, seguras: 10, recusadaLinha: 10,
+            recusadaSentido: 10, recusadaProgresso: 5, recusadaGps: 5,
+            pendentes: 0, correta: 6, errada: 1, erradaLinha: 0,
+            erradaSentido: 1, erradaProgresso: 0, erradaDistancia: 0,
+            semRetorno: 1);
+        Assert.Equal(10, dto.Total);
+        Assert.Equal(8, dto.Desfechos);
+        Assert.Equal(2, dto.Pendentes);
+        Assert.Equal(dto.Total, dto.Desfechos + dto.Pendentes);
+        Assert.Equal(14.29, dto.DivergenciaPercentual);
+        Assert.Equal(12.5, dto.SemRetornoPercentual);
+        Assert.Equal(25, dto.CoberturaPercentual);
     }
 }
