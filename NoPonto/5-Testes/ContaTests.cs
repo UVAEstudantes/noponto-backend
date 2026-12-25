@@ -59,7 +59,7 @@ public sealed class ContaTests
     {
         using var db = new TransporteDbContext(
             new DbContextOptionsBuilder<TransporteDbContext>()
-                .UseNpgsql("Host=localhost;Database=teste")
+                .UseNpgsql("Host=localhost;Database=not-opened", x => x.UseNetTopologySuite())
                 .Options);
         var tabelas = db.Model.GetEntityTypes()
             .Select(e => e.GetTableName()).ToHashSet();
