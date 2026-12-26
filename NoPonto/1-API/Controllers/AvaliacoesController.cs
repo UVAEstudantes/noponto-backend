@@ -110,7 +110,8 @@ public sealed class AvaliacoesController(AvaliacoesConta avaliacoes)
         return resultado.Erro switch
         {
             "sessao_invalida" => Unauthorized(new { erro = resultado.Erro }),
-            "nome_exibicao_necessario" or "avaliacoes_bloqueadas" =>
+            "nome_exibicao_necessario" or "avaliacoes_bloqueadas"
+                or "troca_nome_necessaria" =>
                 StatusCode(StatusCodes.Status403Forbidden,
                     new { erro = resultado.Erro }),
             "avaliacao_nao_encontrada" =>

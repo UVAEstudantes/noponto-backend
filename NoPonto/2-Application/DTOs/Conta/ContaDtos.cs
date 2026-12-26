@@ -64,9 +64,15 @@ public sealed record ContaAdminDto(
     string IdCurto, string? NomeExibicao,
     DateTimeOffset CriadaEm, DateTimeOffset? UltimoAcessoEm,
     int Favoritos, int Avaliacoes, int Comentarios,
-    bool BloqueadaAvaliar);
+    bool BloqueadaAvaliar, bool PerfilPublico,
+    bool TrocaNomeObrigatoria, DateTimeOffset? SuspensaAte,
+    bool Banida);
+
+// TrocaNomeObrigatoria avisa que a moderacao mandou trocar o nome
+// de exibicao: avaliar fica bloqueado ate a troca acontecer.
 public sealed record MinhaContaDto(
-    string Nick, string Login, string? NomeExibicao, DateTimeOffset CriadoEm);
+    string Nick, string Login, string? NomeExibicao, DateTimeOffset CriadoEm,
+    bool TrocaNomeObrigatoria);
 
 // Favorito como o app guarda localmente. AdicionadaEm pode vir nula
 // de lista antiga; o servidor usa o momento da sincronizacao.

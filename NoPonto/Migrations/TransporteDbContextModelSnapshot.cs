@@ -519,6 +519,98 @@ namespace NoPonto.Migrations
                     b.ToTable("ContasCodigosRecuperacao", (string)null);
                 });
 
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaDenuncia", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AcaoDecisao")
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<Guid?>("AvaliacaoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ComentarioAlvo")
+                        .HasMaxLength(280)
+                        .HasColumnType("character varying(280)");
+
+                    b.Property<Guid>("ContaAlvoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CriadoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DecididoEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("DenuncianteContaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Detalhe")
+                        .HasMaxLength(280)
+                        .HasColumnType("character varying(280)");
+
+                    b.Property<string>("Motivo")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<string>("NomeExibicaoAlvo")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("ObservacaoDecisao")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("pendente");
+
+                    b.Property<string>("TipoAlvo")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AvaliacaoId");
+
+                    b.HasIndex("ContaAlvoId", "CriadoEm");
+
+                    b.HasIndex("DenuncianteContaId", "AvaliacaoId")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 'pendente' AND \"AvaliacaoId\" IS NOT NULL");
+
+                    b.HasIndex("DenuncianteContaId", "ContaAlvoId")
+                        .IsUnique()
+                        .HasFilter("\"Status\" = 'pendente' AND \"TipoAlvo\" = 'perfil'");
+
+                    b.HasIndex("DenuncianteContaId", "CriadoEm");
+
+                    b.HasIndex("Status", "CriadoEm");
+
+                    b.ToTable("ContasDenuncias", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContasDenuncias_AcaoDecisao", "\"AcaoDecisao\" IS NULL OR \"AcaoDecisao\" IN ('recusar','ocultar','obrigar_troca_nome','bloquear_avaliacoes','suspender','banir')");
+
+                            t.HasCheckConstraint("CK_ContasDenuncias_Decisao", "(\"Status\" = 'pendente' AND \"AcaoDecisao\" IS NULL AND \"DecididoEm\" IS NULL) OR (\"Status\" <> 'pendente' AND \"AcaoDecisao\" IS NOT NULL AND \"DecididoEm\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_ContasDenuncias_Detalhe", "\"Detalhe\" IS NULL OR char_length(\"Detalhe\") <= 280");
+
+                            t.HasCheckConstraint("CK_ContasDenuncias_Motivo", "\"Motivo\" IN ('spam','ofensivo','assedio','discurso_odio','dados_pessoais','informacao_falsa','nome_inadequado','instagram_inadequado','avatar_inadequado','impersonacao','outro')");
+
+                            t.HasCheckConstraint("CK_ContasDenuncias_Status", "\"Status\" IN ('pendente','recusada','resolvida')");
+
+                            t.HasCheckConstraint("CK_ContasDenuncias_TipoAlvo", "\"TipoAlvo\" IN ('comentario','perfil')");
+                        });
+                });
+
             modelBuilder.Entity("NoPonto.Domain.Entities.ContaFavorito", b =>
                 {
                     b.Property<Guid>("Id")
@@ -633,8 +725,30 @@ namespace NoPonto.Migrations
                     b.Property<DateTimeOffset?>("AvaliacoesBloqueadasEm")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("AvatarCor")
+                        .HasMaxLength(7)
+                        .HasColumnType("character varying(7)");
+
+                    b.Property<string>("AvatarOpcao")
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<string>("AvatarTipo")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("iniciais");
+
+                    b.Property<DateTimeOffset?>("BanidaEm")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("CriadoEm")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Instagram")
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
 
                     b.Property<string>("Nick")
                         .HasMaxLength(20)
@@ -652,6 +766,10 @@ namespace NoPonto.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<string>("NomePerfil")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
                     b.Property<Guid?>("PendenciaInstalacaoId")
                         .HasColumnType("uuid");
 
@@ -662,9 +780,20 @@ namespace NoPonto.Migrations
                     b.Property<DateTimeOffset?>("PendenteAprovacaoAte")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("PerfilPublico")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("SenhaHash")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
+
+                    b.Property<DateTimeOffset?>("SuspensaAte")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("TrocaNomeObrigatoriaEm")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset?>("UltimoAcessoEm")
                         .HasColumnType("timestamp with time zone");
@@ -681,7 +810,18 @@ namespace NoPonto.Migrations
 
                     b.HasIndex("PendenteAprovacaoAte");
 
-                    b.ToTable("ContasUsuarios", (string)null);
+                    b.HasIndex("SuspensaAte");
+
+                    b.ToTable("ContasUsuarios", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContasUsuarios_Avatar", "(\"AvatarTipo\" = 'opcao') = (\"AvatarOpcao\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_ContasUsuarios_AvatarOpcao", "\"AvatarOpcao\" IS NULL OR \"AvatarOpcao\" IN ('onibus','vlt','trem','barca','ponto')");
+
+                            t.HasCheckConstraint("CK_ContasUsuarios_AvatarTipo", "\"AvatarTipo\" IN ('iniciais','opcao')");
+
+                            t.HasCheckConstraint("CK_ContasUsuarios_PerfilPublico", "\"PerfilPublico\" = FALSE OR \"NomePerfil\" IS NOT NULL");
+                        });
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.EventoViagemPersistido", b =>
@@ -3069,6 +3209,26 @@ namespace NoPonto.Migrations
                         .WithMany()
                         .HasForeignKey("ContaId")
                         .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaDenuncia", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.ContaAvaliacao", null)
+                        .WithMany()
+                        .HasForeignKey("AvaliacaoId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("NoPonto.Domain.Entities.ContaUsuario", null)
+                        .WithMany()
+                        .HasForeignKey("ContaAlvoId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("NoPonto.Domain.Entities.ContaUsuario", null)
+                        .WithMany()
+                        .HasForeignKey("DenuncianteContaId")
+                        .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });
 

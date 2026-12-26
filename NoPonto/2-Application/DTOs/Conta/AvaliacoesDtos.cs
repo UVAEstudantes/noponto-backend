@@ -19,12 +19,14 @@ public sealed record MinhaAvaliacaoDto(
     IReadOnlyList<string> Etiquetas, string? Comentario, bool Oculta,
     DateTimeOffset CriadoEm, DateTimeOffset AtualizadoEm);
 
-// Avaliacao como o publico ve na lista do alvo: nome de exibicao,
-// nota, etiquetas, comentario (nulo quando a avaliacao e so nota ou
-// nota com etiqueta) e mes/ano. Nunca login, nunca id da conta,
-// nunca data exata.
+// Avaliacao como o publico ve na lista do alvo: id da avaliacao
+// (para denunciar o comentario), nome de exibicao e avatar de quem
+// avaliou, nota, etiquetas, comentario (nulo quando a avaliacao e
+// so nota ou nota com etiqueta) e mes/ano. Nunca login, nunca id
+// da conta, nunca data exata.
 public sealed record ComentarioAvaliacaoDto(
-    string NomeExibicao, int Nota, IReadOnlyList<string> Etiquetas,
+    Guid Id, string NomeExibicao, string AvatarTipo, string AvatarCor,
+    string? AvatarOpcao, int Nota, IReadOnlyList<string> Etiquetas,
     string? Comentario, string MesAno);
 
 public sealed record EtiquetaResumoDto(string Codigo, int Total);

@@ -17,6 +17,26 @@ public sealed class ContaUsuarioMapping : IEntityTypeConfiguration<ContaUsuario>
         e.Property(x => x.SenhaHash).HasMaxLength(512);
         e.Property(x => x.PendenciaMotivo).HasMaxLength(40);
         e.HasIndex(x => x.PendenteAprovacaoAte);
+        e.ToTable(t =>
+        {
+            t.HasCheckConstraint("CK_ContasUsuarios_AvatarTipo",
+                "\"AvatarTipo\" IN ('iniciais','opcao')");
+            t.HasCheckConstraint("CK_ContasUsuarios_AvatarOpcao",
+                "\"AvatarOpcao\" IS NULL OR \"AvatarOpcao\" IN " +
+                "('onibus','vlt','trem','barca','ponto')");
+            t.HasCheckConstraint("CK_ContasUsuarios_Avatar",
+                "(\"AvatarTipo\" = 'opcao') = (\"AvatarOpcao\" IS NOT NULL)");
+            t.HasCheckConstraint("CK_ContasUsuarios_PerfilPublico",
+                "\"PerfilPublico\" = FALSE OR \"NomePerfil\" IS NOT NULL");
+        });
+        e.Property(x => x.PerfilPublico).HasDefaultValue(false);
+        e.Property(x => x.NomePerfil).HasMaxLength(40);
+        e.Property(x => x.Instagram).HasMaxLength(30);
+        e.Property(x => x.AvatarTipo).HasMaxLength(10).IsRequired()
+            .HasDefaultValue("iniciais");
+        e.Property(x => x.AvatarCor).HasMaxLength(7);
+        e.Property(x => x.AvatarOpcao).HasMaxLength(10);
+        e.HasIndex(x => x.SuspensaAte);
         // Unicidade so entre contas vivas; conta apagada e anonima e
         // nao segura o nick (quem segura e NickReservado).
         e.HasIndex(x => x.NickNormalizado).IsUnique()
@@ -118,5 +138,67 @@ public sealed class ContaAvaliacaoMapping : IEntityTypeConfiguration<ContaAvalia
         e.HasIndex(x => new { x.TipoAlvo, x.AlvoId, x.AtualizadoEm });
         e.HasOne<ContaUsuario>().WithMany().HasForeignKey(x => x.ContaId)
             .OnDelete(DeleteBehavior.Cascade);
+    }
+}
+
+public sealed class ContaDenunciaMapping
+    : IEntityTypeConfiguration<ContaDenuncia>
+{
+    public void Configure(EntityTypeBuilder<ContaDenuncia> e)
+    {
+        e.ToTable("ContasDenuncias", t =>
+        {
+            t.HasCheckConstraint("CK_ContasDenuncias_TipoAlvo",
+                "\"TipoAlvo\" IN ('comentario','perfil')");
+            t.HasCheckConstraint("CK_ContasDenuncias_Status",
+                "\"Status\" IN ('pendente','recusada','resolvida')");
+            t.HasCheckConstraint("CK_ContasDenuncias_Motivo",
+                "\"Motivo\" IN ('spam','ofensivo','assedio'," +
+                "'discurso_odio','dados_pessoais','informacao_falsa'," +
+                "'nome_inadequado','instagram_inadequado'," +
+                "'avatar_inadequado','impersonacao','outro')");
+            t.HasCheckConstraint("CK_ContasDenuncias_AcaoDecisao",
+                "\"AcaoDecisao\" IS NULL OR \"AcaoDecisao\" IN " +
+                "('recusar','ocultar','obrigar_troca_nome'," +
+                "'bloquear_avaliacoes','suspender','banir')");
+            t.HasCheckConstraint("CK_ContasDenuncias_Decisao",
+                "(\"Status\" = 'pendente' AND \"AcaoDecisao\" IS NULL " +
+                "AND \"DecididoEm\" IS NULL) OR " +
+                "(\"Status\" <> 'pendente' AND \"AcaoDecisao\" IS NOT NULL " +
+                "AND \"DecididoEm\" IS NOT NULL)");
+            t.HasCheckConstraint("CK_ContasDenuncias_Detalhe",
+                "\"Detalhe\" IS NULL OR char_length(\"Detalhe\") <= 280");
+        });
+        e.HasKey(x => x.Id);
+        e.Property(x => x.TipoAlvo).HasMaxLength(10).IsRequired();
+        e.Property(x => x.Motivo).HasMaxLength(24).IsRequired();
+        e.Property(x => x.Detalhe).HasMaxLength(280);
+        e.Property(x => x.NomeExibicaoAlvo).HasMaxLength(20);
+        e.Property(x => x.ComentarioAlvo).HasMaxLength(280);
+        e.Property(x => x.Status).HasMaxLength(10).IsRequired()
+            .HasDefaultValue("pendente");
+        e.Property(x => x.AcaoDecisao).HasMaxLength(24);
+        e.Property(x => x.ObservacaoDecisao).HasMaxLength(500);
+        e.HasIndex(x => new { x.Status, x.CriadoEm });
+        e.HasIndex(x => new { x.ContaAlvoId, x.CriadoEm });
+        e.HasIndex(x => new { x.DenuncianteContaId, x.CriadoEm });
+        // Idempotencia da duplicada: a mesma conta nao abre duas
+        // denuncias pendentes do mesmo comentario nem do mesmo
+        // perfil. Decidida a primeira, uma nova pode nascer.
+        e.HasIndex(x => new { x.DenuncianteContaId, x.AvaliacaoId })
+            .IsUnique()
+            .HasFilter("\"Status\" = 'pendente' AND \"AvaliacaoId\" IS NOT NULL");
+        e.HasIndex(x => new { x.DenuncianteContaId, x.ContaAlvoId })
+            .IsUnique()
+            .HasFilter("\"Status\" = 'pendente' AND \"TipoAlvo\" = 'perfil'");
+        e.HasOne<ContaUsuario>().WithMany()
+            .HasForeignKey(x => x.DenuncianteContaId)
+            .OnDelete(DeleteBehavior.Restrict);
+        e.HasOne<ContaUsuario>().WithMany()
+            .HasForeignKey(x => x.ContaAlvoId)
+            .OnDelete(DeleteBehavior.Restrict);
+        e.HasOne<ContaAvaliacao>().WithMany()
+            .HasForeignKey(x => x.AvaliacaoId)
+            .OnDelete(DeleteBehavior.SetNull);
     }
 }

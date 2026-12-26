@@ -392,7 +392,8 @@ public sealed class AvaliacoesTests
             new Dictionary<string, int> { ["5"] = 10 },
             [new EtiquetaResumoDto("pontual", 3)],
             [new ComentarioAvaliacaoDto(
-                "Nome", 5, ["pontual"], null, "2026-12")],
+                Guid.NewGuid(), "Nome", "iniciais", "#f2b705", null,
+                5, ["pontual"], null, "2026-12")],
             Pagina: 2, Tamanho: 10, TotalComentarios: 25,
             Total: 25, TemMais: true);
         var json = JsonSerializer.Serialize(resumo, new JsonSerializerOptions
@@ -405,7 +406,8 @@ public sealed class AvaliacoesTests
             "\"distribuicao\":", "\"comentarios\":",
             "\"pagina\":2", "\"tamanho\":10",
             "\"totalComentarios\":25", "\"total\":25",
-            "\"temMais\":true",
+            "\"temMais\":true", "\"avatarTipo\":\"iniciais\"",
+            "\"avatarCor\":\"#f2b705\"",
         })
             Assert.Contains(campo, json);
     }

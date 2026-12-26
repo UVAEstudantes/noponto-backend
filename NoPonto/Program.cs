@@ -123,6 +123,7 @@ builder.Services.AddSingleton<NoPonto.Application.Conta.SenhaConta>();
 builder.Services.AddSingleton<NoPonto.Application.Conta.LimiteConta>();
 builder.Services.AddScoped<NoPonto.Application.Conta.ContaService>();
 builder.Services.AddScoped<NoPonto.Application.Conta.AvaliacoesConta>();
+builder.Services.AddScoped<NoPonto.Application.Conta.DenunciasConta>();
 builder.Services.AdicionarLimiteRequisicoes(builder.Configuration);
 NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Configuration);
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();

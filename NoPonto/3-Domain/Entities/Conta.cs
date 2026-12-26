@@ -31,6 +31,26 @@ public sealed class ContaUsuario
     public DateTimeOffset? PendenteAprovacaoAte { get; set; }
     public string? PendenciaMotivo { get; set; }
     public Guid? PendenciaInstalacaoId { get; set; }
+    // Perfil publico opcional. Conta nasce privada: so quem liga o
+    // perfil publico aparece em GET /perfis/{nomeExibicao}, e para
+    // ligar precisa de NomePerfil. Instagram e NomePerfil guardados
+    // com o perfil privado nao aparecem para ninguem. O avatar
+    // (iniciais ou uma opcao desenhada, com cor) aparece junto das
+    // avaliacoes da pessoa, com o perfil publico ou privado.
+    public bool PerfilPublico { get; set; }
+    public string? NomePerfil { get; set; }
+    public string? Instagram { get; set; }
+    public string AvatarTipo { get; set; } = "iniciais";
+    public string? AvatarCor { get; set; }
+    public string? AvatarOpcao { get; set; }
+    // Moderacao vinda de denuncia decidida pela administracao.
+    // Troca de nome obrigatoria bloqueia avaliar ate a pessoa trocar
+    // o nome de exibicao. SuspensaAte no futuro e BanidaEm preenchido
+    // revogam as sessoes, barram login e escondem perfil e
+    // avaliacoes do publico.
+    public DateTimeOffset? TrocaNomeObrigatoriaEm { get; set; }
+    public DateTimeOffset? SuspensaAte { get; set; }
+    public DateTimeOffset? BanidaEm { get; set; }
     public DateTimeOffset CriadoEm { get; set; }
     public DateTimeOffset? UltimoAcessoEm { get; set; }
     public DateTimeOffset? ApagadaEm { get; set; }
@@ -113,4 +133,33 @@ public sealed class ContaAvaliacao
     public DateTimeOffset AtualizadoEm { get; set; }
     public DateTimeOffset? ApagadoEm { get; set; }
     public DateTimeOffset? OcultaEm { get; set; }
+}
+
+// Denuncia de comentario (avaliacao) ou de perfil, feita por conta
+// logada. Quem denunciou fica so nesta linha, para idempotencia e
+// limite de abuso: nenhum DTO, nem o da administracao, expoe o
+// denunciante. O retrato do nome e do comentario no momento da
+// denuncia fica para a moderacao julgar mesmo se a pessoa editar ou
+// apagar depois. Status pendente vira recusada (sem acao) ou
+// resolvida (com a acao registrada); a linha decidida e o historico
+// e alimenta a reincidencia da conta denunciada.
+public sealed class ContaDenuncia
+{
+    public Guid Id { get; set; }
+    public Guid DenuncianteContaId { get; set; }
+    public Guid ContaAlvoId { get; set; }
+    // So em denuncia de comentario. Apagar a avaliacao pela
+    // administracao nao apaga a denuncia: o vinculo vira nulo e o
+    // retrato continua.
+    public Guid? AvaliacaoId { get; set; }
+    public string TipoAlvo { get; set; } = "comentario";
+    public string Motivo { get; set; } = "";
+    public string? Detalhe { get; set; }
+    public string? NomeExibicaoAlvo { get; set; }
+    public string? ComentarioAlvo { get; set; }
+    public string Status { get; set; } = "pendente";
+    public string? AcaoDecisao { get; set; }
+    public string? ObservacaoDecisao { get; set; }
+    public DateTimeOffset CriadoEm { get; set; }
+    public DateTimeOffset? DecididoEm { get; set; }
 }

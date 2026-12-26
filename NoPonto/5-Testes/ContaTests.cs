@@ -144,7 +144,8 @@ public sealed class ContaTests
             {
                 "IdCurto", "NomeExibicao", "CriadaEm", "UltimoAcessoEm",
                 "Favoritos", "Avaliacoes", "Comentarios",
-                "BloqueadaAvaliar",
+                "BloqueadaAvaliar", "PerfilPublico",
+                "TrocaNomeObrigatoria", "SuspensaAte", "Banida",
             },
             campos);
     }
@@ -311,9 +312,9 @@ public sealed class ContaTests
         Assert.Null(resultado.Disponivel);
     }
 
-    // Conferir disponibilidade nao gasta criacao. Ate 8 por dia a
-    // conta nasce ativa; passou do limite, entra pendente de
-    // aprovacao em vez de esperar um dia.
+    // Conferir disponibilidade nao gasta criacao. Ate 3 por dia por
+    // aparelho a conta nasce ativa; passou do limite, entra
+    // pendente de aprovacao em vez de esperar um dia.
     [Fact]
     public void LimiteCriacaoSeparadoDaDisponibilidadeEPendenteAposLimite()
     {
@@ -385,22 +386,37 @@ public sealed class ContaTests
         Assert.Equal(24 * 3600, solicitacoes.EsperaSegundos);
     }
 
-    // Sem id de instalacao vale so o teto global: quem nao manda o
-    // id nao divide contador de 8 por dia com todo mundo. Estourou
-    // o global, tambem entra pendente.
+    // O limite e por aparelho, nao global: sem id de instalacao nao
+    // ha contador para estourar e a conta nasce ativa, e muita
+    // criacao em outros aparelhos nao manda esta para a fila.
     [Fact]
-    public void LimiteCriacaoSemInstalacaoSoTetoGlobal()
+    public void LimiteCriacaoPorAparelhoNaoEGlobal()
     {
+        Assert.Equal(3, ContaService.MaximoCriacoesInstalacaoDia);
         var limite = new LimiteConta();
-        for (var i = 0; i < ContaService.MaximoCriacoesGlobalHora; i++)
+        for (var i = 0; i < 50; i++)
         {
             var ativa = ContaService.DecidirCriacao(limite, null, 0, 0);
             Assert.False(ativa.Pendente);
             Assert.Null(ativa.EsperaSegundos);
         }
-        var pendente = ContaService.DecidirCriacao(limite, null, 0, 0);
-        Assert.True(pendente.Pendente);
-        Assert.Null(pendente.EsperaSegundos);
+        // Um aparelho estourado nao contamina o outro.
+        var estourada = Guid.NewGuid();
+        for (var i = 0; i < ContaService.MaximoCriacoesInstalacaoDia; i++)
+            ContaService.DecidirCriacao(limite, estourada, 0, 0);
+        Assert.True(ContaService.DecidirCriacao(
+            limite, estourada, 0, 0).Pendente);
+        Assert.False(ContaService.DecidirCriacao(
+            limite, Guid.NewGuid(), 0, 0).Pendente);
+        // O texto da pendencia diz beta, 3 por dia, por aparelho e
+        // que nao e limite global.
+        Assert.Contains("beta", ContaService.MensagemPendenteAprovacao);
+        Assert.Contains("3 contas por dia",
+            ContaService.MensagemPendenteAprovacao);
+        Assert.Contains("por aparelho",
+            ContaService.MensagemPendenteAprovacao);
+        Assert.Contains("não é um limite global",
+            ContaService.MensagemPendenteAprovacao);
     }
 
     // Contrato da pendencia: cadastro pendente nao carrega token e
