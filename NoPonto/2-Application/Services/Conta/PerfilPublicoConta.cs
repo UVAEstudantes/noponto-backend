@@ -8,6 +8,8 @@ namespace NoPonto.Application.Conta;
 // Perfil publico opcional, parte do ContaService. Conta nasce
 // privada; ligar o perfil publico exige nomePerfil e expoe so
 // nomeExibicao, nomePerfil, instagram e avatar na rota publica.
+// Favoritos so aparecem com MostrarFavoritosPublico ligado junto,
+// escolha separada que nasce desligada.
 // Privado, pendente, suspenso, banido, apagado e inexistente
 // respondem o mesmo 404 generico, sem confirmar que a conta existe
 // nem vazar login ou id.
@@ -32,7 +34,8 @@ public sealed partial class ContaService
 
     public sealed record PerfilValidado(
         bool Publico, string? NomePerfil, string? Instagram,
-        string AvatarTipo, string? AvatarCor, string? AvatarOpcao);
+        string AvatarTipo, string? AvatarCor, string? AvatarOpcao,
+        bool? MostrarFavoritosPublico);
 
     // Nome de perfil e texto de exibicao, nao e unico: letras com
     // acento, numeros, espaco, ponto, hifen e sublinhado, de 2 a 40
@@ -102,7 +105,8 @@ public sealed partial class ContaService
             validado = new PerfilValidado(
                 pedido.Publico, nomePerfil, instagram, avatarTipo,
                 avatarCor.Length == 0 ? null : avatarCor,
-                avatarOpcao.Length == 0 ? null : avatarOpcao);
+                avatarOpcao.Length == 0 ? null : avatarOpcao,
+                pedido.MostrarFavoritosPublico);
         return erros;
     }
 
@@ -160,6 +164,10 @@ public sealed partial class ContaService
         conta.AvatarTipo = validado.AvatarTipo;
         conta.AvatarCor = validado.AvatarCor;
         conta.AvatarOpcao = validado.AvatarOpcao;
+        // Nulo mantem a escolha guardada: app antigo que nao manda
+        // o campo nao desliga os favoritos publicos sem querer.
+        if (validado.MostrarFavoritosPublico is { } mostrarFavoritos)
+            conta.MostrarFavoritosPublico = mostrarFavoritos;
         await db.SaveChangesAsync(ct);
         return new(MeuPerfil: MeuPerfilDto(conta));
     }
@@ -186,14 +194,36 @@ public sealed partial class ContaService
         var avaliacoes = await db.ContasAvaliacoes.CountAsync(
             a => a.ContaId == conta.Id && a.ApagadoEm == null &&
                  a.OcultaEm == null, ct);
+        // Favoritos reais so com as duas escolhas ligadas: perfil
+        // publico (a consulta acima ja garante) e o campo proprio.
+        // Desligado, a lista vem vazia e nem consulta os favoritos.
+        IReadOnlyList<FavoritoPublicoDto> favoritos =
+            PodeMostrarFavoritos(conta)
+                ? await db.ContasFavoritos
+                    .Where(f => f.ContaId == conta.Id &&
+                                f.ApagadoEm == null)
+                    .OrderBy(f => f.Ordem)
+                    .ThenBy(f => f.CriadoEm)
+                    .Select(f => new FavoritoPublicoDto(
+                        f.TipoAlvo, f.Codigo, f.Modal, f.Nome))
+                    .ToListAsync(ct)
+                : [];
         return new(PerfilPublico: new PerfilPublicoDto(
             conta.NomeExibicao!, conta.NomePerfil!, conta.Instagram,
             conta.AvatarTipo, AvatarCorEfetiva(conta), conta.AvatarOpcao,
-            AvaliacoesConta.MesAno(conta.CriadoEm), avaliacoes));
+            AvaliacoesConta.MesAno(conta.CriadoEm), avaliacoes,
+            favoritos));
     }
+
+    // Favorito publico exige as duas escolhas: perfil publico
+    // ligado e MostrarFavoritosPublico ligado. Um sem o outro nao
+    // mostra nada para outras pessoas.
+    internal static bool PodeMostrarFavoritos(ContaUsuario conta) =>
+        conta.PerfilPublico && conta.MostrarFavoritosPublico;
 
     private static MeuPerfilPublicoDto MeuPerfilDto(ContaUsuario conta) =>
         new(conta.PerfilPublico, conta.NomeExibicao, conta.NomePerfil,
             conta.Instagram, conta.AvatarTipo, AvatarCorEfetiva(conta),
-            conta.AvatarOpcao, conta.TrocaNomeObrigatoriaEm is not null);
+            conta.AvatarOpcao, conta.TrocaNomeObrigatoriaEm is not null,
+            conta.MostrarFavoritosPublico);
 }

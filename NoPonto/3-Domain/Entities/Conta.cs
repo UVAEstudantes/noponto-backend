@@ -38,6 +38,10 @@ public sealed class ContaUsuario
     // (iniciais ou uma opcao desenhada, com cor) aparece junto das
     // avaliacoes da pessoa, com o perfil publico ou privado.
     public bool PerfilPublico { get; set; }
+    // Favoritos no perfil publico sao escolha separada de ligar o
+    // perfil: nasce desligado e so aparece para outras pessoas com
+    // o perfil publico ligado E este campo ligado.
+    public bool MostrarFavoritosPublico { get; set; }
     public string? NomePerfil { get; set; }
     public string? Instagram { get; set; }
     public string AvatarTipo { get; set; } = "iniciais";

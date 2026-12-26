@@ -30,6 +30,7 @@ public sealed class ContaUsuarioMapping : IEntityTypeConfiguration<ContaUsuario>
                 "\"PerfilPublico\" = FALSE OR \"NomePerfil\" IS NOT NULL");
         });
         e.Property(x => x.PerfilPublico).HasDefaultValue(false);
+        e.Property(x => x.MostrarFavoritosPublico).HasDefaultValue(false);
         e.Property(x => x.NomePerfil).HasMaxLength(40);
         e.Property(x => x.Instagram).HasMaxLength(30);
         e.Property(x => x.AvatarTipo).HasMaxLength(10).IsRequired()
