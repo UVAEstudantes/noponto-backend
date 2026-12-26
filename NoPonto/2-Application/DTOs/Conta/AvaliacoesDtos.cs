@@ -4,8 +4,10 @@ namespace NoPonto.Application.DTOs.Conta;
 // "parada" e AlvoId e o id estavel que o app ja usa para esse alvo
 // (linhaId do cadastro, id da parada observada), nunca so o codigo
 // exibido. Modal e contexto opcional (onibus, brt, vlt, trem, metro,
-// barca). Nota de 1 a 5, ate 3 etiquetas da lista fechada do alvo e
-// comentario opcional de texto puro com ate 280 caracteres.
+// barca). Nota de 1 a 5, ate 3 etiquetas no total entre as da lista
+// fechada do alvo e personalizadas de ate 2 palavras e 24 caracteres
+// de texto puro, e comentario opcional de texto puro com ate 280
+// caracteres.
 public sealed record SalvarAvaliacaoRequest(
     string? TipoAlvo, string? AlvoId, string? Modal, int Nota,
     IReadOnlyList<string>? Etiquetas, string? Comentario);
@@ -17,18 +19,24 @@ public sealed record MinhaAvaliacaoDto(
     IReadOnlyList<string> Etiquetas, string? Comentario, bool Oculta,
     DateTimeOffset CriadoEm, DateTimeOffset AtualizadoEm);
 
-// Comentario como o publico ve: nome de exibicao, nota, etiquetas,
-// texto e mes/ano. Nunca login, nunca id da conta, nunca data exata.
+// Avaliacao como o publico ve na lista do alvo: nome de exibicao,
+// nota, etiquetas, comentario (nulo quando a avaliacao e so nota ou
+// nota com etiqueta) e mes/ano. Nunca login, nunca id da conta,
+// nunca data exata.
 public sealed record ComentarioAvaliacaoDto(
     string NomeExibicao, int Nota, IReadOnlyList<string> Etiquetas,
-    string Comentario, string MesAno);
+    string? Comentario, string MesAno);
 
 public sealed record EtiquetaResumoDto(string Codigo, int Total);
 
-// Resumo publico do alvo com os comentarios recentes paginados. Com
-// menos de 5 avaliacoes visiveis, Media, Distribuicao e Etiquetas
-// vem nulos; os comentarios individuais continuam aparecendo, porque
-// o nome de exibicao e publico por escolha de quem avaliou.
+// Resumo publico do alvo com as avaliacoes paginadas na ordenacao
+// pedida (recentes, antigas, nota_maior, nota_menor) e filtro
+// opcional por nota, incluindo as sem comentario; o campo
+// Comentarios mantem o nome, TotalComentarios ja vem filtrado
+// contando as sem comentario e o agregado nao filtra. Com menos de
+// 5 avaliacoes visiveis, Media, Distribuicao e Etiquetas vem nulos;
+// as avaliacoes individuais continuam aparecendo, porque o nome de
+// exibicao e publico por escolha de quem avaliou.
 public sealed record ResumoAvaliacoesDto(
     string TipoAlvo, string AlvoId, int TotalAvaliacoes,
     double? Media, IReadOnlyDictionary<string, int>? Distribuicao,

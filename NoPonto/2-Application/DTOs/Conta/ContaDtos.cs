@@ -19,7 +19,12 @@ public sealed record EntrarContaRequest(string? Nick, string? Senha, Guid? Insta
 public sealed record RecuperarContaRequest(
     string? Nick, string? CodigoRecuperacao, string? NovaSenha, Guid? InstalacaoId);
 public sealed record RegenerarCodigoRequest(string? SenhaAtual);
-public sealed record TrocarSenhaRequest(string? SenhaAtual, string? NovaSenha);
+
+// Trocar a senha exige a senha atual e o codigo de recuperacao
+// vigente; no sucesso o codigo usado morre e a resposta traz um
+// codigo novo em CodigoRecuperacaoDto, para mostrar uma unica vez.
+public sealed record TrocarSenhaRequest(
+    string? SenhaAtual, string? CodigoRecuperacao, string? NovaSenha);
 public sealed record ApagarContaRequest(string? SenhaAtual, string? CodigoRecuperacao);
 
 // CodigoRecuperacao so vem preenchido ao criar e ao recuperar, quando
@@ -33,6 +38,23 @@ public sealed record SessaoContaDto(
     string Nick, string Login, string? NomeExibicao,
     string Token, DateTimeOffset ExpiraEm, string? CodigoRecuperacao);
 public sealed record CodigoRecuperacaoDto(string CodigoRecuperacao);
+
+// Cadastro que passou do limite de criacao e entrou na fila de
+// aprovacao: sem token, sem sessao e sem codigo ate a administracao
+// aprovar. Status e sempre pendente_aprovacao; ExpiraEm e o prazo
+// da reserva de login e nome de exibicao.
+public sealed record CadastroPendenteDto(
+    string Status, DateTimeOffset ExpiraEm, string Mensagem);
+
+// Conta pendente como a administracao ve para aprovar ou recusar:
+// nome de exibicao, datas e motivo, sem login. O Id e o da conta,
+// so para a acao de aprovar ou recusar.
+public sealed record ContaPendenteAdminDto(
+    Guid Id, string? NomeExibicao, DateTimeOffset CriadaEm,
+    string? MotivoLimite);
+
+public sealed record DecisaoAprovacaoAdminDto(
+    Guid Id, string Status, string? NomeExibicao);
 
 // Conta como a administracao lista: nome de exibicao, datas, contagens
 // e bloqueio de avaliar, com id curto para moderacao. Nunca login,

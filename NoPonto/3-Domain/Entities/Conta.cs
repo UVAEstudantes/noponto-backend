@@ -21,6 +21,16 @@ public sealed class ContaUsuario
     // livre; preenchido, a conta nao cria nem edita avaliacao, mas
     // continua usando o resto e pode apagar as proprias.
     public DateTimeOffset? AvaliacoesBloqueadasEm { get; set; }
+    // Cadastro que passou do limite de criacao fica pendente de
+    // aprovacao da administracao ate este prazo: sem sessao, sem
+    // favoritos e sem avaliar, mas com login e nome de exibicao
+    // reservados. Nulo e conta ativa; vencido sem aprovacao, a
+    // conta e anonimizada e os nomes sao liberados. O motivo e a
+    // instalacao ficam so para a fila e o anti-spam, sem ir para a
+    // resposta publica.
+    public DateTimeOffset? PendenteAprovacaoAte { get; set; }
+    public string? PendenciaMotivo { get; set; }
+    public Guid? PendenciaInstalacaoId { get; set; }
     public DateTimeOffset CriadoEm { get; set; }
     public DateTimeOffset? UltimoAcessoEm { get; set; }
     public DateTimeOffset? ApagadaEm { get; set; }

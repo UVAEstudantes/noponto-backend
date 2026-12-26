@@ -11,17 +11,23 @@ namespace NoPonto.API.Controllers;
 [Route("conta")]
 public sealed class ContaController(ContaService contas) : ControllerBase
 {
+    // Cadastro dentro do limite nasce ativo, com sessao e codigo.
+    // Passou do limite de criacao, entra pendente de aprovacao da
+    // administracao: 202 com status pendente_aprovacao, sem token.
     [HttpPost("criar")]
     [ProducesResponseType<SessaoContaDto>(201)]
+    [ProducesResponseType<CadastroPendenteDto>(202)]
     [ProducesResponseType(400)]
     [ProducesResponseType(409)]
     [ProducesResponseType(429)]
-    public async Task<ActionResult<SessaoContaDto>> Criar(
+    public async Task<IActionResult> Criar(
         [FromBody] CriarContaRequest pedido, CancellationToken ct)
     {
         var resultado = await contas.CriarAsync(pedido, ct);
         if (resultado.Sessao is { } sessao)
             return Created("/conta/eu", sessao);
+        if (resultado.Pendente is { } pendente)
+            return Accepted(pendente);
         return Erro(resultado);
     }
 
@@ -39,15 +45,27 @@ public sealed class ContaController(ContaService contas) : ControllerBase
             : Erro(resultado);
     }
 
+    // Conta pendente de aprovacao com a senha certa recebe 403 com
+    // status pendente_aprovacao e o prazo da reserva, sem token.
     [HttpPost("entrar")]
     [ProducesResponseType<SessaoContaDto>(200)]
+    [ProducesResponseType<CadastroPendenteDto>(403)]
     [ProducesResponseType(401)]
     [ProducesResponseType(429)]
-    public async Task<ActionResult<SessaoContaDto>> Entrar(
+    public async Task<IActionResult> Entrar(
         [FromBody] EntrarContaRequest pedido, CancellationToken ct)
     {
         var resultado = await contas.EntrarAsync(pedido, ct);
-        return resultado.Sessao is { } sessao ? Ok(sessao) : Erro(resultado);
+        if (resultado.Sessao is { } sessao) return Ok(sessao);
+        if (resultado.Pendente is { } pendente)
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                erro = "pendente_aprovacao",
+                status = pendente.Status,
+                expiraEm = pendente.ExpiraEm,
+                mensagem = pendente.Mensagem,
+            });
+        return Erro(resultado);
     }
 
     // Recuperar com o codigo longo mostrado na criacao. Devolve
@@ -64,11 +82,13 @@ public sealed class ContaController(ContaService contas) : ControllerBase
         return resultado.Sessao is { } sessao ? Ok(sessao) : Erro(resultado);
     }
 
-    // Gerar codigo novo com a senha atual; revoga o anterior. Conta
-    // antiga ainda sem codigo gera o primeiro aqui.
+    // Gerar codigo so para conta antiga ainda sem codigo, com a
+    // senha atual. Quem ja tem codigo recebe 409 codigo_ja_existe:
+    // codigo novo nasce ao trocar a senha ou ao recuperar a conta.
     [HttpPost("codigo-recuperacao/regenerar")]
     [ProducesResponseType<CodigoRecuperacaoDto>(200)]
     [ProducesResponseType(401)]
+    [ProducesResponseType(409)]
     [ProducesResponseType(429)]
     public async Task<ActionResult<CodigoRecuperacaoDto>> RegenerarCodigo(
         [FromBody] RegenerarCodigoRequest pedido, CancellationToken ct)
@@ -77,19 +97,20 @@ public sealed class ContaController(ContaService contas) : ControllerBase
         return resultado.Codigo is { } codigo ? Ok(codigo) : Erro(resultado);
     }
 
+    // Trocar a senha exige senha atual e codigo de recuperacao
+    // vigente; o sucesso devolve um codigo novo, revoga o usado e
+    // as outras sessoes, mantendo a sessao atual.
     [HttpPost("trocar-senha")]
-    [ProducesResponseType(204)]
+    [ProducesResponseType<CodigoRecuperacaoDto>(200)]
     [ProducesResponseType(400)]
     [ProducesResponseType(401)]
+    [ProducesResponseType(409)]
     [ProducesResponseType(429)]
-    public async Task<IActionResult> TrocarSenha(
+    public async Task<ActionResult<CodigoRecuperacaoDto>> TrocarSenha(
         [FromBody] TrocarSenhaRequest pedido, CancellationToken ct)
     {
         var resultado = await contas.TrocarSenhaAsync(Token(), pedido, ct);
-        return resultado.Erro is null && resultado.Erros is null &&
-               resultado.RetryAfterSegundos is null
-            ? NoContent()
-            : Erro(resultado);
+        return resultado.Codigo is { } codigo ? Ok(codigo) : Erro(resultado);
     }
 
     [HttpGet("eu")]
@@ -206,7 +227,13 @@ public sealed class ContaController(ContaService contas) : ControllerBase
             "codigo_necessario" => Conflict(new
             {
                 erro = resultado.Erro,
-                mensagem = "Gere um codigo de recuperacao antes de apagar a conta.",
+                mensagem = "Gere um codigo de recuperacao antes de continuar.",
+            }),
+            "codigo_ja_existe" => Conflict(new
+            {
+                erro = resultado.Erro,
+                mensagem = "A conta ja tem codigo de recuperacao. " +
+                    "Um codigo novo e gerado ao trocar a senha ou ao recuperar a conta.",
             }),
             "credenciais_invalidas" or "sessao_invalida" or "senha_incorreta"
                 or "recuperacao_invalida" or "codigo_invalido" =>

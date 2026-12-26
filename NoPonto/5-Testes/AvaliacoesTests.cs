@@ -6,8 +6,9 @@ using Xunit;
 
 namespace NoPonto.Tests;
 
-// Avaliacoes de linha e parada: validacao, etiquetas fechadas,
-// anti-spam do comentario, resumo escondido com pouca gente e modelo.
+// Avaliacoes de linha e parada: validacao, etiquetas fechadas e
+// personalizadas, anti-spam do comentario, resumo escondido com
+// pouca gente e modelo.
 // Fluxo completo com banco fica para integracao com PostgreSQL
 // descartavel, como o resto da conta.
 public sealed class AvaliacoesTests
@@ -43,15 +44,52 @@ public sealed class AvaliacoesTests
         Assert.NotEmpty(AvaliacoesConta.Validar(Pedido(nota: nota), out _));
 
     [Fact]
-    public void EtiquetaDeOutroAlvoOuDemaisRecusa()
+    public void EtiquetasPersonalizadasValidasNormalizamEDeduplicam()
     {
-        // Coberta e etiqueta de parada, nao de linha.
+        // Fechada volta no codigo canonico; personalizada preserva a
+        // grafia, colapsa espacos e aceita acento e hifen.
+        Assert.Empty(AvaliacoesConta.Validar(
+            Pedido(etiquetas:
+                ["PONTUAL", "  Ônibus   cheio ", "ar-condicionado"]),
+            out var validada));
+        Assert.Equal(
+            ["pontual", "Ônibus cheio", "ar-condicionado"],
+            validada!.Etiquetas);
+        // Repetida so mudando a caixa conta uma vez, inclusive
+        // fechada contra personalizada com o mesmo texto.
+        Assert.Empty(AvaliacoesConta.Validar(
+            Pedido(etiquetas: ["Lotado", "LOTADO", "pontual", "Pontual"]),
+            out var deduplicada));
+        Assert.Equal(["Lotado", "pontual"], deduplicada!.Etiquetas);
+        // Palavra fora da lista fechada do alvo e personalizada.
+        Assert.Empty(AvaliacoesConta.Validar(
+            Pedido(etiquetas: ["coberta", "inventada"]), out _));
+    }
+
+    [Fact]
+    public void EtiquetaPersonalizadaInvalidaOuDemaisRecusa()
+    {
+        foreach (var etiqueta in new[]
+        {
+            "tres palavras aqui",          // mais de 2 palavras
+            new string('a', 25),          // mais de 24 caracteres
+            "<b>lotada</b>",              // HTML
+            "www.exemplo.com",            // link
+            "https://exemplo.com",        // link
+            "muito_lotado",               // sublinhado fora da fechada
+            "-lotada", "lotada-", "muito--lotado",
+            "lotada!", "ônibus 🚌",
+        })
+            Assert.NotEmpty(AvaliacoesConta.Validar(
+                Pedido(etiquetas: [etiqueta]), out _));
+        // Fechada e personalizada somam no teto de 3.
         Assert.NotEmpty(AvaliacoesConta.Validar(
-            Pedido(etiquetas: ["coberta"]), out _));
+            Pedido(etiquetas:
+                ["pontual", "lotada", "segura", "bem cheia"]),
+            out _));
         Assert.NotEmpty(AvaliacoesConta.Validar(
-            Pedido(etiquetas: ["inventada"]), out _));
-        Assert.NotEmpty(AvaliacoesConta.Validar(
-            Pedido(etiquetas: ["pontual", "lotada", "segura", "confortavel"]),
+            Pedido(etiquetas:
+                ["pontual", "lotada", "segura", "confortavel"]),
             out _));
     }
 
@@ -120,6 +158,23 @@ public sealed class AvaliacoesTests
     }
 
     [Fact]
+    public void ResumoAgrupaPersonalizadaSemDiferenciarCaixa()
+    {
+        var avaliacoes = new List<(int, IReadOnlyList<string>)>
+        {
+            (5, ["Bem cheia"]),
+            (4, ["bem cheia"]),
+            (4, ["BEM CHEIA"]),
+            (3, ["pontual"]),
+            (5, []),
+        };
+        var (_, _, etiquetas) = AvaliacoesConta.CalcularResumo(avaliacoes);
+        Assert.Equal(2, etiquetas!.Count);
+        Assert.Equal(3, etiquetas[0].Total);
+        Assert.Equal("bem cheia", etiquetas[0].Codigo.ToLowerInvariant());
+    }
+
+    [Fact]
     public void MesAnoUsaHorarioDoRioSemDataExata()
     {
         Assert.Equal("2025-12", AvaliacoesConta.MesAno(
@@ -174,8 +229,101 @@ public sealed class AvaliacoesTests
     public async Task ResumoComAlvoInvalidoRecusaAntesDoBanco()
     {
         var resultado = await ServicoSemBanco().ResumoAsync(
-            "aviao", "x", 1, 20, CancellationToken.None);
+            "aviao", "x", 1, 20, null, null, CancellationToken.None);
         Assert.NotNull(resultado.Erros);
         Assert.Null(resultado.Resumo);
+    }
+
+    [Theory]
+    [InlineData(null, "recentes")]
+    [InlineData("", "recentes")]
+    [InlineData("recentes", "recentes")]
+    [InlineData("antigas", "antigas")]
+    [InlineData("nota_maior", "nota_maior")]
+    [InlineData(" NOTA_MENOR ", "nota_menor")]
+    [InlineData("maior_nota", null)]
+    [InlineData("-nota", null)]
+    public void OrdenacaoDaListaDeComentarios(
+        string? ordenacao, string? esperada) =>
+        Assert.Equal(esperada,
+            AvaliacoesConta.NormalizarOrdenacao(ordenacao));
+
+    // So nota e nota com etiqueta, sem comentario, aparecem na lista
+    // do alvo e contam no total; ordenacao e filtro valem para elas.
+    [Fact]
+    public void ListaDoAlvoIncluiSemComentarioOrdenaEFiltra()
+    {
+        var dia = new DateTimeOffset(2026, 12, 25, 12, 0, 0, TimeSpan.Zero);
+        var linhas = new[]
+        {
+            new { Nota = 5, Data = dia, Id = Guid.NewGuid(),
+                Comentario = (string?)null, Etiquetas = Array.Empty<string>() },
+            new { Nota = 5, Data = dia.AddHours(1), Id = Guid.NewGuid(),
+                Comentario = (string?)null, Etiquetas = new[] { "Bem cheia" } },
+            new { Nota = 2, Data = dia.AddHours(2), Id = Guid.NewGuid(),
+                Comentario = (string?)"Demorou muito.",
+                Etiquetas = new[] { "atrasa_muito" } },
+            new { Nota = 5, Data = dia.AddHours(1), Id = Guid.NewGuid(),
+                Comentario = (string?)"Passou no horario.",
+                Etiquetas = Array.Empty<string>() },
+        }.AsQueryable();
+
+        var recentes = AvaliacoesConta.FiltrarEOrdenarListadas(
+            linhas, "recentes", null,
+            x => x.Nota, x => x.Data, x => x.Id).ToList();
+        Assert.Equal(4, recentes.Count);
+        Assert.Equal(2, recentes.Count(x => x.Comentario is null));
+        Assert.Equal(2, recentes[0].Nota);
+
+        var notaCinco = AvaliacoesConta.FiltrarEOrdenarListadas(
+            linhas, "antigas", 5,
+            x => x.Nota, x => x.Data, x => x.Id).ToList();
+        Assert.Equal(3, notaCinco.Count);
+        Assert.Null(notaCinco[0].Comentario);
+        Assert.Empty(notaCinco[0].Etiquetas);
+
+        var maior = AvaliacoesConta.FiltrarEOrdenarListadas(
+            linhas, "nota_maior", null,
+            x => x.Nota, x => x.Data, x => x.Id).ToList();
+        Assert.Equal([5, 5, 5, 2], maior.Select(x => x.Nota).ToArray());
+        var menor = AvaliacoesConta.FiltrarEOrdenarListadas(
+            linhas, "nota_menor", null,
+            x => x.Nota, x => x.Data, x => x.Id).ToList();
+        Assert.Equal([2, 5, 5, 5], menor.Select(x => x.Nota).ToArray());
+    }
+
+    // Busca da moderacao alcanca as etiquetas: a subconsulta precisa
+    // converter o jsonb para texto, senao o PostgreSQL recusa o
+    // ILIKE. Banco nao aberto, so a traducao da consulta.
+    [Fact]
+    public void BuscaAdminPorEtiquetaConverteJsonbParaTexto()
+    {
+        using var db = new TransporteDbContext(
+            new DbContextOptionsBuilder<TransporteDbContext>()
+                .UseNpgsql("Host=localhost;Database=not-opened",
+                    x => x.UseNetTopologySuite())
+                .Options);
+        var sql = AvaliacoesConta
+            .ComEtiquetaBusca(db, "%bem cheia%")
+            .Where(a => a.ApagadoEm == null)
+            .ToQueryString();
+        Assert.Contains("\"Etiquetas\"::text ILIKE", sql);
+    }
+
+    [Fact]
+    public async Task ResumoComOrdenacaoOuNotaInvalidaRecusaAntesDoBanco()
+    {
+        var servico = ServicoSemBanco();
+        foreach (var (ordenacao, nota) in new (string?, int?)[]
+        {
+            ("maior_nota", null), (null, 0), (null, 6),
+        })
+        {
+            var resultado = await servico.ResumoAsync(
+                "linha", "linha-838", 1, 20, ordenacao, nota,
+                CancellationToken.None);
+            Assert.NotNull(resultado.Erros);
+            Assert.Null(resultado.Resumo);
+        }
     }
 }

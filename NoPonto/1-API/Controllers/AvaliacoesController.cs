@@ -10,16 +10,21 @@ namespace NoPonto.API.Controllers;
 public sealed class AvaliacoesController(AvaliacoesConta avaliacoes)
     : ControllerBase
 {
+    // Resumo do alvo com avaliacoes paginadas, com ou sem comentario. ordenacao aceita
+    // recentes (padrao), antigas, nota_maior e nota_menor; nota
+    // filtra as avaliacoes de 1 a 5 sem mexer no agregado.
     [HttpGet("avaliacoes")]
     [ProducesResponseType<ResumoAvaliacoesDto>(200)]
     [ProducesResponseType(400)]
     public async Task<ActionResult<ResumoAvaliacoesDto>> Resumo(
         [FromQuery] string? tipoAlvo, [FromQuery] string? alvoId,
         [FromQuery] int pagina = 1, [FromQuery] int tamanho = 20,
+        [FromQuery] string? ordenacao = null,
+        [FromQuery] int? nota = null,
         CancellationToken ct = default)
     {
         var resultado = await avaliacoes.ResumoAsync(
-            tipoAlvo, alvoId, pagina, tamanho, ct);
+            tipoAlvo, alvoId, pagina, tamanho, ordenacao, nota, ct);
         return resultado.Resumo is { } resumo ? Ok(resumo) : Erro(resultado);
     }
 

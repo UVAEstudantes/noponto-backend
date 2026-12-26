@@ -149,6 +149,26 @@ public sealed class ContaTests
             campos);
     }
 
+    // Contrato com o app: trocar a senha pede senha atual, codigo de
+    // recuperacao vigente e nova senha, e devolve so o codigo novo.
+    // Apagar e recuperar continuam pedindo o codigo.
+    [Fact]
+    public void ContratoTrocaSenhaApagarERecuperarPedemCodigo()
+    {
+        static string[] Campos(Type tipo) => tipo.GetProperties()
+            .Select(p => p.Name).ToArray();
+        Assert.Equal(
+            ["SenhaAtual", "CodigoRecuperacao", "NovaSenha"],
+            Campos(typeof(TrocarSenhaRequest)));
+        Assert.Equal(
+            ["CodigoRecuperacao"], Campos(typeof(CodigoRecuperacaoDto)));
+        Assert.Equal(
+            ["SenhaAtual", "CodigoRecuperacao"],
+            Campos(typeof(ApagarContaRequest)));
+        Assert.Contains(
+            "CodigoRecuperacao", Campos(typeof(RecuperarContaRequest)));
+    }
+
     [Fact]
     public async Task HashArgon2idConfereSenhaCertaERecusaErrada()
     {
@@ -278,7 +298,7 @@ public sealed class ContaTests
     {
         var instalacao = Guid.NewGuid();
         var limite = new LimiteConta();
-        for (var i = 0; i < 60; i++)
+        for (var i = 0; i < 120; i++)
             limite.Registrar(
                 $"disponibilidade:instalacao:{instalacao}",
                 int.MaxValue, TimeSpan.FromMinutes(15));
@@ -289,6 +309,162 @@ public sealed class ContaTests
         Assert.Equal("limite_conta", resultado.Erro);
         Assert.NotNull(resultado.RetryAfterSegundos);
         Assert.Null(resultado.Disponivel);
+    }
+
+    // Conferir disponibilidade nao gasta criacao. Ate 8 por dia a
+    // conta nasce ativa; passou do limite, entra pendente de
+    // aprovacao em vez de esperar um dia.
+    [Fact]
+    public void LimiteCriacaoSeparadoDaDisponibilidadeEPendenteAposLimite()
+    {
+        var agora = new DateTimeOffset(2026, 12, 25, 22, 0, 0, TimeSpan.Zero);
+        var relogio = new RelogioManual(agora);
+        var limite = new LimiteConta(relogio);
+        var instalacao = Guid.NewGuid();
+        for (var i = 0; i < 120; i++)
+            limite.Registrar(
+                $"disponibilidade:instalacao:{instalacao}",
+                int.MaxValue, TimeSpan.FromMinutes(15));
+        for (var i = 0; i < ContaService.MaximoCriacoesInstalacaoDia; i++)
+        {
+            var ativa = ContaService.DecidirCriacao(
+                limite, instalacao, pendentesGlobal: 0,
+                pendentesInstalacao: 0);
+            Assert.False(ativa.Pendente);
+            Assert.Null(ativa.EsperaSegundos);
+        }
+
+        relogio.Agora = agora.AddMinutes(31);
+        var pendente = ContaService.DecidirCriacao(
+            limite, instalacao, pendentesGlobal: 0,
+            pendentesInstalacao: 0);
+        Assert.True(pendente.Pendente);
+        Assert.Null(pendente.EsperaSegundos);
+        // Outra instalacao nao herda o estouro desta.
+        var outra = ContaService.DecidirCriacao(
+            limite, Guid.NewGuid(), pendentesGlobal: 1,
+            pendentesInstalacao: 0);
+        Assert.False(outra.Pendente);
+    }
+
+    // Fila anti-spam cheia recusa com espera: teto de pendentes
+    // vivos por instalacao e global, e de solicitacoes no dia.
+    [Fact]
+    public void FilaPendenteCheiaRecusaComEspera()
+    {
+        var agora = new DateTimeOffset(2026, 12, 25, 22, 0, 0, TimeSpan.Zero);
+        var relogio = new RelogioManual(agora);
+        var limite = new LimiteConta(relogio);
+        var instalacao = Guid.NewGuid();
+        for (var i = 0; i < ContaService.MaximoCriacoesInstalacaoDia; i++)
+            ContaService.DecidirCriacao(limite, instalacao, 0, 0);
+
+        var filaInstalacao = ContaService.DecidirCriacao(
+            limite, instalacao, pendentesGlobal: 5,
+            pendentesInstalacao: ContaService.MaximoPendentesInstalacao);
+        Assert.False(filaInstalacao.Pendente);
+        Assert.Equal(24 * 3600, filaInstalacao.EsperaSegundos);
+
+        var filaGlobal = ContaService.DecidirCriacao(
+            limite, instalacao,
+            pendentesGlobal: ContaService.MaximoPendentesGlobal,
+            pendentesInstalacao: 0);
+        Assert.False(filaGlobal.Pendente);
+        Assert.Equal(24 * 3600, filaGlobal.EsperaSegundos);
+
+        for (var i = 0;
+             i < ContaService.MaximoSolicitacoesPendentesInstalacaoDia;
+             i++)
+            Assert.True(ContaService.DecidirCriacao(
+                limite, instalacao, pendentesGlobal: i,
+                pendentesInstalacao: i).Pendente);
+        var solicitacoes = ContaService.DecidirCriacao(
+            limite, instalacao, pendentesGlobal: 0,
+            pendentesInstalacao: 0);
+        Assert.False(solicitacoes.Pendente);
+        Assert.Equal(24 * 3600, solicitacoes.EsperaSegundos);
+    }
+
+    // Sem id de instalacao vale so o teto global: quem nao manda o
+    // id nao divide contador de 8 por dia com todo mundo. Estourou
+    // o global, tambem entra pendente.
+    [Fact]
+    public void LimiteCriacaoSemInstalacaoSoTetoGlobal()
+    {
+        var limite = new LimiteConta();
+        for (var i = 0; i < ContaService.MaximoCriacoesGlobalHora; i++)
+        {
+            var ativa = ContaService.DecidirCriacao(limite, null, 0, 0);
+            Assert.False(ativa.Pendente);
+            Assert.Null(ativa.EsperaSegundos);
+        }
+        var pendente = ContaService.DecidirCriacao(limite, null, 0, 0);
+        Assert.True(pendente.Pendente);
+        Assert.Null(pendente.EsperaSegundos);
+    }
+
+    // Contrato da pendencia: cadastro pendente nao carrega token e
+    // a lista da administracao nao expoe login.
+    [Fact]
+    public void ContratoPendenteSemTokenENemLoginNoAdmin()
+    {
+        static string[] Campos(Type tipo) => tipo.GetProperties()
+            .Select(p => p.Name).ToArray();
+        Assert.Equal(
+            ["Status", "ExpiraEm", "Mensagem"],
+            Campos(typeof(CadastroPendenteDto)));
+        Assert.Equal(
+            ["Id", "NomeExibicao", "CriadaEm", "MotivoLimite"],
+            Campos(typeof(ContaPendenteAdminDto)));
+        Assert.Equal(TimeSpan.FromDays(7), ContaService.ValidadePendencia);
+    }
+
+    [Fact]
+    public void ModeloTemPendenciaDeAprovacaoComIndice()
+    {
+        using var db = new TransporteDbContext(
+            new DbContextOptionsBuilder<TransporteDbContext>()
+                .UseNpgsql("Host=localhost;Database=not-opened",
+                    x => x.UseNetTopologySuite())
+                .Options);
+        var conta = db.Model.FindEntityType(typeof(ContaUsuario))!;
+        Assert.NotNull(conta.FindProperty("PendenteAprovacaoAte"));
+        Assert.Equal(40, conta.FindProperty("PendenciaMotivo")!
+            .GetMaxLength());
+        Assert.Contains(conta.GetIndexes(), i =>
+            i.Properties.Select(p => p.Name)
+                .SequenceEqual(["PendenteAprovacaoAte"]));
+    }
+
+    // Recusar e expirar anonimizam igual: nomes e senha somem e a
+    // pendencia fecha, liberando login e nome de exibicao.
+    [Fact]
+    public void AnonimizarLiberaNomesEFechaPendencia()
+    {
+        var agora = new DateTimeOffset(2026, 12, 25, 22, 0, 0, TimeSpan.Zero);
+        var conta = new ContaUsuario
+        {
+            Id = Guid.NewGuid(),
+            Nick = "gui_838",
+            NickNormalizado = "gui_838",
+            NomeExibicao = "Gui",
+            NomeExibicaoNormalizado = "gui",
+            SenhaHash = "hash",
+            PendenteAprovacaoAte = agora.AddDays(7),
+            PendenciaMotivo = ContaService.MotivoLimiteCriacao,
+            PendenciaInstalacaoId = Guid.NewGuid(),
+            CriadoEm = agora,
+        };
+        ContaService.AnonimizarConta(conta, agora);
+        Assert.Null(conta.Nick);
+        Assert.Null(conta.NickNormalizado);
+        Assert.Null(conta.NomeExibicao);
+        Assert.Null(conta.NomeExibicaoNormalizado);
+        Assert.Null(conta.SenhaHash);
+        Assert.Null(conta.PendenteAprovacaoAte);
+        Assert.Null(conta.PendenciaMotivo);
+        Assert.Null(conta.PendenciaInstalacaoId);
+        Assert.Equal(agora, conta.ApagadaEm);
     }
 
     [Fact]
