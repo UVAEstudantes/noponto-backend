@@ -149,7 +149,10 @@ public sealed class DenunciasConta(
         // banido responde o mesmo nao encontrado, sem confirmar
         // estado de conta nenhuma.
         if (alvo is null) return new(Erro: "alvo_nao_encontrado");
-        if (alvo.Id == denunciante.Id)
+        // Denunciar o proprio perfil ou a propria avaliacao recusa
+        // com erro proprio, para o app explicar em vez de mostrar
+        // um nao encontrado generico.
+        if (EhDenunciaPropria(denunciante.Id, alvo.Id))
             return new(Erro: "denuncia_propria");
 
         // Duplicada pendente e idempotente: devolve a mesma linha e
@@ -197,6 +200,10 @@ public sealed class DenunciasConta(
         }
         return new(Denuncia: CriadaDto(denuncia), Criada: true);
     }
+
+    internal static bool EhDenunciaPropria(
+        Guid denuncianteId, Guid contaAlvoId) =>
+        denuncianteId == contaAlvoId;
 
     private async Task<ContaDenuncia?> PendenteDoDenuncianteAsync(
         Guid denuncianteId, DenunciaValidada validada, Guid alvoId,
