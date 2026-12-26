@@ -32,8 +32,12 @@ public sealed record EtiquetaResumoDto(string Codigo, int Total);
 // Resumo publico do alvo com as avaliacoes paginadas na ordenacao
 // pedida (recentes, antigas, nota_maior, nota_menor) e filtro
 // opcional por nota, incluindo as sem comentario; o campo
-// Comentarios mantem o nome, TotalComentarios ja vem filtrado
-// contando as sem comentario e o agregado nao filtra. Com menos de
+// Comentarios mantem o nome, Total e TotalComentarios vem ja
+// filtrados contando as sem comentario (os dois com o mesmo valor,
+// TotalComentarios fica por compatibilidade), Pagina e Tamanho sao
+// os efetivos depois do ajuste de faixa, TemMais diz se existe
+// proxima pagina da lista filtrada e o agregado (TotalAvaliacoes,
+// Media, Distribuicao, Etiquetas) nao filtra. Com menos de
 // 5 avaliacoes visiveis, Media, Distribuicao e Etiquetas vem nulos;
 // as avaliacoes individuais continuam aparecendo, porque o nome de
 // exibicao e publico por escolha de quem avaliou.
@@ -42,7 +46,8 @@ public sealed record ResumoAvaliacoesDto(
     double? Media, IReadOnlyDictionary<string, int>? Distribuicao,
     IReadOnlyList<EtiquetaResumoDto>? Etiquetas,
     IReadOnlyList<ComentarioAvaliacaoDto> Comentarios,
-    int Pagina, int Tamanho, int TotalComentarios);
+    int Pagina, int Tamanho, int TotalComentarios,
+    int Total, bool TemMais);
 
 // Avaliacao como a administracao ve para moderar: nome de exibicao e
 // id curto da conta, sem login.

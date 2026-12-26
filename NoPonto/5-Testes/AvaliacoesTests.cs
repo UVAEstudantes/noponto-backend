@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NoPonto.Application.Conta;
 using NoPonto.Application.DTOs.Conta;
@@ -290,6 +291,123 @@ public sealed class AvaliacoesTests
             linhas, "nota_menor", null,
             x => x.Nota, x => x.Data, x => x.Id).ToList();
         Assert.Equal([2, 5, 5, 5], menor.Select(x => x.Nota).ToArray());
+    }
+
+    [Theory]
+    [InlineData(1, 10, 1, 10, 0L)]
+    [InlineData(3, 10, 3, 10, 20L)]
+    [InlineData(0, 10, 1, 10, 0L)]
+    [InlineData(-5, 0, 1, 1, 0L)]
+    [InlineData(2, -1, 2, 1, 1L)]
+    [InlineData(1, 51, 1, 50, 0L)]
+    [InlineData(2, 999, 2, 50, 50L)]
+    public void PaginacaoAjustaPaginaETamanhoParaAFaixa(
+        int pagina, int tamanho, int paginaEsperada,
+        int tamanhoEsperado, long pularEsperado)
+    {
+        var (paginaEfetiva, tamanhoEfetivo, pular) =
+            AvaliacoesConta.NormalizarPaginacao(pagina, tamanho);
+        Assert.Equal(paginaEsperada, paginaEfetiva);
+        Assert.Equal(tamanhoEsperado, tamanhoEfetivo);
+        Assert.Equal(pularEsperado, pular);
+        Assert.Equal(10, AvaliacoesConta.TamanhoPadraoPagina);
+        Assert.Equal(50, AvaliacoesConta.TamanhoMaximoPagina);
+    }
+
+    [Fact]
+    public void PaginacaoComPaginaEnormeNaoEstoura()
+    {
+        var (pagina, tamanho, pular) = AvaliacoesConta
+            .NormalizarPaginacao(int.MaxValue, 50);
+        Assert.Equal(int.MaxValue, pagina);
+        Assert.Equal(50, tamanho);
+        Assert.Equal((long)(int.MaxValue - 1) * 50, pular);
+        Assert.False(AvaliacoesConta.TemMais(pagina, tamanho, 25));
+    }
+
+    [Theory]
+    [InlineData(1, 10, 25, true)]
+    [InlineData(2, 10, 25, true)]
+    [InlineData(3, 10, 25, false)]
+    [InlineData(2, 10, 20, false)]
+    [InlineData(1, 10, 10, false)]
+    [InlineData(1, 10, 0, false)]
+    [InlineData(4, 10, 25, false)]
+    public void TemMaisUsaTotalFiltrado(
+        int pagina, int tamanho, int total, bool esperado) =>
+        Assert.Equal(esperado,
+            AvaliacoesConta.TemMais(pagina, tamanho, total));
+
+    // Paginar a lista ordenada e filtrada nao repete nem pula item,
+    // mesmo com nota e data empatadas: o desempate por id segura a
+    // ordem entre uma pagina e outra.
+    [Fact]
+    public void PaginasDaListaOrdenadaEFiltradaNaoRepetemNemPulam()
+    {
+        var dia = new DateTimeOffset(2026, 12, 25, 12, 0, 0, TimeSpan.Zero);
+        var linhas = Enumerable.Range(0, 7).Select(i => new
+        {
+            Nota = i == 6 ? 2 : 5,
+            Data = dia,
+            Id = Guid.Parse(
+                $"00000000-0000-0000-0000-{i + 1:D12}"),
+        }).AsQueryable();
+
+        foreach (var ordem in new[]
+        {
+            "recentes", "antigas", "nota_maior", "nota_menor",
+        })
+        {
+            var ordenadas = AvaliacoesConta.FiltrarEOrdenarListadas(
+                linhas, ordem, 5,
+                x => x.Nota, x => x.Data, x => x.Id).ToList();
+            Assert.Equal(6, ordenadas.Count);
+
+            var paginas = Enumerable.Range(1, 3).Select(pagina =>
+            {
+                var (_, tamanho, pular) = AvaliacoesConta
+                    .NormalizarPaginacao(pagina, 2);
+                Assert.Equal(
+                    pagina < 3,
+                    AvaliacoesConta.TemMais(
+                        pagina, tamanho, ordenadas.Count));
+                return ordenadas.Skip((int)pular).Take(tamanho).ToList();
+            }).ToList();
+
+            var juntas = paginas.SelectMany(p => p).ToList();
+            Assert.Equal(
+                ordenadas.Select(x => x.Id).ToArray(),
+                juntas.Select(x => x.Id).ToArray());
+            Assert.Equal(6, juntas.Select(x => x.Id).Distinct().Count());
+        }
+    }
+
+    // Contrato da lista publica: campos novos de paginacao convivem
+    // com os de sempre, nos nomes que o app le.
+    [Fact]
+    public void ResumoSerializaTotalPaginaTamanhoETemMais()
+    {
+        var resumo = new ResumoAvaliacoesDto(
+            "linha", "linha-838", 25, 4.2,
+            new Dictionary<string, int> { ["5"] = 10 },
+            [new EtiquetaResumoDto("pontual", 3)],
+            [new ComentarioAvaliacaoDto(
+                "Nome", 5, ["pontual"], null, "2026-12")],
+            Pagina: 2, Tamanho: 10, TotalComentarios: 25,
+            Total: 25, TemMais: true);
+        var json = JsonSerializer.Serialize(resumo, new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        });
+        foreach (var campo in new[]
+        {
+            "\"totalAvaliacoes\":25", "\"media\":4.2",
+            "\"distribuicao\":", "\"comentarios\":",
+            "\"pagina\":2", "\"tamanho\":10",
+            "\"totalComentarios\":25", "\"total\":25",
+            "\"temMais\":true",
+        })
+            Assert.Contains(campo, json);
     }
 
     // Busca da moderacao alcanca as etiquetas: a subconsulta precisa

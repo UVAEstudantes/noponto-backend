@@ -37,6 +37,10 @@ public sealed partial class AvaliacoesConta(
     // Abaixo disso media, distribuicao e etiquetas agregadas somem do
     // resumo: agregado de pouca gente entrega a nota de cada um.
     public const int MinimoParaResumo = 5;
+    // Paginacao da lista publica: pagina 1-based, tamanho padrao e
+    // teto por pagina. Valor fora da faixa e ajustado, nao recusado.
+    public const int TamanhoPadraoPagina = 10;
+    public const int TamanhoMaximoPagina = 50;
 
     private TimeProvider Clock => clock ?? TimeProvider.System;
 
@@ -362,13 +366,30 @@ public sealed partial class AvaliacoesConta(
         };
     }
 
+    // Ajusta pagina e tamanho para a faixa aceita e calcula quantas
+    // avaliacoes pular. O pulo e long para pagina enorme nao
+    // estourar int e virar pulo negativo.
+    internal static (int Pagina, int Tamanho, long Pular)
+        NormalizarPaginacao(int pagina, int tamanho)
+    {
+        pagina = Math.Max(1, pagina);
+        tamanho = Math.Clamp(tamanho, 1, TamanhoMaximoPagina);
+        return (pagina, tamanho, (long)(pagina - 1) * tamanho);
+    }
+
+    // Existe proxima pagina quando a pagina atual nao alcanca o fim
+    // da lista ja filtrada. Conta em long pelo mesmo motivo acima.
+    internal static bool TemMais(int pagina, int tamanho, int total) =>
+        (long)pagina * tamanho < total;
+
     // Resumo publico do alvo, sem login. A lista paginada traz todas
     // as avaliacoes visiveis, com ou sem comentario (so nota e
     // nota com etiqueta tambem aparecem, com Comentario nulo), na
     // ordenacao pedida e com filtro opcional por nota; media,
     // distribuicao e etiquetas agregadas ignoram o filtro.
-    // TotalComentarios e o total da lista ja filtrado, contando as
-    // sem comentario; o campo mantem o nome por compatibilidade.
+    // Total e TotalComentarios sao o total da lista ja filtrado,
+    // contando as sem comentario; TotalComentarios mantem o nome
+    // por compatibilidade e TemMais usa esse mesmo total.
     public async Task<ResultadoAvaliacao> ResumoAsync(
         string? tipoAlvo, string? alvoId, int pagina, int tamanho,
         string? ordenacao, int? nota, CancellationToken ct)
@@ -382,8 +403,8 @@ public sealed partial class AvaliacoesConta(
         if (nota is < 1 or > 5)
             erros.Add("nota deve ser de 1 a 5.");
         if (erros.Count > 0) return new(Erros: erros);
-        pagina = Math.Max(1, pagina);
-        tamanho = Math.Clamp(tamanho, 1, 50);
+        long pular;
+        (pagina, tamanho, pular) = NormalizarPaginacao(pagina, tamanho);
 
         var visiveis =
             from a in db.ContasAvaliacoes
@@ -405,8 +426,10 @@ public sealed partial class AvaliacoesConta(
             x => x.Avaliacao.AtualizadoEm,
             x => x.Avaliacao.Id);
         var totalComentarios = await listadas.CountAsync(ct);
+        // Pagina alem do fim volta vazia; o pulo e limitado ao total
+        // antes de virar int, para pagina enorme nao estourar.
         var linhas = await listadas
-            .Skip((pagina - 1) * tamanho)
+            .Skip((int)Math.Min(pular, totalComentarios))
             .Take(tamanho)
             .Select(x => new
             {
@@ -423,7 +446,8 @@ public sealed partial class AvaliacoesConta(
 
         return new(Resumo: new ResumoAvaliacoesDto(
             tipo, alvo, notas.Count, media, distribuicao, etiquetas,
-            comentarios, pagina, tamanho, totalComentarios));
+            comentarios, pagina, tamanho, totalComentarios,
+            totalComentarios, TemMais(pagina, tamanho, totalComentarios)));
     }
 
     public async Task<(IReadOnlyList<AvaliacaoAdminDto> Itens, int Total)>

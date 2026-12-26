@@ -10,15 +10,19 @@ namespace NoPonto.API.Controllers;
 public sealed class AvaliacoesController(AvaliacoesConta avaliacoes)
     : ControllerBase
 {
-    // Resumo do alvo com avaliacoes paginadas, com ou sem comentario. ordenacao aceita
-    // recentes (padrao), antigas, nota_maior e nota_menor; nota
-    // filtra as avaliacoes de 1 a 5 sem mexer no agregado.
+    // Resumo do alvo com avaliacoes paginadas, com ou sem comentario. pagina e
+    // 1-based (padrao 1) e tamanho tem padrao 10 e teto 50; valor fora da faixa
+    // e ajustado para a faixa, nao recusado. ordenacao aceita recentes
+    // (padrao), antigas, nota_maior e nota_menor; nota filtra as avaliacoes
+    // de 1 a 5 sem mexer no agregado. A resposta traz total ja filtrado,
+    // pagina e tamanho efetivos e temMais, alem dos campos do resumo.
     [HttpGet("avaliacoes")]
     [ProducesResponseType<ResumoAvaliacoesDto>(200)]
     [ProducesResponseType(400)]
     public async Task<ActionResult<ResumoAvaliacoesDto>> Resumo(
         [FromQuery] string? tipoAlvo, [FromQuery] string? alvoId,
-        [FromQuery] int pagina = 1, [FromQuery] int tamanho = 20,
+        [FromQuery] int pagina = 1,
+        [FromQuery] int tamanho = AvaliacoesConta.TamanhoPadraoPagina,
         [FromQuery] string? ordenacao = null,
         [FromQuery] int? nota = null,
         CancellationToken ct = default)
