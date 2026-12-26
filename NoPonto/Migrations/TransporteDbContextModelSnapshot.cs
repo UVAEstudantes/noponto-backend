@@ -438,6 +438,10 @@ namespace NoPonto.Migrations
                     b.Property<DateTimeOffset>("AtualizadoEm")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("Comentario")
+                        .HasMaxLength(280)
+                        .HasColumnType("character varying(280)");
+
                     b.Property<Guid>("ContaId")
                         .HasColumnType("uuid");
 
@@ -454,6 +458,9 @@ namespace NoPonto.Migrations
                     b.Property<int>("Nota")
                         .HasColumnType("integer");
 
+                    b.Property<DateTimeOffset?>("OcultaEm")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("TipoAlvo")
                         .IsRequired()
                         .HasMaxLength(10)
@@ -461,14 +468,16 @@ namespace NoPonto.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("AlvoId", "CriadoEm");
-
-                    b.HasIndex("ContaId", "AlvoId")
+                    b.HasIndex("ContaId", "TipoAlvo", "AlvoId")
                         .IsUnique()
                         .HasFilter("\"ApagadoEm\" IS NULL");
 
+                    b.HasIndex("TipoAlvo", "AlvoId", "AtualizadoEm");
+
                     b.ToTable("ContasAvaliacoes", null, t =>
                         {
+                            t.HasCheckConstraint("CK_ContasAvaliacoes_Comentario", "\"Comentario\" IS NULL OR char_length(\"Comentario\") <= 280");
+
                             t.HasCheckConstraint("CK_ContasAvaliacoes_Etiquetas", "\"Etiquetas\" IS NULL OR jsonb_typeof(\"Etiquetas\") = 'array'");
 
                             t.HasCheckConstraint("CK_ContasAvaliacoes_Nota", "\"Nota\" >= 1 AND \"Nota\" <= 5");
@@ -621,6 +630,9 @@ namespace NoPonto.Migrations
                     b.Property<DateTimeOffset?>("ApagadaEm")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("AvaliacoesBloqueadasEm")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTimeOffset>("CriadoEm")
                         .HasColumnType("timestamp with time zone");
 
@@ -629,6 +641,14 @@ namespace NoPonto.Migrations
                         .HasColumnType("character varying(20)");
 
                     b.Property<string>("NickNormalizado")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("NomeExibicao")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("NomeExibicaoNormalizado")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
@@ -644,6 +664,10 @@ namespace NoPonto.Migrations
                     b.HasIndex("NickNormalizado")
                         .IsUnique()
                         .HasFilter("\"NickNormalizado\" IS NOT NULL AND \"ApagadaEm\" IS NULL");
+
+                    b.HasIndex("NomeExibicaoNormalizado")
+                        .IsUnique()
+                        .HasFilter("\"NomeExibicaoNormalizado\" IS NOT NULL AND \"ApagadaEm\" IS NULL");
 
                     b.ToTable("ContasUsuarios", (string)null);
                 });

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -12,13 +13,19 @@ public sealed record ResultadoConta(
     MinhaContaDto? Conta = null,
     CodigoRecuperacaoDto? Codigo = null,
     FavoritosContaDto? Favoritos = null,
+    bool? Disponivel = null,
     bool ConflitoVersao = false,
     IReadOnlyList<string>? Erros = null,
     string? Erro = null,
     int? RetryAfterSegundos = null);
 
-// Conta opcional com nick unico e senha, sem e-mail nem dado pessoal
-// alem do nick. Apagar e soft delete hibrido: a linha fica anonima,
+// Conta opcional com login (nick) unico, nome de exibicao publico
+// separado e senha, sem e-mail nem dado pessoal alem dos nomes. O
+// login nunca aparece para outras pessoas; quem aparece e o nome de
+// exibicao. Os dois nomes dividem o mesmo espaco: nenhum pode ser
+// igual ao login ou ao nome de exibicao de outra conta, nem a nome
+// reservado, e a recusa e sempre generica para nao revelar qual dos
+// dois esta ocupado. Apagar e soft delete hibrido: a linha fica anonima,
 // sessoes/favoritos/avaliacoes/codigos somem de verdade e o nick fica
 // reservado por 12 meses.
 public sealed partial class ContaService(
@@ -46,18 +53,74 @@ public sealed partial class ContaService(
     [GeneratedRegex("^[a-z0-9](?:[a-z0-9]|_(?=[a-z0-9])){1,18}[a-z0-9]$")]
     private static partial Regex NickValido();
 
+    // Nome de exibicao aceita letra acentuada e caixa alta; quem
+    // compara e a forma normalizada, sem acento e em minusculas.
+    [GeneratedRegex(@"^[\p{L}0-9](?:[\p{L}0-9]|_(?=[\p{L}0-9])){1,18}[\p{L}0-9]$")]
+    private static partial Regex NomeExibicaoValido();
+
     public static string NormalizarNick(string? nick) =>
         (nick ?? "").Trim().ToLowerInvariant();
 
-    public static IReadOnlyList<string> Validar(string? nick, string? senha)
+    // Forma guardada do nome de exibicao: sem espacos nas pontas, na
+    // caixa que a pessoa digitou.
+    public static string LimparNomeExibicao(string? nome) =>
+        (nome ?? "").Trim().Normalize(NormalizationForm.FormC);
+
+    // Forma de comparacao: minusculas e sem acento, para Jose, JOSE e
+    // Jose com acento serem o mesmo nome na unicidade e na colisao
+    // com login.
+    public static string NormalizarNomeExibicao(string? nome)
+    {
+        var decomposto = LimparNomeExibicao(nome)
+            .Normalize(NormalizationForm.FormD);
+        var limpo = new StringBuilder(decomposto.Length);
+        foreach (var c in decomposto)
+            if (CharUnicodeInfo.GetUnicodeCategory(c) !=
+                UnicodeCategory.NonSpacingMark)
+                limpo.Append(c);
+        return limpo.ToString().ToLowerInvariant()
+            .Normalize(NormalizationForm.FormC);
+    }
+
+    private static bool Reservado(string normalizado) =>
+        NicksReservados.Contains(normalizado.Replace("_", ""));
+
+    private static bool FormatoNickValido(string normalizado) =>
+        normalizado.Length is >= 3 and <= 20 &&
+        NickValido().IsMatch(normalizado);
+
+    private static bool FormatoNomeExibicaoValido(string? nome)
+    {
+        var limpo = LimparNomeExibicao(nome);
+        return limpo.Length is >= 3 and <= 20 &&
+               NomeExibicaoValido().IsMatch(limpo);
+    }
+
+    public static IReadOnlyList<string> ValidarNomeExibicao(string? nome)
+    {
+        var erros = new List<string>();
+        if (!FormatoNomeExibicaoValido(nome))
+            erros.Add("Nome de exibicao deve ter de 3 a 20 caracteres, so letras, numeros e _, sem comecar ou terminar com _ e sem __.");
+        else if (Reservado(NormalizarNomeExibicao(nome)))
+            erros.Add("Esse nome de exibicao e reservado. Escolha outro.");
+        return erros;
+    }
+
+    public static IReadOnlyList<string> Validar(
+        string? nick, string? senha, string? nomeExibicao)
     {
         var erros = new List<string>();
         var normalizado = NormalizarNick(nick);
-        if (normalizado.Length is < 3 or > 20 || !NickValido().IsMatch(normalizado))
+        if (!FormatoNickValido(normalizado))
             erros.Add("Nick deve ter de 3 a 20 caracteres, so letras sem acento, numeros e _, sem comecar ou terminar com _.");
-        else if (NicksReservados.Contains(normalizado.Replace("_", "")))
+        else if (Reservado(normalizado))
             erros.Add("Esse nick e reservado. Escolha outro.");
+        erros.AddRange(ValidarNomeExibicao(nomeExibicao));
         erros.AddRange(ValidarSenha(nick, senha));
+        var nomeNormalizado = NormalizarNomeExibicao(nomeExibicao);
+        if (!string.IsNullOrEmpty(senha) && nomeNormalizado.Length > 0 &&
+            senha.ToLowerInvariant().Contains(nomeNormalizado))
+            erros.Add("Senha nao pode conter o seu nome de exibicao.");
         return erros;
     }
 
@@ -82,9 +145,14 @@ public sealed partial class ContaService(
     public async Task<ResultadoConta> CriarAsync(
         CriarContaRequest pedido, CancellationToken ct)
     {
-        var erros = Validar(pedido.Nick, pedido.Senha);
+        var erros = Validar(pedido.Nick, pedido.Senha, pedido.NomeExibicao);
         if (erros.Count > 0) return new(Erros: erros);
         var nick = NormalizarNick(pedido.Nick);
+        var nomeExibicao = LimparNomeExibicao(pedido.NomeExibicao);
+        var nomeNormalizado = NormalizarNomeExibicao(pedido.NomeExibicao);
+        // Nome de exibicao igual ao proprio login mostraria o login
+        // para todo mundo. A recusa e a mesma de qualquer colisao.
+        if (nomeNormalizado == nick) return new(Erro: "indisponivel");
 
         // Limite antes do hash: criacao em massa nao consome Argon2.
         var espera = limite.Registrar(
@@ -94,11 +162,9 @@ public sealed partial class ContaService(
             return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
 
         var agora = Clock.GetUtcNow();
-        var emUso = await db.ContasUsuarios.AnyAsync(
-            c => c.NickNormalizado == nick && c.ApagadaEm == null, ct);
-        var reservado = await db.NicksReservados.AnyAsync(
-            n => n.NickNormalizado == nick && n.ReservadoAte > agora, ct);
-        if (emUso || reservado) return new(Erro: "nick_em_uso");
+        if (await AlgumNomeOcupadoAsync(
+                null, agora, ct, nick, nomeNormalizado))
+            return new(Erro: "indisponivel");
 
         var hash = await senhas.GerarHashAsync(pedido.Senha!, ct);
         if (hash is null)
@@ -109,26 +175,125 @@ public sealed partial class ContaService(
             Id = Guid.NewGuid(),
             Nick = nick,
             NickNormalizado = nick,
+            NomeExibicao = nomeExibicao,
+            NomeExibicaoNormalizado = nomeNormalizado,
             SenhaHash = hash,
             CriadoEm = agora,
             UltimoAcessoEm = agora,
         };
-        db.ContasUsuarios.Add(conta);
         var sessao = NovaSessao(conta.Id, pedido.InstalacaoId, agora);
-        db.ContasSessoes.Add(sessao.Registro);
         var codigo = NovoCodigo(conta.Id, agora);
+
+        // Recheca os dois nomes sob trava: sem isso, dois cadastros ao
+        // mesmo tempo poderiam pegar o mesmo nome um como login e o
+        // outro como nome de exibicao, porque o indice unico de cada
+        // coluna nao enxerga a outra.
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        await TravarNomesAsync([nick, nomeNormalizado], ct);
+        if (await AlgumNomeOcupadoAsync(
+                null, agora, ct, nick, nomeNormalizado))
+            return new(Erro: "indisponivel");
+        db.ContasUsuarios.Add(conta);
+        db.ContasSessoes.Add(sessao.Registro);
         db.ContasCodigosRecuperacao.Add(codigo.Registro);
         try
         {
             await db.SaveChangesAsync(ct);
+            await transacao.CommitAsync(ct);
         }
         catch (DbUpdateException)
         {
-            // Corrida entre duas criacoes com o mesmo nick.
-            return new(Erro: "nick_em_uso");
+            // Corrida entre duas criacoes com o mesmo nome.
+            return new(Erro: "indisponivel");
         }
-        return new(Sessao: new SessaoContaDto(
-            nick, sessao.Token, sessao.Registro.ExpiraEm, codigo.Codigo));
+        return new(Sessao: SessaoDto(conta, sessao, codigo.Codigo));
+    }
+
+    // Disponibilidade para o cadastro: responde so disponivel ou nao,
+    // sem dizer qual campo esta ocupado nem se o nome e login ou nome
+    // de exibicao de outra conta. Formato invalido e nome reservado
+    // tambem respondem nao disponivel. O limite por instalacao e o
+    // teto global vem antes de qualquer consulta, para a rota nao
+    // virar enumeracao de nomes.
+    public async Task<ResultadoConta> DisponibilidadeAsync(
+        DisponibilidadeRequest pedido, CancellationToken ct)
+    {
+        var janela = TimeSpan.FromMinutes(15);
+        var espera = (pedido.InstalacaoId is { } instalacao
+                ? limite.Registrar(
+                    $"disponibilidade:instalacao:{instalacao}", 60, janela)
+                : null)
+            ?? limite.Registrar("disponibilidade:global", 600, janela);
+        if (espera is { } segundos)
+            return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
+
+        var candidatos = new List<string>();
+        if (!string.IsNullOrWhiteSpace(pedido.Nick))
+        {
+            var nick = NormalizarNick(pedido.Nick);
+            if (!FormatoNickValido(nick) || Reservado(nick))
+                return new(Disponivel: false);
+            candidatos.Add(nick);
+        }
+        if (!string.IsNullOrWhiteSpace(pedido.NomeExibicao))
+        {
+            if (ValidarNomeExibicao(pedido.NomeExibicao).Count > 0)
+                return new(Disponivel: false);
+            candidatos.Add(NormalizarNomeExibicao(pedido.NomeExibicao));
+        }
+        // Sem candidato, ou login igual ao nome de exibicao do mesmo
+        // cadastro: nao disponivel, sem detalhe.
+        if (candidatos.Count == 0 ||
+            candidatos.Distinct().Count() != candidatos.Count)
+            return new(Disponivel: false);
+
+        var ocupado = await AlgumNomeOcupadoAsync(
+            null, Clock.GetUtcNow(), ct, [.. candidatos]);
+        return new(Disponivel: !ocupado);
+    }
+
+    // Definir ou trocar o nome de exibicao logado. Conta antiga sem
+    // nome define o primeiro aqui; trocar so muda a caixa tambem
+    // vale. Colisao com qualquer login ou nome de exibicao, inclusive
+    // o proprio login, recusa com o erro generico.
+    public async Task<ResultadoConta> DefinirNomeExibicaoAsync(
+        string? token, NomeExibicaoRequest pedido, CancellationToken ct)
+    {
+        var (conta, _) = await ResolverSessaoAsync(token, ct);
+        if (conta is null) return new(Erro: "sessao_invalida");
+
+        var erros = ValidarNomeExibicao(pedido.NomeExibicao);
+        if (erros.Count > 0) return new(Erros: erros);
+        var nomeExibicao = LimparNomeExibicao(pedido.NomeExibicao);
+        var nomeNormalizado = NormalizarNomeExibicao(pedido.NomeExibicao);
+        if (nomeNormalizado == conta.NickNormalizado)
+            return new(Erro: "indisponivel");
+
+        // Limite por conta: a troca nao vira enumeracao de nomes.
+        var espera = limite.Registrar(
+            $"nome-exibicao:{conta.Id}", 10, TimeSpan.FromHours(1));
+        if (espera is { } segundos)
+            return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
+
+        var agora = Clock.GetUtcNow();
+        await using var transacao = await db.Database.BeginTransactionAsync(ct);
+        await TravarContaAsync(conta.Id, ct);
+        await TravarNomesAsync([nomeNormalizado], ct);
+        if (await AlgumNomeOcupadoAsync(
+                conta.Id, agora, ct, nomeNormalizado))
+            return new(Erro: "indisponivel");
+        conta.NomeExibicao = nomeExibicao;
+        conta.NomeExibicaoNormalizado = nomeNormalizado;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await transacao.CommitAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            return new(Erro: "indisponivel");
+        }
+        return new(Conta: ContaDto(conta));
     }
 
     public async Task<ResultadoConta> EntrarAsync(
@@ -170,8 +335,7 @@ public sealed partial class ContaService(
         var sessao = NovaSessao(conta.Id, pedido.InstalacaoId, agora);
         db.ContasSessoes.Add(sessao.Registro);
         await db.SaveChangesAsync(ct);
-        return new(Sessao: new SessaoContaDto(
-            conta.Nick!, sessao.Token, sessao.Registro.ExpiraEm, null));
+        return new(Sessao: SessaoDto(conta, sessao, null));
     }
 
     // Recuperar com o codigo longo: a nova senha e validada antes de
@@ -255,8 +419,7 @@ public sealed partial class ContaService(
 
         limite.LimparChave($"recuperar:nick:{nick}");
         limite.LimparChave($"login:nick:{nick}");
-        return new(Sessao: new SessaoContaDto(
-            conta.Nick!, sessao.Token, sessao.Registro.ExpiraEm, codigo.Codigo));
+        return new(Sessao: SessaoDto(conta, sessao, codigo.Codigo));
     }
 
     // Regenerar exige a senha atual e revoga o codigo anterior. Conta
@@ -370,7 +533,77 @@ public sealed partial class ContaService(
             conta.UltimoAcessoEm = agora;
             await db.SaveChangesAsync(ct);
         }
-        return new(Conta: new MinhaContaDto(conta.Nick!, conta.CriadoEm));
+        return new(Conta: ContaDto(conta));
+    }
+
+    internal static bool OrdenacaoContasValida(string? ordenacao) =>
+        ordenacao is null or "" or "-criadaEm" or "criadaEm"
+            or "-nomeExibicao" or "nomeExibicao"
+            or "-ultimoAcessoEm" or "ultimoAcessoEm";
+
+    // Lista de contas para a administracao, sem login nem dado
+    // sensivel. Busca pelo nome de exibicao sem diferenciar caixa nem
+    // acento; ordenacao padrao da mais nova para a mais antiga.
+    public async Task<(IReadOnlyList<ContaAdminDto> Itens, int Total)>
+        ListarContasAdminAsync(
+            int pagina, int tamanho, string? busca, string? ordenacao,
+            CancellationToken ct)
+    {
+        pagina = Math.Max(1, pagina);
+        tamanho = Math.Clamp(tamanho, 1, 100);
+        var consulta = db.ContasUsuarios.Where(c => c.ApagadaEm == null);
+        var termo = NormalizarNomeExibicao(busca);
+        if (termo.Length > 0)
+            consulta = consulta.Where(c =>
+                c.NomeExibicaoNormalizado != null &&
+                c.NomeExibicaoNormalizado.Contains(termo));
+        consulta = ordenacao switch
+        {
+            "criadaEm" => consulta.OrderBy(c => c.CriadoEm),
+            "nomeExibicao" => consulta
+                .OrderBy(c => c.NomeExibicaoNormalizado)
+                .ThenByDescending(c => c.CriadoEm),
+            "-nomeExibicao" => consulta
+                .OrderByDescending(c => c.NomeExibicaoNormalizado)
+                .ThenByDescending(c => c.CriadoEm),
+            "ultimoAcessoEm" => consulta
+                .OrderBy(c => c.UltimoAcessoEm)
+                .ThenByDescending(c => c.CriadoEm),
+            "-ultimoAcessoEm" => consulta
+                .OrderByDescending(c => c.UltimoAcessoEm)
+                .ThenByDescending(c => c.CriadoEm),
+            _ => consulta.OrderByDescending(c => c.CriadoEm),
+        };
+
+        var total = await consulta.CountAsync(ct);
+        var contas = await consulta
+            .Skip((pagina - 1) * tamanho)
+            .Take(tamanho)
+            .ToListAsync(ct);
+        var ids = contas.Select(c => c.Id).ToList();
+        var favoritos = await db.ContasFavoritos
+            .Where(f => ids.Contains(f.ContaId) && f.ApagadoEm == null)
+            .GroupBy(f => f.ContaId)
+            .Select(g => new { ContaId = g.Key, Total = g.Count() })
+            .ToDictionaryAsync(g => g.ContaId, g => g.Total, ct);
+        var avaliacoes = await db.ContasAvaliacoes
+            .Where(a => ids.Contains(a.ContaId) && a.ApagadoEm == null)
+            .GroupBy(a => a.ContaId)
+            .Select(g => new
+            {
+                ContaId = g.Key,
+                Total = g.Count(),
+                Comentarios = g.Count(a => a.Comentario != null),
+            })
+            .ToDictionaryAsync(g => g.ContaId, ct);
+        var itens = contas.Select(c => new ContaAdminDto(
+            AvaliacoesConta.IdCurto(c.Id), c.NomeExibicao, c.CriadoEm,
+            c.UltimoAcessoEm,
+            favoritos.GetValueOrDefault(c.Id),
+            avaliacoes.TryGetValue(c.Id, out var a) ? a.Total : 0,
+            avaliacoes.TryGetValue(c.Id, out var b) ? b.Comentarios : 0,
+            c.AvaliacoesBloqueadasEm is not null)).ToList();
+        return (itens, total);
     }
 
     public async Task<ResultadoConta> FavoritosAsync(
@@ -475,25 +708,35 @@ public sealed partial class ContaService(
         }
 
         var agora = Clock.GetUtcNow();
-        var nick = conta.NickNormalizado!;
+        // Login e nome de exibicao ficam reservados: outra pessoa nao
+        // pega nenhum dos dois para se passar pela conta apagada.
+        var nomes = new[] { conta.NickNormalizado, conta.NomeExibicaoNormalizado }
+            .Where(nome => !string.IsNullOrEmpty(nome))
+            .Select(nome => nome!)
+            .Distinct()
+            .ToList();
         await using var transacao = await db.Database.BeginTransactionAsync(ct);
         await TravarContaAsync(conta.Id, ct);
+        await TravarNomesAsync(nomes, ct);
 
-        var reserva = await db.NicksReservados
-            .FirstOrDefaultAsync(n => n.NickNormalizado == nick, ct);
-        if (reserva is null)
+        foreach (var nome in nomes)
         {
-            db.NicksReservados.Add(new NickReservado
+            var reserva = await db.NicksReservados
+                .FirstOrDefaultAsync(n => n.NickNormalizado == nome, ct);
+            if (reserva is null)
             {
-                NickNormalizado = nick,
-                ReservadoAte = agora.AddMonths(12),
-                CriadoEm = agora,
-            });
-        }
-        else
-        {
-            reserva.ReservadoAte = agora.AddMonths(12);
-            reserva.CriadoEm = agora;
+                db.NicksReservados.Add(new NickReservado
+                {
+                    NickNormalizado = nome,
+                    ReservadoAte = agora.AddMonths(12),
+                    CriadoEm = agora,
+                });
+            }
+            else
+            {
+                reserva.ReservadoAte = agora.AddMonths(12);
+                reserva.CriadoEm = agora;
+            }
         }
 
         // Soft delete hibrido: some o dado pessoal e tudo que e da
@@ -508,12 +751,89 @@ public sealed partial class ContaService(
             .ExecuteDeleteAsync(ct);
         conta.Nick = null;
         conta.NickNormalizado = null;
+        conta.NomeExibicao = null;
+        conta.NomeExibicaoNormalizado = null;
         conta.SenhaHash = null;
         conta.UltimoAcessoEm = null;
         conta.ApagadaEm = agora;
         await db.SaveChangesAsync(ct);
         await transacao.CommitAsync(ct);
         return new();
+    }
+
+    private static MinhaContaDto ContaDto(ContaUsuario conta) => new(
+        conta.Nick!, conta.Nick!, conta.NomeExibicao, conta.CriadoEm);
+
+    private static SessaoContaDto SessaoDto(
+        ContaUsuario conta,
+        (ContaSessao Registro, string Token) sessao,
+        string? codigoRecuperacao) => new(
+        conta.Nick!, conta.Nick!, conta.NomeExibicao,
+        sessao.Token, sessao.Registro.ExpiraEm, codigoRecuperacao);
+
+    // Um nome esta ocupado se e login de conta viva, nome de exibicao
+    // de outra conta viva ou nome reservado de conta apagada. Na troca
+    // do proprio nome, o nome de exibicao atual nao bloqueia (mudar so
+    // a caixa vale), mas o proprio login bloqueia sempre.
+    internal static bool NomeOcupado(
+        string normalizado,
+        Guid? contaId,
+        IEnumerable<(Guid Id, string? NickNormalizado,
+            string? NomeExibicaoNormalizado)> contas,
+        bool reservado) =>
+        reservado || contas.Any(conta =>
+            conta.NickNormalizado == normalizado ||
+            (conta.NomeExibicaoNormalizado == normalizado &&
+             conta.Id != contaId));
+
+    private async Task<bool> AlgumNomeOcupadoAsync(
+        Guid? contaId, DateTimeOffset agora, CancellationToken ct,
+        params string[] normalizados)
+    {
+        var contas = await db.ContasUsuarios
+            .Where(c => c.ApagadaEm == null &&
+                (normalizados.Contains(c.NickNormalizado) ||
+                 normalizados.Contains(c.NomeExibicaoNormalizado)))
+            .Select(c => new
+            {
+                c.Id,
+                c.NickNormalizado,
+                c.NomeExibicaoNormalizado,
+            })
+            .ToListAsync(ct);
+        var reservados = await db.NicksReservados
+            .Where(n => normalizados.Contains(n.NickNormalizado) &&
+                        n.ReservadoAte > agora)
+            .Select(n => n.NickNormalizado)
+            .ToListAsync(ct);
+        var linhas = contas
+            .Select(c => (c.Id, c.NickNormalizado, c.NomeExibicaoNormalizado))
+            .ToList();
+        return normalizados.Any(nome => NomeOcupado(
+            nome, contaId, linhas, reservados.Contains(nome)));
+    }
+
+    // Trava consultiva por nome normalizado ate o fim da transacao,
+    // em ordem fixa para dois cadastros nao travarem um ao outro. E
+    // ela que fecha a colisao cruzada login x nome de exibicao entre
+    // cadastros simultaneos.
+    private async Task TravarNomesAsync(
+        IEnumerable<string> normalizados, CancellationToken ct)
+    {
+        foreach (var nome in normalizados
+                     .Distinct().OrderBy(n => n, StringComparer.Ordinal))
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT pg_advisory_xact_lock(hashtextextended({"conta-nome:" + nome}, 0))",
+                ct);
+    }
+
+    // Conta da sessao para servicos vizinhos (avaliacoes), sem expor
+    // a sessao em si.
+    internal async Task<ContaUsuario?> ResolverContaAsync(
+        string? token, CancellationToken ct)
+    {
+        var (conta, _) = await ResolverSessaoAsync(token, ct);
+        return conta;
     }
 
     private async Task<(ContaUsuario?, ContaSessao?)> ResolverSessaoAsync(

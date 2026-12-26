@@ -4,9 +4,9 @@ using NoPonto.Application.DTOs.Conta;
 
 namespace NoPonto.API.Controllers;
 
-// Conta opcional com nick e senha. Sem e-mail, sem nome real. O app
-// continua funcionando sem conta; favoritos e metricas locais nao
-// dependem destas rotas.
+// Conta opcional com login (nick), nome de exibicao publico separado
+// e senha. Sem e-mail, sem nome real. O app continua funcionando sem
+// conta; favoritos e metricas locais nao dependem destas rotas.
 [ApiController]
 [Route("conta")]
 public sealed class ContaController(ContaService contas) : ControllerBase
@@ -23,6 +23,20 @@ public sealed class ContaController(ContaService contas) : ControllerBase
         if (resultado.Sessao is { } sessao)
             return Created("/conta/eu", sessao);
         return Erro(resultado);
+    }
+
+    // Disponibilidade de login e/ou nome de exibicao para o cadastro.
+    // Responde so { disponivel }, sem dizer qual campo esta ocupado.
+    [HttpPost("disponibilidade")]
+    [ProducesResponseType<DisponibilidadeDto>(200)]
+    [ProducesResponseType(429)]
+    public async Task<ActionResult<DisponibilidadeDto>> Disponibilidade(
+        [FromBody] DisponibilidadeRequest pedido, CancellationToken ct)
+    {
+        var resultado = await contas.DisponibilidadeAsync(pedido, ct);
+        return resultado.Disponivel is { } disponivel
+            ? Ok(new DisponibilidadeDto(disponivel))
+            : Erro(resultado);
     }
 
     [HttpPost("entrar")]
@@ -84,6 +98,22 @@ public sealed class ContaController(ContaService contas) : ControllerBase
     public async Task<ActionResult<MinhaContaDto>> Eu(CancellationToken ct)
     {
         var resultado = await contas.MinhaContaAsync(Token(), ct);
+        return resultado.Conta is { } conta ? Ok(conta) : Erro(resultado);
+    }
+
+    // Definir ou trocar o nome de exibicao logado. Conta antiga sem
+    // nome define o primeiro aqui.
+    [HttpPut("nome-exibicao")]
+    [ProducesResponseType<MinhaContaDto>(200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(409)]
+    [ProducesResponseType(429)]
+    public async Task<ActionResult<MinhaContaDto>> NomeExibicao(
+        [FromBody] NomeExibicaoRequest pedido, CancellationToken ct)
+    {
+        var resultado = await contas.DefinirNomeExibicaoAsync(
+            Token(), pedido, ct);
         return resultado.Conta is { } conta ? Ok(conta) : Erro(resultado);
     }
 
@@ -170,7 +200,9 @@ public sealed class ContaController(ContaService contas) : ControllerBase
             return BadRequest(new { erros = resultado.Erros });
         return resultado.Erro switch
         {
-            "nick_em_uso" => Conflict(new { erro = resultado.Erro }),
+            // Colisao de login ou de nome de exibicao: generico, sem
+            // confirmar qual nome existe nem de que tipo ele e.
+            "indisponivel" => Conflict(new { erro = resultado.Erro }),
             "codigo_necessario" => Conflict(new
             {
                 erro = resultado.Erro,
