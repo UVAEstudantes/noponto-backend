@@ -53,6 +53,12 @@ public sealed class DenunciasController(DenunciasConta denuncias)
         {
             "sessao_invalida" => Unauthorized(new { erro = resultado.Erro }),
             "alvo_nao_encontrado" => NotFound(new { erro = resultado.Erro }),
+            "denuncia_propria" => BadRequest(new
+            {
+                erro = resultado.Erro,
+                mensagem = "Voce nao pode denunciar o proprio " +
+                           "perfil ou a propria avaliacao.",
+            }),
             _ => BadRequest(new { erro = resultado.Erro ?? "pedido_invalido" }),
         };
     }

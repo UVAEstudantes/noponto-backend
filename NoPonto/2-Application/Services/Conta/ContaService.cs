@@ -954,6 +954,7 @@ public sealed partial class ContaService(
         conta.PendenciaMotivo = null;
         conta.PendenciaInstalacaoId = null;
         conta.PerfilPublico = false;
+        conta.MostrarFavoritosPublico = false;
         conta.NomePerfil = null;
         conta.Instagram = null;
         conta.AvatarTipo = "iniciais";

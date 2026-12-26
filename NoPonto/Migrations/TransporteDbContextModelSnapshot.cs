@@ -750,6 +750,11 @@ namespace NoPonto.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("character varying(30)");
 
+                    b.Property<bool>("MostrarFavoritosPublico")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("Nick")
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");

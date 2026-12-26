@@ -184,6 +184,30 @@ public sealed class AvaliacoesTests
             new DateTimeOffset(2026, 1, 1, 3, 0, 0, TimeSpan.Zero)));
     }
 
+    // O mes/ano da lista publica vem da avaliacao (criada e
+    // atualizada ao editar), nunca da data de cadastro da conta:
+    // conta antiga avaliando agora mostra o mes de agora.
+    [Fact]
+    public void MesAnoDaAvaliacaoNaoVemDaConta()
+    {
+        var conta = new ContaUsuario
+        {
+            CriadoEm = new DateTimeOffset(
+                2024, 3, 10, 12, 0, 0, TimeSpan.Zero),
+        };
+        var avaliacao = new ContaAvaliacao
+        {
+            CriadoEm = new DateTimeOffset(
+                2026, 11, 5, 12, 0, 0, TimeSpan.Zero),
+            AtualizadoEm = new DateTimeOffset(
+                2026, 12, 20, 12, 0, 0, TimeSpan.Zero),
+        };
+        Assert.Equal("2024-03",
+            AvaliacoesConta.MesAno(conta.CriadoEm));
+        Assert.Equal("2026-12",
+            AvaliacoesConta.MesAno(avaliacao.AtualizadoEm));
+    }
+
     [Fact]
     public void ModeloTemComentarioOcultaBloqueioEIndicePorAlvo()
     {
