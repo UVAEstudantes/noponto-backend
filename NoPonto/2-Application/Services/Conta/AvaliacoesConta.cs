@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
@@ -30,6 +32,7 @@ public sealed partial class AvaliacoesConta(
     TimeProvider? clock = null)
 {
     public const int MaximoEtiquetas = 3;
+    public const int MaximoCaracteresEtiqueta = 24;
     public const int MaximoComentario = 280;
     // Abaixo disso media, distribuicao e etiquetas agregadas somem do
     // resumo: agregado de pouca gente entrega a nota de cada um.
@@ -41,7 +44,8 @@ public sealed partial class AvaliacoesConta(
     // mostra o rotulo: linha pontual, atrasa muito, lotada,
     // confortavel, ar-condicionado, motorista gentil, passa pouco,
     // segura; parada coberta, iluminada, segura, suja, sem banco,
-    // acessivel, movimentada, informacao clara.
+    // acessivel, movimentada, informacao clara. Alem das fechadas, a
+    // pessoa pode escrever etiqueta personalizada de ate 2 palavras.
     public static readonly IReadOnlySet<string> EtiquetasLinha =
         new HashSet<string>
         {
@@ -68,6 +72,16 @@ public sealed partial class AvaliacoesConta(
 
     [GeneratedRegex(@"(.)\1{20,}", RegexOptions.Singleline)]
     private static partial Regex Repeticao();
+
+    // Etiqueta personalizada: 1 ou 2 palavras de letras (com acento)
+    // e numeros, hifen so dentro da palavra. Sem HTML, link nem
+    // pontuacao, porque o conjunto de caracteres nao deixa passar.
+    [GeneratedRegex(
+        @"^[\p{L}0-9]+(?:-[\p{L}0-9]+)*(?: [\p{L}0-9]+(?:-[\p{L}0-9]+)*)?$")]
+    private static partial Regex EtiquetaPersonalizada();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex Espacos();
 
     public static IReadOnlyList<string> ValidarAlvo(
         string? tipoAlvo, string? alvoId,
@@ -100,16 +114,25 @@ public sealed partial class AvaliacoesConta(
 
         var permitidas = tipo == "parada" ? EtiquetasParada : EtiquetasLinha;
         var etiquetas = new List<string>();
+        var vistas = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var algumaInvalida = false;
         foreach (var bruta in pedido.Etiquetas ?? [])
         {
-            var etiqueta = (bruta ?? "").Trim().ToLowerInvariant();
-            if (etiqueta.Length == 0 || etiquetas.Contains(etiqueta))
+            if (string.IsNullOrWhiteSpace(bruta)) continue;
+            if (!TentarNormalizarEtiqueta(bruta, permitidas, out var etiqueta))
+            {
+                algumaInvalida = true;
                 continue;
-            if (!permitidas.Contains(etiqueta))
-                erros.Add("Etiqueta invalida para esse alvo.");
-            else
+            }
+            // Repetida so muda a caixa: conta uma vez, fica a primeira.
+            if (vistas.Add(etiqueta))
                 etiquetas.Add(etiqueta);
         }
+        if (algumaInvalida)
+            erros.Add(
+                "Etiqueta invalida: use ate 2 palavras e no maximo " +
+                $"{MaximoCaracteresEtiqueta} caracteres, so letras, " +
+                "numeros, espaco e hifen.");
         if (etiquetas.Count > MaximoEtiquetas)
             erros.Add($"No maximo {MaximoEtiquetas} etiquetas por avaliacao.");
 
@@ -128,6 +151,26 @@ public sealed partial class AvaliacoesConta(
             validada = new AvaliacaoValidada(
                 tipo, alvo, modal, pedido.Nota, etiquetas, comentario);
         return erros;
+    }
+
+    // Etiqueta fechada volta no codigo canonico, em minusculas.
+    // Personalizada volta como a pessoa escreveu, com espacos
+    // normalizados para um so e acento composto; no maximo 2
+    // palavras e 24 caracteres de texto puro.
+    internal static bool TentarNormalizarEtiqueta(
+        string bruta, IReadOnlySet<string> fechadas, out string etiqueta)
+    {
+        var limpa = Espacos().Replace(
+            bruta.Normalize(NormalizationForm.FormC), " ").Trim();
+        var codigo = limpa.ToLowerInvariant();
+        if (fechadas.Contains(codigo))
+        {
+            etiqueta = codigo;
+            return true;
+        }
+        etiqueta = limpa;
+        return limpa.Length is > 0 and <= MaximoCaracteresEtiqueta &&
+               EtiquetaPersonalizada().IsMatch(limpa);
     }
 
     // Texto puro: some controle, quebra de linha repetida vira uma em
@@ -175,10 +218,17 @@ public sealed partial class AvaliacoesConta(
         var distribuicao = Enumerable.Range(1, 5).ToDictionary(
             nota => nota.ToString(),
             nota => avaliacoes.Count(a => a.Nota == nota));
+        // Personalizada que so muda a caixa e a mesma etiqueta no
+        // agregado; mostra a grafia mais usada, desempate pela menor.
         var etiquetas = avaliacoes
             .SelectMany(a => a.Etiquetas)
-            .GroupBy(e => e)
-            .Select(g => new EtiquetaResumoDto(g.Key, g.Count()))
+            .GroupBy(e => e.ToLowerInvariant())
+            .Select(g => new EtiquetaResumoDto(
+                g.GroupBy(e => e)
+                    .OrderByDescending(x => x.Count())
+                    .ThenBy(x => x.Key, StringComparer.Ordinal)
+                    .First().Key,
+                g.Count()))
             .OrderByDescending(e => e.Total)
             .ThenBy(e => e.Codigo, StringComparer.Ordinal)
             .ToList();
@@ -273,14 +323,64 @@ public sealed partial class AvaliacoesConta(
         return new();
     }
 
-    // Resumo publico do alvo, sem login. Comentarios recentes
-    // paginados sao as avaliacoes visiveis com texto; avaliacao sem
-    // comentario conta so no resumo.
+    // Ordenacao da lista de avaliacoes do alvo. Vazia vale recentes;
+    // qualquer outro valor e recusado em vez de cair no padrao.
+    internal static string? NormalizarOrdenacao(string? ordenacao) =>
+        (ordenacao ?? "").Trim().ToLowerInvariant() switch
+        {
+            "" or "recentes" => "recentes",
+            "antigas" => "antigas",
+            "nota_maior" => "nota_maior",
+            "nota_menor" => "nota_menor",
+            _ => null,
+        };
+
+    // Filtro por nota e ordenacao da lista do alvo, na entidade e
+    // antes de paginar e de virar DTO, com desempate por data e id
+    // para a pagina nao repetir nem pular avaliacao entre chamadas.
+    // Nao filtra comentario: so nota e nota com etiqueta listam.
+    internal static IOrderedQueryable<T> FiltrarEOrdenarListadas<T>(
+        IQueryable<T> consulta, string ordem, int? nota,
+        Expression<Func<T, int>> notaDe,
+        Expression<Func<T, DateTimeOffset>> dataDe,
+        Expression<Func<T, Guid>> idDe)
+    {
+        if (nota is { } notaFiltro)
+            consulta = consulta.Where(Expression.Lambda<Func<T, bool>>(
+                Expression.Equal(
+                    notaDe.Body, Expression.Constant(notaFiltro)),
+                notaDe.Parameters));
+        return ordem switch
+        {
+            "antigas" => consulta.OrderBy(dataDe).ThenBy(idDe),
+            "nota_maior" => consulta.OrderByDescending(notaDe)
+                .ThenByDescending(dataDe).ThenByDescending(idDe),
+            "nota_menor" => consulta.OrderBy(notaDe)
+                .ThenByDescending(dataDe).ThenByDescending(idDe),
+            _ => consulta.OrderByDescending(dataDe)
+                .ThenByDescending(idDe),
+        };
+    }
+
+    // Resumo publico do alvo, sem login. A lista paginada traz todas
+    // as avaliacoes visiveis, com ou sem comentario (so nota e
+    // nota com etiqueta tambem aparecem, com Comentario nulo), na
+    // ordenacao pedida e com filtro opcional por nota; media,
+    // distribuicao e etiquetas agregadas ignoram o filtro.
+    // TotalComentarios e o total da lista ja filtrado, contando as
+    // sem comentario; o campo mantem o nome por compatibilidade.
     public async Task<ResultadoAvaliacao> ResumoAsync(
         string? tipoAlvo, string? alvoId, int pagina, int tamanho,
-        CancellationToken ct)
+        string? ordenacao, int? nota, CancellationToken ct)
     {
-        var erros = ValidarAlvo(tipoAlvo, alvoId, out var tipo, out var alvo);
+        var erros = new List<string>(
+            ValidarAlvo(tipoAlvo, alvoId, out var tipo, out var alvo));
+        var ordem = NormalizarOrdenacao(ordenacao);
+        if (ordem is null)
+            erros.Add(
+                "ordenacao deve ser recentes, antigas, nota_maior ou nota_menor.");
+        if (nota is < 1 or > 5)
+            erros.Add("nota deve ser de 1 a 5.");
         if (erros.Count > 0) return new(Erros: erros);
         pagina = Math.Max(1, pagina);
         tamanho = Math.Clamp(tamanho, 1, 50);
@@ -299,12 +399,13 @@ public sealed partial class AvaliacoesConta(
         var (media, distribuicao, etiquetas) = CalcularResumo(
             notas.Select(n => (n.Nota, LerEtiquetas(n.Etiquetas))).ToList());
 
-        var comComentario = visiveis.Where(
-            x => x.Avaliacao.Comentario != null);
-        var totalComentarios = await comComentario.CountAsync(ct);
-        var linhas = await comComentario
-            .OrderByDescending(x => x.Avaliacao.AtualizadoEm)
-            .ThenByDescending(x => x.Avaliacao.Id)
+        var listadas = FiltrarEOrdenarListadas(
+            visiveis, ordem!, nota,
+            x => x.Avaliacao.Nota,
+            x => x.Avaliacao.AtualizadoEm,
+            x => x.Avaliacao.Id);
+        var totalComentarios = await listadas.CountAsync(ct);
+        var linhas = await listadas
             .Skip((pagina - 1) * tamanho)
             .Take(tamanho)
             .Select(x => new
@@ -318,7 +419,7 @@ public sealed partial class AvaliacoesConta(
             .ToListAsync(ct);
         var comentarios = linhas.Select(l => new ComentarioAvaliacaoDto(
             l.NomeExibicao!, l.Nota, LerEtiquetas(l.Etiquetas),
-            l.Comentario!, MesAno(l.AtualizadoEm))).ToList();
+            l.Comentario, MesAno(l.AtualizadoEm))).ToList();
 
         return new(Resumo: new ResumoAvaliacoesDto(
             tipo, alvo, notas.Count, media, distribuicao, etiquetas,
@@ -355,11 +456,13 @@ public sealed partial class AvaliacoesConta(
             var padrao = "%" + termo
                 .Replace("\\", "\\\\").Replace("%", "\\%")
                 .Replace("_", "\\_") + "%";
+            var comEtiqueta = ComEtiquetaBusca(db, padrao);
             consulta = consulta.Where(x =>
                 (x.Conta.NomeExibicaoNormalizado != null &&
                  x.Conta.NomeExibicaoNormalizado.Contains(nomeBusca)) ||
                 (x.Avaliacao.Comentario != null &&
-                 EF.Functions.ILike(x.Avaliacao.Comentario, padrao)));
+                 EF.Functions.ILike(x.Avaliacao.Comentario, padrao)) ||
+                comEtiqueta.Any(a => a.Id == x.Avaliacao.Id));
         }
 
         var total = await consulta.CountAsync(ct);
@@ -372,6 +475,15 @@ public sealed partial class AvaliacoesConta(
         return (linhas.Select(l => AdminDto(l.Avaliacao, l.Conta)).ToList(),
             total);
     }
+
+    // Etiquetas moram em jsonb: ILIKE direto nao existe para jsonb,
+    // entao a subconsulta converte para texto. Assim a busca da
+    // moderacao acha etiqueta fechada pelo codigo e personalizada
+    // pelo texto, inteira ou parcial, sem diferenciar caixa.
+    internal static IQueryable<ContaAvaliacao> ComEtiquetaBusca(
+        TransporteDbContext db, string padrao) =>
+        db.ContasAvaliacoes.FromSqlInterpolated(
+            $"SELECT * FROM \"ContasAvaliacoes\" WHERE \"Etiquetas\" IS NOT NULL AND \"Etiquetas\"::text ILIKE {padrao} ESCAPE '\\'");
 
     public async Task<AvaliacaoAdminDto?> OcultarAdminAsync(
         Guid id, bool ocultar, CancellationToken ct)
