@@ -84,6 +84,7 @@ public sealed class DenunciasPerfilTests
         var conta = new ContaUsuario();
         Assert.Equal("iniciais", conta.AvatarTipo);
         Assert.False(conta.PerfilPublico);
+        Assert.False(conta.MostrarFavoritosPublico);
         Assert.Equal("#f2b705", ContaService.AvatarCorEfetiva(conta));
         conta.AvatarCor = "#123abc";
         Assert.Equal("#123abc", ContaService.AvatarCorEfetiva(conta));
@@ -188,8 +189,17 @@ public sealed class DenunciasPerfilTests
         Assert.Equal(
             ["NomeExibicao", "NomePerfil", "Instagram", "AvatarTipo",
              "AvatarCor", "AvatarOpcao", "MembroDesdeMesAno",
-             "Avaliacoes"],
+             "Avaliacoes", "Favoritos"],
             Campos(typeof(PerfilPublicoDto)));
+        // Favorito publico so identifica a linha ou parada na tela:
+        // sem AlvoId da sincronizacao, ordem nem datas.
+        Assert.Equal(
+            ["TipoAlvo", "Codigo", "Modal", "Nome"],
+            Campos(typeof(FavoritoPublicoDto)));
+        Assert.Contains("MostrarFavoritosPublico",
+            Campos(typeof(MeuPerfilPublicoDto)));
+        Assert.Contains("MostrarFavoritosPublico",
+            Campos(typeof(SalvarPerfilPublicoRequest)));
     }
 
     [Fact]
@@ -218,13 +228,17 @@ public sealed class DenunciasPerfilTests
         var conta = db.Model.FindEntityType(typeof(ContaUsuario))!;
         foreach (var propriedade in new[]
         {
-            "PerfilPublico", "NomePerfil", "Instagram", "AvatarTipo",
+            "PerfilPublico", "MostrarFavoritosPublico", "NomePerfil",
+            "Instagram", "AvatarTipo",
             "AvatarCor", "AvatarOpcao", "TrocaNomeObrigatoriaEm",
             "SuspensaAte", "BanidaEm",
         })
             Assert.NotNull(conta.FindProperty(propriedade));
         Assert.Equal("iniciais",
             conta.FindProperty("AvatarTipo")!.GetDefaultValue());
+        Assert.Equal(false,
+            conta.FindProperty("MostrarFavoritosPublico")!
+                .GetDefaultValue());
     }
 
     // Troca de nome obrigatoria bloqueia avaliar igual ao bloqueio
@@ -276,6 +290,7 @@ public sealed class DenunciasPerfilTests
         var conta = new ContaUsuario
         {
             PerfilPublico = true,
+            MostrarFavoritosPublico = true,
             NomePerfil = "Guilherme S.",
             Instagram = "gui.838",
             AvatarTipo = "opcao",
@@ -287,6 +302,7 @@ public sealed class DenunciasPerfilTests
         };
         ContaService.AnonimizarConta(conta, agora);
         Assert.False(conta.PerfilPublico);
+        Assert.False(conta.MostrarFavoritosPublico);
         Assert.Null(conta.NomePerfil);
         Assert.Null(conta.Instagram);
         Assert.Equal("iniciais", conta.AvatarTipo);
@@ -295,6 +311,55 @@ public sealed class DenunciasPerfilTests
         Assert.Null(conta.TrocaNomeObrigatoriaEm);
         Assert.Null(conta.SuspensaAte);
         Assert.Null(conta.BanidaEm);
+    }
+
+    // Favoritos no perfil publico exigem as duas escolhas juntas:
+    // perfil publico sem o campo, ou campo ligado com perfil
+    // privado, nao mostra favorito nenhum para outras pessoas.
+    [Fact]
+    public void FavoritosPublicosExigemPerfilPublicoECampoLigado()
+    {
+        Assert.False(ContaService.PodeMostrarFavoritos(
+            new ContaUsuario()));
+        Assert.False(ContaService.PodeMostrarFavoritos(
+            new ContaUsuario { PerfilPublico = true }));
+        Assert.False(ContaService.PodeMostrarFavoritos(
+            new ContaUsuario { MostrarFavoritosPublico = true }));
+        Assert.True(ContaService.PodeMostrarFavoritos(
+            new ContaUsuario
+            {
+                PerfilPublico = true,
+                MostrarFavoritosPublico = true,
+            }));
+
+        // O pedido carrega a escolha; nulo e o app antigo que nao
+        // conhece o campo, e o servico mantem o valor guardado.
+        Assert.Empty(ContaService.ValidarPerfilPublico(
+            new SalvarPerfilPublicoRequest(
+                true, "Nome", null, "iniciais", null, null, true),
+            "meu_login", out var ligado));
+        Assert.True(ligado!.MostrarFavoritosPublico);
+        Assert.Empty(ContaService.ValidarPerfilPublico(
+            new SalvarPerfilPublicoRequest(
+                true, "Nome", null, "iniciais", null, null, false),
+            "meu_login", out var desligado));
+        Assert.False(desligado!.MostrarFavoritosPublico);
+        Assert.Empty(ContaService.ValidarPerfilPublico(
+            new SalvarPerfilPublicoRequest(
+                true, "Nome", null, "iniciais", null, null),
+            "meu_login", out var antigo));
+        Assert.Null(antigo!.MostrarFavoritosPublico);
+    }
+
+    // Denunciar a si mesmo, no perfil ou na propria avaliacao,
+    // recusa com denuncia_propria; outra conta denuncia normal.
+    [Fact]
+    public void DenunciaPropriaERecusada()
+    {
+        var eu = Guid.NewGuid();
+        Assert.True(DenunciasConta.EhDenunciaPropria(eu, eu));
+        Assert.False(DenunciasConta.EhDenunciaPropria(
+            eu, Guid.NewGuid()));
     }
 
     // Sem sessao nao denuncia nem mexe no perfil, e a guarda barra
