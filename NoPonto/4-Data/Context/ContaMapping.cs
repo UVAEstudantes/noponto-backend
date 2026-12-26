@@ -15,6 +15,8 @@ public sealed class ContaUsuarioMapping : IEntityTypeConfiguration<ContaUsuario>
         e.Property(x => x.NomeExibicao).HasMaxLength(20);
         e.Property(x => x.NomeExibicaoNormalizado).HasMaxLength(20);
         e.Property(x => x.SenhaHash).HasMaxLength(512);
+        e.Property(x => x.PendenciaMotivo).HasMaxLength(40);
+        e.HasIndex(x => x.PendenteAprovacaoAte);
         // Unicidade so entre contas vivas; conta apagada e anonima e
         // nao segura o nick (quem segura e NickReservado).
         e.HasIndex(x => x.NickNormalizado).IsUnique()

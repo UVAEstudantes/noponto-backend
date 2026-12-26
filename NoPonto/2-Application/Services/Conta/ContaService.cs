@@ -10,6 +10,7 @@ namespace NoPonto.Application.Conta;
 
 public sealed record ResultadoConta(
     SessaoContaDto? Sessao = null,
+    CadastroPendenteDto? Pendente = null,
     MinhaContaDto? Conta = null,
     CodigoRecuperacaoDto? Codigo = null,
     FavoritosContaDto? Favoritos = null,
@@ -142,6 +143,92 @@ public sealed partial class ContaService(
         return erros;
     }
 
+    // Criacao por aparelho e teto global. O id de instalacao e
+    // gerado pelo app, entao o limite por instalacao e so um freio
+    // de uso normal e de teste; quem segura abuso de verdade e o
+    // teto global, junto da fila curta do Argon2. Consulta de
+    // disponibilidade tem contador proprio e nao consome criacao.
+    // Passou do limite, o cadastro nao e barrado por um dia: entra
+    // pendente de aprovacao da administracao, numa fila com teto
+    // proprio por instalacao e global.
+    internal const int MaximoCriacoesInstalacaoDia = 8;
+    internal const int MaximoCriacoesGlobalHora = 60;
+    internal const int MaximoPendentesInstalacao = 5;
+    internal const int MaximoPendentesGlobal = 100;
+    internal const int MaximoSolicitacoesPendentesInstalacaoDia = 5;
+    internal const int MaximoSolicitacoesPendentesGlobalDia = 30;
+    internal static readonly TimeSpan ValidadePendencia =
+        TimeSpan.FromDays(7);
+    internal const string MotivoLimiteCriacao = "limite_criacao";
+
+    internal sealed record DecisaoCriacao(
+        bool Pendente, int? EsperaSegundos);
+
+    // Decide se a criacao nasce ativa ou pendente de aprovacao, e
+    // registra os contadores do caminho escolhido. Pendente so
+    // quando estourou limite de criacao e a fila anti-spam aceita:
+    // teto de pendentes vivos no banco e de solicitacoes no dia,
+    // por instalacao e global. Fila cheia devolve a espera em
+    // segundos, o maior tempo entre os limites estourados. Sem id
+    // de instalacao valem so os tetos globais, para quem nao manda
+    // o id nao dividir contador com todo mundo.
+    internal static DecisaoCriacao DecidirCriacao(
+        LimiteConta limite, Guid? instalacaoId,
+        int pendentesGlobal, int pendentesInstalacao)
+    {
+        var esperaInstalacao = instalacaoId is { } instalacao
+            ? limite.Consultar(
+                $"criar:instalacao:{instalacao}",
+                MaximoCriacoesInstalacaoDia, TimeSpan.FromDays(1))
+            : null;
+        var esperaGlobal = limite.Consultar(
+            "criar:global", MaximoCriacoesGlobalHora, TimeSpan.FromHours(1));
+        if (esperaInstalacao is null && esperaGlobal is null)
+        {
+            if (instalacaoId is { } id)
+                limite.Registrar(
+                    $"criar:instalacao:{id}",
+                    MaximoCriacoesInstalacaoDia, TimeSpan.FromDays(1));
+            limite.Registrar(
+                "criar:global", MaximoCriacoesGlobalHora,
+                TimeSpan.FromHours(1));
+            return new DecisaoCriacao(false, null);
+        }
+
+        var esperaLimite = Math.Max(
+            esperaInstalacao ?? 0, esperaGlobal ?? 0);
+        if (pendentesGlobal >= MaximoPendentesGlobal ||
+            (instalacaoId is not null &&
+             pendentesInstalacao >= MaximoPendentesInstalacao))
+            return new DecisaoCriacao(false, esperaLimite);
+
+        var esperaSolicitacaoInstalacao = instalacaoId is { } idPendente
+            ? limite.Consultar(
+                $"criar:pendente:instalacao:{idPendente}",
+                MaximoSolicitacoesPendentesInstalacaoDia,
+                TimeSpan.FromDays(1))
+            : null;
+        var esperaSolicitacaoGlobal = limite.Consultar(
+            "criar:pendente:global",
+            MaximoSolicitacoesPendentesGlobalDia, TimeSpan.FromDays(1));
+        if (esperaSolicitacaoInstalacao is not null ||
+            esperaSolicitacaoGlobal is not null)
+            return new DecisaoCriacao(false, Math.Max(
+                esperaLimite,
+                Math.Max(esperaSolicitacaoInstalacao ?? 0,
+                    esperaSolicitacaoGlobal ?? 0)));
+
+        if (instalacaoId is { } idSolicitacao)
+            limite.Registrar(
+                $"criar:pendente:instalacao:{idSolicitacao}",
+                MaximoSolicitacoesPendentesInstalacaoDia,
+                TimeSpan.FromDays(1));
+        limite.Registrar(
+            "criar:pendente:global",
+            MaximoSolicitacoesPendentesGlobalDia, TimeSpan.FromDays(1));
+        return new DecisaoCriacao(true, null);
+    }
+
     public async Task<ResultadoConta> CriarAsync(
         CriarContaRequest pedido, CancellationToken ct)
     {
@@ -155,13 +242,24 @@ public sealed partial class ContaService(
         if (nomeNormalizado == nick) return new(Erro: "indisponivel");
 
         // Limite antes do hash: criacao em massa nao consome Argon2.
-        var espera = limite.Registrar(
-                $"criar:instalacao:{pedido.InstalacaoId}", 3, TimeSpan.FromDays(1))
-            ?? limite.Registrar("criar:global", 30, TimeSpan.FromHours(1));
-        if (espera is { } segundos)
-            return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
-
+        // Passou do limite, entra pendente de aprovacao se a fila
+        // anti-spam aceitar; fila cheia recusa com a espera certa.
         var agora = Clock.GetUtcNow();
+        var pendentesGlobal = await db.ContasUsuarios.CountAsync(
+            c => c.PendenteAprovacaoAte != null &&
+                 c.PendenteAprovacaoAte > agora && c.ApagadaEm == null, ct);
+        var pendentesInstalacao = pedido.InstalacaoId is { } instalacao
+            ? await db.ContasUsuarios.CountAsync(
+                c => c.PendenteAprovacaoAte != null &&
+                     c.PendenteAprovacaoAte > agora &&
+                     c.ApagadaEm == null &&
+                     c.PendenciaInstalacaoId == instalacao, ct)
+            : 0;
+        var decisao = DecidirCriacao(
+            limite, pedido.InstalacaoId,
+            pendentesGlobal, pendentesInstalacao);
+        if (decisao.EsperaSegundos is { } segundos)
+            return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
         if (await AlgumNomeOcupadoAsync(
                 null, agora, ct, nick, nomeNormalizado))
             return new(Erro: "indisponivel");
@@ -179,10 +277,24 @@ public sealed partial class ContaService(
             NomeExibicaoNormalizado = nomeNormalizado,
             SenhaHash = hash,
             CriadoEm = agora,
-            UltimoAcessoEm = agora,
+            UltimoAcessoEm = decisao.Pendente ? null : agora,
+            PendenteAprovacaoAte = decisao.Pendente
+                ? agora.Add(ValidadePendencia)
+                : null,
+            PendenciaMotivo = decisao.Pendente
+                ? MotivoLimiteCriacao
+                : null,
+            PendenciaInstalacaoId = decisao.Pendente
+                ? pedido.InstalacaoId
+                : null,
         };
-        var sessao = NovaSessao(conta.Id, pedido.InstalacaoId, agora);
-        var codigo = NovoCodigo(conta.Id, agora);
+        // Pendente nao ganha sessao nem codigo: o codigo nasce no
+        // primeiro login depois da aprovacao, quando da para mostrar.
+        (ContaSessao Registro, string Token)? sessao = decisao.Pendente
+            ? null
+            : NovaSessao(conta.Id, pedido.InstalacaoId, agora);
+        (ContaCodigoRecuperacao Registro, string Codigo)? codigo =
+            decisao.Pendente ? null : NovoCodigo(conta.Id, agora);
 
         // Recheca os dois nomes sob trava: sem isso, dois cadastros ao
         // mesmo tempo poderiam pegar o mesmo nome um como login e o
@@ -190,12 +302,17 @@ public sealed partial class ContaService(
         // coluna nao enxerga a outra.
         await using var transacao = await db.Database.BeginTransactionAsync(ct);
         await TravarNomesAsync([nick, nomeNormalizado], ct);
+        await ExpirarPendentesComNomesAsync(
+            agora, ct, nick, nomeNormalizado);
         if (await AlgumNomeOcupadoAsync(
                 null, agora, ct, nick, nomeNormalizado))
             return new(Erro: "indisponivel");
         db.ContasUsuarios.Add(conta);
-        db.ContasSessoes.Add(sessao.Registro);
-        db.ContasCodigosRecuperacao.Add(codigo.Registro);
+        if (!decisao.Pendente)
+        {
+            db.ContasSessoes.Add(sessao!.Value.Registro);
+            db.ContasCodigosRecuperacao.Add(codigo!.Value.Registro);
+        }
         try
         {
             await db.SaveChangesAsync(ct);
@@ -206,7 +323,14 @@ public sealed partial class ContaService(
             // Corrida entre duas criacoes com o mesmo nome.
             return new(Erro: "indisponivel");
         }
-        return new(Sessao: SessaoDto(conta, sessao, codigo.Codigo));
+        if (decisao.Pendente)
+            return new(Pendente: new CadastroPendenteDto(
+                "pendente_aprovacao",
+                conta.PendenteAprovacaoAte!.Value,
+                "Conta aguardando aprovacao. O login e o nome de " +
+                "exibicao ficam reservados ate a data indicada; " +
+                "depois da aprovacao, entre com seu login e senha."));
+        return new(Sessao: SessaoDto(conta, sessao!.Value, codigo!.Value.Codigo));
     }
 
     // Disponibilidade para o cadastro: responde so disponivel ou nao,
@@ -214,14 +338,15 @@ public sealed partial class ContaService(
     // de exibicao de outra conta. Formato invalido e nome reservado
     // tambem respondem nao disponivel. O limite por instalacao e o
     // teto global vem antes de qualquer consulta, para a rota nao
-    // virar enumeracao de nomes.
+    // virar enumeracao de nomes; e contador proprio, separado do de
+    // criacao, para conferir nome nao gastar criacao de conta.
     public async Task<ResultadoConta> DisponibilidadeAsync(
         DisponibilidadeRequest pedido, CancellationToken ct)
     {
         var janela = TimeSpan.FromMinutes(15);
         var espera = (pedido.InstalacaoId is { } instalacao
                 ? limite.Registrar(
-                    $"disponibilidade:instalacao:{instalacao}", 60, janela)
+                    $"disponibilidade:instalacao:{instalacao}", 120, janela)
                 : null)
             ?? limite.Registrar("disponibilidade:global", 600, janela);
         if (espera is { } segundos)
@@ -307,9 +432,12 @@ public sealed partial class ContaService(
             return new(Erro: "credenciais_invalidas");
 
         // Limite antes do hash, por nick, instalacao e teto global.
+        // Sem id de instalacao nao entra contador compartilhado.
         var espera = limite.Consultar($"login:nick:{nick}", 10, JanelaLogin)
-            ?? limite.Consultar(
-                $"login:instalacao:{pedido.InstalacaoId}", 20, JanelaLogin)
+            ?? (pedido.InstalacaoId is { } instalacao
+                ? limite.Consultar(
+                    $"login:instalacao:{instalacao}", 20, JanelaLogin)
+                : null)
             ?? limite.Consultar("login:global", 200, JanelaLogin);
         if (espera is { } segundos)
             return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
@@ -323,19 +451,50 @@ public sealed partial class ContaService(
         if (conta is null || confere != true)
         {
             limite.Registrar($"login:nick:{nick}", int.MaxValue, JanelaLogin);
-            limite.Registrar(
-                $"login:instalacao:{pedido.InstalacaoId}", int.MaxValue, JanelaLogin);
+            if (pedido.InstalacaoId is { } instalacaoFalha)
+                limite.Registrar(
+                    $"login:instalacao:{instalacaoFalha}",
+                    int.MaxValue, JanelaLogin);
             limite.Registrar("login:global", int.MaxValue, JanelaLogin);
             return new(Erro: "credenciais_invalidas");
         }
 
-        limite.LimparChave($"login:nick:{nick}");
         var agora = Clock.GetUtcNow();
+        // Pendente so ouve que esta pendente com a senha certa; senha
+        // errada ja caiu no erro generico acima. Pendencia vencida
+        // anonimiza a conta, libera os nomes e responde generico.
+        if (conta.PendenteAprovacaoAte is { } pendenteAte)
+        {
+            if (pendenteAte <= agora)
+            {
+                AnonimizarConta(conta, agora);
+                await db.SaveChangesAsync(ct);
+                return new(Erro: "credenciais_invalidas");
+            }
+            return new(
+                Erro: "pendente_aprovacao",
+                Pendente: new CadastroPendenteDto(
+                    "pendente_aprovacao", pendenteAte,
+                    "Conta aguardando aprovacao. O login e o nome de " +
+                    "exibicao ficam reservados ate a data indicada; " +
+                    "depois da aprovacao, entre com seu login e senha."));
+        }
+
+        limite.LimparChave($"login:nick:{nick}");
         conta.UltimoAcessoEm = agora;
         var sessao = NovaSessao(conta.Id, pedido.InstalacaoId, agora);
         db.ContasSessoes.Add(sessao.Registro);
+        // Conta aprovada da fila, ou antiga ainda sem codigo, recebe
+        // o codigo no primeiro login: e o momento de mostrar uma vez.
+        string? codigoNovo = null;
+        if (await CodigoAtivoAsync(conta.Id, ct) is null)
+        {
+            var codigo = NovoCodigo(conta.Id, agora);
+            db.ContasCodigosRecuperacao.Add(codigo.Registro);
+            codigoNovo = codigo.Codigo;
+        }
         await db.SaveChangesAsync(ct);
-        return new(Sessao: SessaoDto(conta, sessao, null));
+        return new(Sessao: SessaoDto(conta, sessao, codigoNovo));
     }
 
     // Recuperar com o codigo longo: a nova senha e validada antes de
@@ -359,8 +518,11 @@ public sealed partial class ContaService(
         if (espera is { } segundos)
             return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
 
+        // Pendente de aprovacao nao recupera: ainda nao tem codigo e
+        // a resposta continua generica.
         var conta = await db.ContasUsuarios.FirstOrDefaultAsync(
-            c => c.NickNormalizado == nick && c.ApagadaEm == null, ct);
+            c => c.NickNormalizado == nick && c.ApagadaEm == null &&
+                 c.PendenteAprovacaoAte == null, ct);
         var codigoAtivo = conta is null
             ? null
             : await CodigoAtivoAsync(conta.Id, ct);
@@ -422,8 +584,11 @@ public sealed partial class ContaService(
         return new(Sessao: SessaoDto(conta, sessao, codigo.Codigo));
     }
 
-    // Regenerar exige a senha atual e revoga o codigo anterior. Conta
-    // antiga, ainda sem codigo, gera o primeiro por aqui.
+    // Gerar codigo solto so existe para conta antiga ainda sem
+    // codigo: quem ja tem codigo nao regenera por aqui, porque
+    // sessao aberta com a senha nao pode trocar o codigo de
+    // recuperacao sem apresentar o vigente. Codigo novo nasce ao
+    // trocar a senha e ao recuperar a conta.
     public async Task<ResultadoConta> RegenerarCodigoAsync(
         string? token, RegenerarCodigoRequest pedido, CancellationToken ct)
     {
@@ -434,6 +599,8 @@ public sealed partial class ContaService(
             $"regenerar:{conta.Id}", 5, JanelaLogin);
         if (espera is { } segundos)
             return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
+        if (await CodigoAtivoAsync(conta.Id, ct) is not null)
+            return new(Erro: "codigo_ja_existe");
         if (!SenhaAtualPossivel(pedido.SenhaAtual))
         {
             limite.Registrar($"regenerar:{conta.Id}", int.MaxValue, JanelaLogin);
@@ -453,11 +620,10 @@ public sealed partial class ContaService(
         var agora = Clock.GetUtcNow();
         await using var transacao = await db.Database.BeginTransactionAsync(ct);
         await TravarContaAsync(conta.Id, ct);
-        await db.ContasCodigosRecuperacao
-            .Where(c => c.ContaId == conta.Id &&
-                        c.UsadoEm == null && c.RevogadoEm == null)
-            .ExecuteUpdateAsync(
-                s => s.SetProperty(c => c.RevogadoEm, agora), ct);
+        // Recheca sob a trava: duas geracoes ao mesmo tempo nao
+        // criam dois codigos vivos.
+        if (await CodigoAtivoAsync(conta.Id, ct) is not null)
+            return new(Erro: "codigo_ja_existe");
         var codigo = NovoCodigo(conta.Id, agora);
         db.ContasCodigosRecuperacao.Add(codigo.Registro);
         await db.SaveChangesAsync(ct);
@@ -465,8 +631,12 @@ public sealed partial class ContaService(
         return new(Codigo: new CodigoRecuperacaoDto(codigo.Codigo));
     }
 
-    // Trocar a senha exige a atual, valida a nova antes do hash e
-    // revoga as outras sessoes, mantendo a sessao que pediu.
+    // Trocar a senha exige a atual e o codigo de recuperacao
+    // vigente: sessao aberta num celular desbloqueado nao basta. A
+    // nova senha e validada e o limite consultado antes de qualquer
+    // hash; no sucesso o codigo usado morre, um codigo novo nasce e
+    // volta na resposta, as outras sessoes sao revogadas e a sessao
+    // que pediu continua valendo.
     public async Task<ResultadoConta> TrocarSenhaAsync(
         string? token, TrocarSenhaRequest pedido, CancellationToken ct)
     {
@@ -481,6 +651,13 @@ public sealed partial class ContaService(
             $"trocar-senha:{conta.Id}", 5, JanelaLogin);
         if (espera is { } segundos)
             return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
+
+        // Conta antiga ainda sem codigo gera o primeiro antes, pela
+        // rota de gerar codigo; aqui nao troca sem apresentar um.
+        var codigoAtivo = await CodigoAtivoAsync(conta.Id, ct);
+        if (codigoAtivo is null)
+            return new(Erro: "codigo_necessario");
+
         if (!SenhaAtualPossivel(pedido.SenhaAtual))
         {
             limite.Registrar(
@@ -498,6 +675,13 @@ public sealed partial class ContaService(
                 $"trocar-senha:{conta.Id}", int.MaxValue, JanelaLogin);
             return new(Erro: "senha_incorreta");
         }
+        if (!CodigoRecuperacaoConta.Conferir(
+                pedido.CodigoRecuperacao, codigoAtivo.CodigoHash))
+        {
+            limite.Registrar(
+                $"trocar-senha:{conta.Id}", int.MaxValue, JanelaLogin);
+            return new(Erro: "codigo_invalido");
+        }
 
         var hash = await senhas.GerarHashAsync(pedido.NovaSenha!, ct);
         if (hash is null)
@@ -505,16 +689,34 @@ public sealed partial class ContaService(
 
         var agora = Clock.GetUtcNow();
         await using var transacao = await db.Database.BeginTransactionAsync(ct);
-        await TravarContaAsync(conta.Id, ct);
+        var travada = await TravarContaAsync(conta.Id, ct);
+        // Recheca sob a trava: se senha ou codigo mudaram desde a
+        // conferencia (recuperacao ou outra troca ao mesmo tempo), a
+        // troca nao pisa por cima e nada e gravado.
+        var codigoAindaAtivo = await db.ContasCodigosRecuperacao
+            .AnyAsync(c => c.Id == codigoAtivo.Id &&
+                           c.UsadoEm == null && c.RevogadoEm == null, ct);
+        if (travada is null || travada.SenhaHash != conta.SenhaHash)
+            return new(Erro: "senha_incorreta");
+        if (!codigoAindaAtivo)
+            return new(Erro: "codigo_invalido");
+
         await db.ContasSessoes
             .Where(s => s.ContaId == conta.Id && s.Id != sessao.Id &&
                         s.RevogadoEm == null)
             .ExecuteUpdateAsync(
                 s => s.SetProperty(x => x.RevogadoEm, agora), ct);
+        await db.ContasCodigosRecuperacao
+            .Where(c => c.ContaId == conta.Id &&
+                        c.UsadoEm == null && c.RevogadoEm == null)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(c => c.RevogadoEm, agora), ct);
         conta.SenhaHash = hash;
+        var codigo = NovoCodigo(conta.Id, agora);
+        db.ContasCodigosRecuperacao.Add(codigo.Registro);
         await db.SaveChangesAsync(ct);
         await transacao.CommitAsync(ct);
-        return new();
+        return new(Codigo: new CodigoRecuperacaoDto(codigo.Codigo));
     }
 
     public async Task<ResultadoConta> MinhaContaAsync(
@@ -541,9 +743,10 @@ public sealed partial class ContaService(
             or "-nomeExibicao" or "nomeExibicao"
             or "-ultimoAcessoEm" or "ultimoAcessoEm";
 
-    // Lista de contas para a administracao, sem login nem dado
-    // sensivel. Busca pelo nome de exibicao sem diferenciar caixa nem
-    // acento; ordenacao padrao da mais nova para a mais antiga.
+    // Lista de contas ativas para a administracao, sem login nem
+    // dado sensivel; pendente de aprovacao fica na lista propria.
+    // Busca pelo nome de exibicao sem diferenciar caixa nem acento;
+    // ordenacao padrao da mais nova para a mais antiga.
     public async Task<(IReadOnlyList<ContaAdminDto> Itens, int Total)>
         ListarContasAdminAsync(
             int pagina, int tamanho, string? busca, string? ordenacao,
@@ -551,7 +754,8 @@ public sealed partial class ContaService(
     {
         pagina = Math.Max(1, pagina);
         tamanho = Math.Clamp(tamanho, 1, 100);
-        var consulta = db.ContasUsuarios.Where(c => c.ApagadaEm == null);
+        var consulta = db.ContasUsuarios.Where(
+            c => c.ApagadaEm == null && c.PendenteAprovacaoAte == null);
         var termo = NormalizarNomeExibicao(busca);
         if (termo.Length > 0)
             consulta = consulta.Where(c =>
@@ -604,6 +808,125 @@ public sealed partial class ContaService(
             avaliacoes.TryGetValue(c.Id, out var b) ? b.Comentarios : 0,
             c.AvaliacoesBloqueadasEm is not null)).ToList();
         return (itens, total);
+    }
+
+    // Fila de aprovacao para a administracao, da mais antiga para a
+    // mais nova, so pendentes dentro do prazo e sem expor login.
+    public async Task<(IReadOnlyList<ContaPendenteAdminDto> Itens, int Total)>
+        ListarPendentesAdminAsync(
+            int pagina, int tamanho, CancellationToken ct)
+    {
+        pagina = Math.Max(1, pagina);
+        tamanho = Math.Clamp(tamanho, 1, 100);
+        var agora = Clock.GetUtcNow();
+        var consulta = db.ContasUsuarios.Where(
+            c => c.ApagadaEm == null &&
+                 c.PendenteAprovacaoAte != null &&
+                 c.PendenteAprovacaoAte > agora);
+        var total = await consulta.CountAsync(ct);
+        var contas = await consulta
+            .OrderBy(c => c.CriadoEm)
+            .ThenBy(c => c.Id)
+            .Skip((pagina - 1) * tamanho)
+            .Take(tamanho)
+            .ToListAsync(ct);
+        return (contas.Select(c => new ContaPendenteAdminDto(
+            c.Id, c.NomeExibicao, c.CriadoEm,
+            c.PendenciaMotivo)).ToList(),
+            total);
+    }
+
+    // Aprovar libera o login normal: limpa a pendencia e a conta
+    // entra com login e senha, recebendo o codigo de recuperacao no
+    // primeiro login. Pendente vencida nao aprova: anonimiza e
+    // responde como nao encontrada.
+    public async Task<DecisaoAprovacaoAdminDto?> AprovarContaAdminAsync(
+        Guid id, CancellationToken ct)
+    {
+        var conta = await CarregarPendenteAdminAsync(id, ct);
+        if (conta is null) return null;
+        conta.PendenteAprovacaoAte = null;
+        conta.PendenciaMotivo = null;
+        conta.PendenciaInstalacaoId = null;
+        await db.SaveChangesAsync(ct);
+        return new DecisaoAprovacaoAdminDto(
+            conta.Id, "aprovada", conta.NomeExibicao);
+    }
+
+    // Recusar anonimiza a conta pendente e libera login e nome de
+    // exibicao na hora, sem reserva de nome de conta apagada.
+    public async Task<DecisaoAprovacaoAdminDto?> RecusarContaAdminAsync(
+        Guid id, CancellationToken ct)
+    {
+        var conta = await CarregarPendenteAdminAsync(id, ct);
+        if (conta is null) return null;
+        var nomeExibicao = conta.NomeExibicao;
+        await db.ContasSessoes.Where(s => s.ContaId == conta.Id)
+            .ExecuteDeleteAsync(ct);
+        await db.ContasFavoritos.Where(f => f.ContaId == conta.Id)
+            .ExecuteDeleteAsync(ct);
+        await db.ContasAvaliacoes.Where(a => a.ContaId == conta.Id)
+            .ExecuteDeleteAsync(ct);
+        await db.ContasCodigosRecuperacao.Where(c => c.ContaId == conta.Id)
+            .ExecuteDeleteAsync(ct);
+        AnonimizarConta(conta, Clock.GetUtcNow());
+        await db.SaveChangesAsync(ct);
+        return new DecisaoAprovacaoAdminDto(
+            conta.Id, "recusada", nomeExibicao);
+    }
+
+    private async Task<ContaUsuario?> CarregarPendenteAdminAsync(
+        Guid id, CancellationToken ct)
+    {
+        var conta = await db.ContasUsuarios.FirstOrDefaultAsync(
+            c => c.Id == id && c.ApagadaEm == null &&
+                 c.PendenteAprovacaoAte != null, ct);
+        if (conta is null) return null;
+        var agora = Clock.GetUtcNow();
+        if (conta.PendenteAprovacaoAte <= agora)
+        {
+            AnonimizarConta(conta, agora);
+            await db.SaveChangesAsync(ct);
+            return null;
+        }
+        return conta;
+    }
+
+    // Pendente vencida segurando um dos nomes do cadastro novo e
+    // anonimizada sob a trava dos nomes, para o indice unico nao
+    // barrar a reutilizacao depois do prazo.
+    private async Task ExpirarPendentesComNomesAsync(
+        DateTimeOffset agora, CancellationToken ct,
+        params string[] normalizados)
+    {
+        var vencidas = await db.ContasUsuarios
+            .Where(c => c.ApagadaEm == null &&
+                        c.PendenteAprovacaoAte != null &&
+                        c.PendenteAprovacaoAte <= agora &&
+                        (normalizados.Contains(c.NickNormalizado) ||
+                         normalizados.Contains(c.NomeExibicaoNormalizado)))
+            .ToListAsync(ct);
+        foreach (var vencida in vencidas)
+            AnonimizarConta(vencida, agora);
+        if (vencidas.Count > 0)
+            await db.SaveChangesAsync(ct);
+    }
+
+    // Some o dado pessoal e libera os nomes, ficando so a linha
+    // anonima com as datas, como no apagar a propria conta.
+    internal static void AnonimizarConta(
+        ContaUsuario conta, DateTimeOffset agora)
+    {
+        conta.Nick = null;
+        conta.NickNormalizado = null;
+        conta.NomeExibicao = null;
+        conta.NomeExibicaoNormalizado = null;
+        conta.SenhaHash = null;
+        conta.PendenteAprovacaoAte = null;
+        conta.PendenciaMotivo = null;
+        conta.PendenciaInstalacaoId = null;
+        conta.UltimoAcessoEm = null;
+        conta.ApagadaEm = agora;
     }
 
     public async Task<ResultadoConta> FavoritosAsync(
@@ -749,13 +1072,7 @@ public sealed partial class ContaService(
             .ExecuteDeleteAsync(ct);
         await db.ContasCodigosRecuperacao.Where(c => c.ContaId == conta.Id)
             .ExecuteDeleteAsync(ct);
-        conta.Nick = null;
-        conta.NickNormalizado = null;
-        conta.NomeExibicao = null;
-        conta.NomeExibicaoNormalizado = null;
-        conta.SenhaHash = null;
-        conta.UltimoAcessoEm = null;
-        conta.ApagadaEm = agora;
+        AnonimizarConta(conta, agora);
         await db.SaveChangesAsync(ct);
         await transacao.CommitAsync(ct);
         return new();
@@ -790,8 +1107,12 @@ public sealed partial class ContaService(
         Guid? contaId, DateTimeOffset agora, CancellationToken ct,
         params string[] normalizados)
     {
+        // Pendente dentro do prazo reserva os dois nomes; pendente
+        // vencida nao segura nome, mesmo antes da anonimizacao.
         var contas = await db.ContasUsuarios
             .Where(c => c.ApagadaEm == null &&
+                (c.PendenteAprovacaoAte == null ||
+                 c.PendenteAprovacaoAte > agora) &&
                 (normalizados.Contains(c.NickNormalizado) ||
                  normalizados.Contains(c.NomeExibicaoNormalizado)))
             .Select(c => new
@@ -847,8 +1168,11 @@ public sealed partial class ContaService(
             s => s.TokenHash == hash && s.RevogadoEm == null &&
                  s.ExpiraEm > agora, ct);
         if (sessao is null) return (null, null);
+        // Pendente de aprovacao nao tem sessao valida, mesmo que uma
+        // linha de sessao exista por algum caminho antigo.
         var conta = await db.ContasUsuarios.FirstOrDefaultAsync(
-            c => c.Id == sessao.ContaId && c.ApagadaEm == null, ct);
+            c => c.Id == sessao.ContaId && c.ApagadaEm == null &&
+                 c.PendenteAprovacaoAte == null, ct);
         return conta is null ? (null, null) : (conta, sessao);
     }
 
@@ -893,7 +1217,8 @@ public sealed partial class ContaService(
 
     // Trava a linha da conta ate o fim da transacao para serializar
     // recuperar/regenerar/trocar/apagar da mesma conta.
-    private async Task TravarContaAsync(Guid contaId, CancellationToken ct) =>
+    private async Task<ContaUsuario?> TravarContaAsync(
+        Guid contaId, CancellationToken ct) =>
         await db.ContasUsuarios
             .FromSqlInterpolated(
                 $"SELECT * FROM \"ContasUsuarios\" WHERE \"Id\" = {contaId} FOR UPDATE")

@@ -652,6 +652,16 @@ namespace NoPonto.Migrations
                         .HasMaxLength(20)
                         .HasColumnType("character varying(20)");
 
+                    b.Property<Guid?>("PendenciaInstalacaoId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PendenciaMotivo")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset?>("PendenteAprovacaoAte")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("SenhaHash")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
@@ -668,6 +678,8 @@ namespace NoPonto.Migrations
                     b.HasIndex("NomeExibicaoNormalizado")
                         .IsUnique()
                         .HasFilter("\"NomeExibicaoNormalizado\" IS NOT NULL AND \"ApagadaEm\" IS NULL");
+
+                    b.HasIndex("PendenteAprovacaoAte");
 
                     b.ToTable("ContasUsuarios", (string)null);
                 });
