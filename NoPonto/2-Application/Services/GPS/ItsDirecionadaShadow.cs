@@ -107,7 +107,9 @@ public sealed record ItsDirecionadaShadowEstado(
     IReadOnlyList<ItsDirecionadaEstratoEstado> Estratos,
     IReadOnlyDictionary<string, long> ProvidersStatus,
     // Subgrupo seguro da ponte (ItsPonteFiltroSeguro), aditivo.
-    ItsPonteSeguraEstado? PonteSegura = null);
+    ItsPonteSeguraEstado? PonteSegura = null,
+    // Estratos de julgamento da ponte geral e segura, aditivo.
+    IReadOnlyList<ItsPonteEstratoEstado>? PonteEstratos = null);
 
 public sealed class ItsDirecionadaShadowService(
     ItsDirecionadaShadowOptions options,
@@ -127,6 +129,7 @@ public sealed class ItsDirecionadaShadowService(
         public DateTimeOffset GpsItsEm;
         public DateTimeOffset ConsultadaEm;
         public bool Segura;
+        public required ItsPonteFaixas Faixas;
     }
 
     private sealed class Veiculo
@@ -154,11 +157,13 @@ public sealed class ItsDirecionadaShadowService(
     private sealed record Candidato(
         string Ordem, string Linha, Guid? SentidoId, string? DirectionTexto,
         double? Progresso, double Latitude, double Longitude,
-        DateTimeOffset TimestampGps, string Tipo, string Faixa);
+        DateTimeOffset TimestampGps, string Tipo, string Faixa,
+        DateTimeOffset? EpisodioDesde);
 
     private sealed record Achado(
         bool Util, double Latitude, double Longitude, DateTimeOffset GpsEm,
-        string? SentidoZirix, string? ServicoMapeado);
+        string? SentidoZirix, string? ServicoMapeado,
+        string? FornecedorPosicao = null, DateTimeOffset? SentidoGpsEm = null);
 
     private readonly object _gate = new();
     private readonly SemaphoreSlim _serial = new(1, 1);
@@ -203,6 +208,7 @@ public sealed class ItsDirecionadaShadowService(
     private long _seguraCorreta, _seguraErrada, _seguraErradaLinha;
     private long _seguraErradaSentido, _seguraErradaProgresso;
     private long _seguraErradaDistancia, _seguraSemRetorno;
+    private readonly ItsPonteEstratosContadores _ponteEstratos = new();
 
     public bool Ativo => options.Enabled && options.Valid()
         && !options.ConfiguracaoInvalida;
@@ -305,6 +311,8 @@ public sealed class ItsDirecionadaShadowService(
         {
             _ponteSemRetorno++;
             if (ponte.Segura) _seguraSemRetorno++;
+            _ponteEstratos.RegistrarDesfecho(ponte.Faixas, ponte.Segura,
+                null, false, false, false, false, false);
             return;
         }
         var erradaLinha = !string.Equals(retorno.CodigoLinha?.Trim(),
@@ -340,6 +348,10 @@ public sealed class ItsDirecionadaShadowService(
             || erradaDistancia;
         if (errada) _ponteErrada++;
         else _ponteCorreta++;
+        _ponteEstratos.RegistrarDesfecho(ponte.Faixas, ponte.Segura,
+            Math.Max(0, (agora - ponte.ConsultadaEm).TotalSeconds),
+            errada, erradaLinha, erradaSentido, erradaProgresso,
+            erradaDistancia);
         if (!ponte.Segura) return;
         if (erradaLinha) _seguraErradaLinha++;
         if (erradaSentido) _seguraErradaSentido++;
@@ -396,6 +408,8 @@ public sealed class ItsDirecionadaShadowService(
                 veiculo.PontePendente = null;
                 _ponteSemRetorno++;
                 if (ponte.Segura) _seguraSemRetorno++;
+                _ponteEstratos.RegistrarDesfecho(ponte.Faixas, ponte.Segura,
+                    null, false, false, false, false, false);
             }
             if (!veiculo.Presente
                 && agora - veiculo.UltimaPresencaEm
@@ -507,7 +521,8 @@ public sealed class ItsDirecionadaShadowService(
         DateTimeOffset agora) => new(
         ordem, veiculo.Linha, veiculo.SentidoId, veiculo.DirectionTexto,
         veiculo.Progresso, veiculo.Latitude, veiculo.Longitude,
-        veiculo.TimestampGps, Tipo(veiculo), Faixa(veiculo, agora));
+        veiculo.TimestampGps, Tipo(veiculo), Faixa(veiculo, agora),
+        veiculo.EpisodioDesde);
 
     private async Task ConsultarEpisodioAsync(Candidato candidato,
         DateTimeOffset agora, CancellationToken ct)
@@ -545,6 +560,14 @@ public sealed class ItsDirecionadaShadowService(
                     _seguraRecusadaProgresso++; break;
                 case ItsPonteRecusa.Gps: _seguraRecusadaGps++; break;
             }
+            var faixas = ItsPonteEstratos.Classificar(
+                candidato.Tipo,
+                candidato.EpisodioDesde is { } desde
+                    ? Math.Max(0, (agora - desde).TotalSeconds) : 0,
+                candidato.Progresso, achado.FornecedorPosicao,
+                achado.SentidoZirix is not null, achado.SentidoGpsEm, agora);
+            _ponteEstratos.RegistrarEntrada(faixas,
+                recusa == ItsPonteRecusa.Nenhuma);
             veiculo.PontePendente = new Ponte
             {
                 LinhaEsperada = candidato.Linha,
@@ -557,6 +580,7 @@ public sealed class ItsDirecionadaShadowService(
                 GpsItsEm = achado.GpsEm,
                 ConsultadaEm = agora,
                 Segura = recusa == ItsPonteRecusa.Nenhuma,
+                Faixas = faixas,
             };
         }
     }
@@ -738,12 +762,15 @@ public sealed class ItsDirecionadaShadowService(
             else _posOutro++;
             // Sentido so vem da zirix: o mais recente dela, com origem e
             // idade proprios, mesmo se a posicao mais nova for da conecta.
-            var sentidoZirix = validos
+            var registroSentido = validos
                 .Where(x => x.Fornecedor == "zirix"
                     && SentidoTexto(x.Registro.Sentido) is not null)
                 .OrderByDescending(x => x.GpsEm)
-                .Select(x => SentidoTexto(x.Registro.Sentido))
                 .FirstOrDefault();
+            var sentidoZirix = registroSentido.Registro is null
+                ? null : SentidoTexto(registroSentido.Registro.Sentido);
+            DateTimeOffset? sentidoGpsEm = registroSentido.Registro is null
+                ? null : registroSentido.GpsEm;
             if (sentidoZirix is not null) _sentidoPresente++;
             else _sentidoAusente++;
             var conecta = validos.Where(x => x.Fornecedor == "conecta")
@@ -817,7 +844,7 @@ public sealed class ItsDirecionadaShadowService(
                 if (controle) _controleUtil++;
             }
             return new Achado(util, latitude, longitude, posicao.GpsEm,
-                sentidoZirix, servico);
+                sentidoZirix, servico, posicao.Fornecedor, sentidoGpsEm);
         }
     }
 
@@ -916,7 +943,8 @@ public sealed class ItsDirecionadaShadowService(
                         x => x.PontePendente is { Segura: true }),
                     _seguraCorreta, _seguraErrada, _seguraErradaLinha,
                     _seguraErradaSentido, _seguraErradaProgresso,
-                    _seguraErradaDistancia, _seguraSemRetorno));
+                    _seguraErradaDistancia, _seguraSemRetorno),
+                _ponteEstratos.Estado());
         }
     }
 }

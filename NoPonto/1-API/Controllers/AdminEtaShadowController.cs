@@ -617,7 +617,9 @@ public sealed record ContinuidadeJanelasDto(
             Valor(c, "ponte_segura_errada_sentido"),
             Valor(c, "ponte_segura_errada_progresso"),
             Valor(c, "ponte_segura_errada_distancia"),
-            Valor(c, "ponte_segura_sem_retorno")));
+            Valor(c, "ponte_segura_sem_retorno")),
+        PonteEstratos: ItsPonteEstratosContadores.DeContadores(c)
+            .Select(ItsPonteEstratoDto.De).ToArray());
 
     private static IReadOnlyList<ItsDirecionadaEstratoDto> EstratosAcumulados(
         IReadOnlyDictionary<string, long> c)
@@ -743,7 +745,9 @@ public sealed record ItsDirecionadaDto(
     IReadOnlyList<ItsDirecionadaEstratoDto> Estratos,
     IReadOnlyDictionary<string, long> ProvidersStatus,
     // Subgrupo seguro da ponte, aditivo; nulo so em payload antigo.
-    ItsPonteSeguraDto? PonteSegura = null)
+    ItsPonteSeguraDto? PonteSegura = null,
+    // Estratos de julgamento da ponte, aditivo.
+    IReadOnlyList<ItsPonteEstratoDto>? PonteEstratos = null)
 {
     public static ItsDirecionadaDto De(ItsDirecionadaShadowEstado e) => new(
         e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.PausadoFallback,
@@ -779,7 +783,8 @@ public sealed record ItsDirecionadaDto(
         e.Estratos.Select(x => new ItsDirecionadaEstratoDto(
             x.Tipo, x.Faixa, x.Elegiveis, x.Consultados)).ToArray(),
         e.ProvidersStatus,
-        e.PonteSegura is null ? null : ItsPonteSeguraDto.De(e.PonteSegura));
+        e.PonteSegura is null ? null : ItsPonteSeguraDto.De(e.PonteSegura),
+        (e.PonteEstratos ?? []).Select(ItsPonteEstratoDto.De).ToArray());
 }
 
 // Subgrupo seguro da ponte ITS: mesma linha, mesmo sentido, progresso
@@ -849,6 +854,25 @@ public sealed record ItsPonteSeguraDto(
 
 public sealed record ItsDirecionadaEstratoDto(
     string Tipo, string Faixa, long Elegiveis, long Consultados);
+
+// Estrato de julgamento da ponte ITS: contagem bruta com denominador
+// explicito. Divergencia e sobre julgadas (correta + errada); sem
+// retorno e sobre desfechos fechados (correta + errada + sem retorno);
+// pendentes e entradas menos desfechos. Percentual sem base vai nulo.
+public sealed record ItsPonteEstratoDto(
+    string Escopo, string Dimensao, string Valor,
+    long Entradas, long Correta, long Errada,
+    long ErradaLinha, long ErradaSentido, long ErradaProgresso,
+    long ErradaDistancia, long SemRetorno,
+    long Julgadas, long Desfechos, long Pendentes,
+    double? DivergenciaPercentual, double? SemRetornoPercentual)
+{
+    public static ItsPonteEstratoDto De(ItsPonteEstratoEstado e) => new(
+        e.Escopo, e.Dimensao, e.Valor, e.Entradas, e.Correta, e.Errada,
+        e.ErradaLinha, e.ErradaSentido, e.ErradaProgresso,
+        e.ErradaDistancia, e.SemRetorno, e.Julgadas, e.Desfechos,
+        e.Pendentes, e.DivergenciaPercentual, e.SemRetornoPercentual);
+}
 
 // Coleta automatica: worker consultando paradas em rotacao sozinho, sem
 // depender de usuario abrindo parada no app.
