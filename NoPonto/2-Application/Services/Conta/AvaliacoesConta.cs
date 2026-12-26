@@ -244,10 +244,8 @@ public sealed partial class AvaliacoesConta(
     {
         var conta = await contas.ResolverContaAsync(token, ct);
         if (conta is null) return new(Erro: "sessao_invalida");
-        if (conta.NomeExibicao is null)
-            return new(Erro: "nome_exibicao_necessario");
-        if (conta.AvaliacoesBloqueadasEm is not null)
-            return new(Erro: "avaliacoes_bloqueadas");
+        if (ErroParaAvaliar(conta) is { } impedimento)
+            return new(Erro: impedimento);
 
         var erros = Validar(pedido, out var validada);
         if (erros.Count > 0) return new(Erros: erros);
@@ -289,6 +287,19 @@ public sealed partial class AvaliacoesConta(
         await transacao.CommitAsync(ct);
         return new(Avaliacao: MinhaDto(avaliacao), Criada: criada);
     }
+
+    // Quem pode criar ou editar avaliacao: precisa de nome de
+    // exibicao, nao pode estar com troca de nome obrigatoria
+    // pendente nem bloqueado pela moderacao. Apagar a propria
+    // continua podendo sempre.
+    internal static string? ErroParaAvaliar(ContaUsuario conta) =>
+        conta.NomeExibicao is null
+            ? "nome_exibicao_necessario"
+            : conta.TrocaNomeObrigatoriaEm is not null
+                ? "troca_nome_necessaria"
+                : conta.AvaliacoesBloqueadasEm is not null
+                    ? "avaliacoes_bloqueadas"
+                    : null;
 
     public async Task<ResultadoAvaliacao> MinhaAsync(
         string? token, string? tipoAlvo, string? alvoId, CancellationToken ct)
@@ -406,13 +417,22 @@ public sealed partial class AvaliacoesConta(
         long pular;
         (pagina, tamanho, pular) = NormalizarPaginacao(pagina, tamanho);
 
+        var agora = Clock.GetUtcNow();
         var visiveis =
             from a in db.ContasAvaliacoes
             join c in db.ContasUsuarios on a.ContaId equals c.Id
             where a.TipoAlvo == tipo && a.AlvoId == alvo &&
                   a.ApagadoEm == null && a.OcultaEm == null &&
-                  c.NomeExibicao != null
-            select new { Avaliacao = a, c.NomeExibicao };
+                  c.NomeExibicao != null && c.BanidaEm == null &&
+                  (c.SuspensaAte == null || c.SuspensaAte <= agora)
+            select new
+            {
+                Avaliacao = a,
+                c.NomeExibicao,
+                c.AvatarTipo,
+                c.AvatarCor,
+                c.AvatarOpcao,
+            };
 
         var notas = await visiveis
             .Select(x => new { x.Avaliacao.Nota, x.Avaliacao.Etiquetas })
@@ -433,7 +453,11 @@ public sealed partial class AvaliacoesConta(
             .Take(tamanho)
             .Select(x => new
             {
+                x.Avaliacao.Id,
                 x.NomeExibicao,
+                x.AvatarTipo,
+                x.AvatarCor,
+                x.AvatarOpcao,
                 x.Avaliacao.Nota,
                 x.Avaliacao.Etiquetas,
                 x.Avaliacao.Comentario,
@@ -441,7 +465,9 @@ public sealed partial class AvaliacoesConta(
             })
             .ToListAsync(ct);
         var comentarios = linhas.Select(l => new ComentarioAvaliacaoDto(
-            l.NomeExibicao!, l.Nota, LerEtiquetas(l.Etiquetas),
+            l.Id, l.NomeExibicao!, l.AvatarTipo,
+            l.AvatarCor ?? ContaService.AvatarCorPadrao, l.AvatarOpcao,
+            l.Nota, LerEtiquetas(l.Etiquetas),
             l.Comentario, MesAno(l.AtualizadoEm))).ToList();
 
         return new(Resumo: new ResumoAvaliacoesDto(

@@ -65,6 +65,15 @@ public sealed class ContaController(ContaService contas) : ControllerBase
                 expiraEm = pendente.ExpiraEm,
                 mensagem = pendente.Mensagem,
             });
+        if (resultado.Erro is "conta_suspensa" or "conta_banida")
+            return StatusCode(StatusCodes.Status403Forbidden, new
+            {
+                erro = resultado.Erro,
+                suspensaAte = resultado.SuspensaAte,
+                mensagem = resultado.Erro == "conta_suspensa"
+                    ? "Conta suspensa pela moderacao ate a data indicada."
+                    : "Conta banida pela moderacao.",
+            });
         return Erro(resultado);
     }
 
@@ -136,6 +145,34 @@ public sealed class ContaController(ContaService contas) : ControllerBase
         var resultado = await contas.DefinirNomeExibicaoAsync(
             Token(), pedido, ct);
         return resultado.Conta is { } conta ? Ok(conta) : Erro(resultado);
+    }
+
+    // Perfil publico da propria conta, publico ou privado, para
+    // preencher a tela de edicao.
+    [HttpGet("perfil-publico")]
+    [ProducesResponseType<MeuPerfilPublicoDto>(200)]
+    [ProducesResponseType(401)]
+    public async Task<ActionResult<MeuPerfilPublicoDto>> MeuPerfilPublico(
+        CancellationToken ct)
+    {
+        var resultado = await contas.MeuPerfilPublicoAsync(Token(), ct);
+        return resultado.MeuPerfil is { } perfil ? Ok(perfil) : Erro(resultado);
+    }
+
+    // Salvar o perfil publico inteiro: ligar exige nomePerfil,
+    // avatarTipo iniciais ou opcao (onibus, vlt, trem, barca ou
+    // ponto) e avatarCor em #RRGGBB. Campo nulo limpa o guardado.
+    [HttpPut("perfil-publico")]
+    [ProducesResponseType<MeuPerfilPublicoDto>(200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(429)]
+    public async Task<ActionResult<MeuPerfilPublicoDto>> SalvarPerfilPublico(
+        [FromBody] SalvarPerfilPublicoRequest pedido, CancellationToken ct)
+    {
+        var resultado = await contas.SalvarPerfilPublicoAsync(
+            Token(), pedido, ct);
+        return resultado.MeuPerfil is { } perfil ? Ok(perfil) : Erro(resultado);
     }
 
     [HttpGet("favoritos")]

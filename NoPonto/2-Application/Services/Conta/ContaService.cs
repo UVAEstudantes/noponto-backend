@@ -14,6 +14,9 @@ public sealed record ResultadoConta(
     MinhaContaDto? Conta = null,
     CodigoRecuperacaoDto? Codigo = null,
     FavoritosContaDto? Favoritos = null,
+    MeuPerfilPublicoDto? MeuPerfil = null,
+    PerfilPublicoDto? PerfilPublico = null,
+    DateTimeOffset? SuspensaAte = null,
     bool? Disponivel = null,
     bool ConflitoVersao = false,
     IReadOnlyList<string>? Erros = null,
@@ -143,16 +146,17 @@ public sealed partial class ContaService(
         return erros;
     }
 
-    // Criacao por aparelho e teto global. O id de instalacao e
-    // gerado pelo app, entao o limite por instalacao e so um freio
-    // de uso normal e de teste; quem segura abuso de verdade e o
-    // teto global, junto da fila curta do Argon2. Consulta de
+    // Criacao limitada por aparelho durante o beta: 3 contas por
+    // dia por instalacao. Nao e um limite global: outra instalacao
+    // nao herda o estouro desta, e sem id de instalacao (app antigo)
+    // a conta nasce ativa, porque nao ha aparelho para contar. O id
+    // e gerado pelo app, entao o limite e um freio de uso normal e
+    // de teste, nao uma trava de seguranca. Consulta de
     // disponibilidade tem contador proprio e nao consome criacao.
     // Passou do limite, o cadastro nao e barrado por um dia: entra
-    // pendente de aprovacao da administracao, numa fila com teto
-    // proprio por instalacao e global.
-    internal const int MaximoCriacoesInstalacaoDia = 8;
-    internal const int MaximoCriacoesGlobalHora = 60;
+    // pendente de aprovacao da administracao, numa fila anti-spam
+    // com teto proprio por instalacao e global.
+    internal const int MaximoCriacoesInstalacaoDia = 3;
     internal const int MaximoPendentesInstalacao = 5;
     internal const int MaximoPendentesGlobal = 100;
     internal const int MaximoSolicitacoesPendentesInstalacaoDia = 5;
@@ -160,18 +164,24 @@ public sealed partial class ContaService(
     internal static readonly TimeSpan ValidadePendencia =
         TimeSpan.FromDays(7);
     internal const string MotivoLimiteCriacao = "limite_criacao";
+    internal const string MensagemPendenteAprovacao =
+        "Durante o beta, cada aparelho pode criar até 3 contas por " +
+        "dia. Esta conta passou desse limite diário por aparelho " +
+        "(não é um limite global) e ficou aguardando aprovação da " +
+        "administração. O login e o nome de exibição ficam " +
+        "reservados até a data indicada; depois da aprovação, " +
+        "entre com seu login e senha.";
 
     internal sealed record DecisaoCriacao(
         bool Pendente, int? EsperaSegundos);
 
     // Decide se a criacao nasce ativa ou pendente de aprovacao, e
     // registra os contadores do caminho escolhido. Pendente so
-    // quando estourou limite de criacao e a fila anti-spam aceita:
-    // teto de pendentes vivos no banco e de solicitacoes no dia,
-    // por instalacao e global. Fila cheia devolve a espera em
-    // segundos, o maior tempo entre os limites estourados. Sem id
-    // de instalacao valem so os tetos globais, para quem nao manda
-    // o id nao dividir contador com todo mundo.
+    // quando estourou o limite diario do aparelho e a fila
+    // anti-spam aceita: teto de pendentes vivos no banco e de
+    // solicitacoes no dia, por instalacao e global. Fila cheia
+    // devolve a espera em segundos. Sem id de instalacao nao ha
+    // contador de aparelho e a conta nasce ativa.
     internal static DecisaoCriacao DecidirCriacao(
         LimiteConta limite, Guid? instalacaoId,
         int pendentesGlobal, int pendentesInstalacao)
@@ -181,22 +191,16 @@ public sealed partial class ContaService(
                 $"criar:instalacao:{instalacao}",
                 MaximoCriacoesInstalacaoDia, TimeSpan.FromDays(1))
             : null;
-        var esperaGlobal = limite.Consultar(
-            "criar:global", MaximoCriacoesGlobalHora, TimeSpan.FromHours(1));
-        if (esperaInstalacao is null && esperaGlobal is null)
+        if (esperaInstalacao is null)
         {
             if (instalacaoId is { } id)
                 limite.Registrar(
                     $"criar:instalacao:{id}",
                     MaximoCriacoesInstalacaoDia, TimeSpan.FromDays(1));
-            limite.Registrar(
-                "criar:global", MaximoCriacoesGlobalHora,
-                TimeSpan.FromHours(1));
             return new DecisaoCriacao(false, null);
         }
 
-        var esperaLimite = Math.Max(
-            esperaInstalacao ?? 0, esperaGlobal ?? 0);
+        var esperaLimite = esperaInstalacao.Value;
         if (pendentesGlobal >= MaximoPendentesGlobal ||
             (instalacaoId is not null &&
              pendentesInstalacao >= MaximoPendentesInstalacao))
@@ -327,9 +331,7 @@ public sealed partial class ContaService(
             return new(Pendente: new CadastroPendenteDto(
                 "pendente_aprovacao",
                 conta.PendenteAprovacaoAte!.Value,
-                "Conta aguardando aprovacao. O login e o nome de " +
-                "exibicao ficam reservados ate a data indicada; " +
-                "depois da aprovacao, entre com seu login e senha."));
+                MensagemPendenteAprovacao));
         return new(Sessao: SessaoDto(conta, sessao!.Value, codigo!.Value.Codigo));
     }
 
@@ -407,6 +409,11 @@ public sealed partial class ContaService(
         if (await AlgumNomeOcupadoAsync(
                 conta.Id, agora, ct, nomeNormalizado))
             return new(Erro: "indisponivel");
+        // Trocar de verdade cumpre a obrigacao da moderacao e
+        // desbloqueia avaliar; manter o mesmo nome, nem mudando so
+        // a caixa, nao cumpre.
+        if (nomeNormalizado != conta.NomeExibicaoNormalizado)
+            conta.TrocaNomeObrigatoriaEm = null;
         conta.NomeExibicao = nomeExibicao;
         conta.NomeExibicaoNormalizado = nomeNormalizado;
         try
@@ -475,10 +482,19 @@ public sealed partial class ContaService(
                 Erro: "pendente_aprovacao",
                 Pendente: new CadastroPendenteDto(
                     "pendente_aprovacao", pendenteAte,
-                    "Conta aguardando aprovacao. O login e o nome de " +
-                    "exibicao ficam reservados ate a data indicada; " +
-                    "depois da aprovacao, entre com seu login e senha."));
+                    MensagemPendenteAprovacao));
         }
+
+        // Banida e suspensa so ouvem o motivo com a senha certa;
+        // senha errada ja caiu no erro generico acima. Nenhuma das
+        // duas ganha sessao, e as sessoes antigas ja foram revogadas
+        // na decisao da moderacao.
+        if (ContaImpedida(conta, agora) is { } impedimento)
+            return new(
+                Erro: impedimento,
+                SuspensaAte: impedimento == "conta_suspensa"
+                    ? conta.SuspensaAte
+                    : null);
 
         limite.LimparChave($"login:nick:{nick}");
         conta.UltimoAcessoEm = agora;
@@ -519,10 +535,15 @@ public sealed partial class ContaService(
             return new(Erro: "limite_conta", RetryAfterSegundos: segundos);
 
         // Pendente de aprovacao nao recupera: ainda nao tem codigo e
-        // a resposta continua generica.
+        // a resposta continua generica. Suspensa e banida tambem
+        // nao: recuperar nao pode furar a moderacao.
+        var agoraRecuperar = Clock.GetUtcNow();
         var conta = await db.ContasUsuarios.FirstOrDefaultAsync(
             c => c.NickNormalizado == nick && c.ApagadaEm == null &&
-                 c.PendenteAprovacaoAte == null, ct);
+                 c.PendenteAprovacaoAte == null &&
+                 c.BanidaEm == null &&
+                 (c.SuspensaAte == null || c.SuspensaAte <= agoraRecuperar),
+            ct);
         var codigoAtivo = conta is null
             ? null
             : await CodigoAtivoAsync(conta.Id, ct);
@@ -806,7 +827,13 @@ public sealed partial class ContaService(
             favoritos.GetValueOrDefault(c.Id),
             avaliacoes.TryGetValue(c.Id, out var a) ? a.Total : 0,
             avaliacoes.TryGetValue(c.Id, out var b) ? b.Comentarios : 0,
-            c.AvaliacoesBloqueadasEm is not null)).ToList();
+            c.AvaliacoesBloqueadasEm is not null, c.PerfilPublico,
+            c.TrocaNomeObrigatoriaEm is not null,
+            c.SuspensaAte is { } suspensaAte &&
+            suspensaAte > Clock.GetUtcNow()
+                ? suspensaAte
+                : null,
+            c.BanidaEm is not null)).ToList();
         return (itens, total);
     }
 
@@ -869,6 +896,7 @@ public sealed partial class ContaService(
             .ExecuteDeleteAsync(ct);
         await db.ContasCodigosRecuperacao.Where(c => c.ContaId == conta.Id)
             .ExecuteDeleteAsync(ct);
+        await ApagarDenunciasDaContaAsync(conta.Id, ct);
         AnonimizarConta(conta, Clock.GetUtcNow());
         await db.SaveChangesAsync(ct);
         return new DecisaoAprovacaoAdminDto(
@@ -925,6 +953,16 @@ public sealed partial class ContaService(
         conta.PendenteAprovacaoAte = null;
         conta.PendenciaMotivo = null;
         conta.PendenciaInstalacaoId = null;
+        conta.PerfilPublico = false;
+        conta.NomePerfil = null;
+        conta.Instagram = null;
+        conta.AvatarTipo = "iniciais";
+        conta.AvatarCor = null;
+        conta.AvatarOpcao = null;
+        conta.AvaliacoesBloqueadasEm = null;
+        conta.TrocaNomeObrigatoriaEm = null;
+        conta.SuspensaAte = null;
+        conta.BanidaEm = null;
         conta.UltimoAcessoEm = null;
         conta.ApagadaEm = agora;
     }
@@ -1072,6 +1110,7 @@ public sealed partial class ContaService(
             .ExecuteDeleteAsync(ct);
         await db.ContasCodigosRecuperacao.Where(c => c.ContaId == conta.Id)
             .ExecuteDeleteAsync(ct);
+        await ApagarDenunciasDaContaAsync(conta.Id, ct);
         AnonimizarConta(conta, agora);
         await db.SaveChangesAsync(ct);
         await transacao.CommitAsync(ct);
@@ -1079,7 +1118,28 @@ public sealed partial class ContaService(
     }
 
     private static MinhaContaDto ContaDto(ContaUsuario conta) => new(
-        conta.Nick!, conta.Nick!, conta.NomeExibicao, conta.CriadoEm);
+        conta.Nick!, conta.Nick!, conta.NomeExibicao, conta.CriadoEm,
+        conta.TrocaNomeObrigatoriaEm is not null);
+
+    // Impedimento de moderacao vigente: banida para sempre, suspensa
+    // ate o prazo. Nulo e conta livre para entrar e usar sessao.
+    internal static string? ContaImpedida(
+        ContaUsuario conta, DateTimeOffset agora) =>
+        conta.BanidaEm is not null
+            ? "conta_banida"
+            : conta.SuspensaAte is { } ate && ate > agora
+                ? "conta_suspensa"
+                : null;
+
+    // Denuncia feita ou recebida some quando a conta e apagada ou
+    // recusada: o retrato do comentario nao pode sobrar de uma
+    // conta que nao existe mais.
+    private async Task ApagarDenunciasDaContaAsync(
+        Guid contaId, CancellationToken ct) =>
+        await db.ContasDenuncias
+            .Where(d => d.ContaAlvoId == contaId ||
+                        d.DenuncianteContaId == contaId)
+            .ExecuteDeleteAsync(ct);
 
     private static SessaoContaDto SessaoDto(
         ContaUsuario conta,
@@ -1169,10 +1229,14 @@ public sealed partial class ContaService(
                  s.ExpiraEm > agora, ct);
         if (sessao is null) return (null, null);
         // Pendente de aprovacao nao tem sessao valida, mesmo que uma
-        // linha de sessao exista por algum caminho antigo.
+        // linha de sessao exista por algum caminho antigo. Suspensa
+        // e banida tambem nao, mesmo se alguma sessao escapou da
+        // revogacao da decisao.
         var conta = await db.ContasUsuarios.FirstOrDefaultAsync(
             c => c.Id == sessao.ContaId && c.ApagadaEm == null &&
-                 c.PendenteAprovacaoAte == null, ct);
+                 c.PendenteAprovacaoAte == null &&
+                 c.BanidaEm == null &&
+                 (c.SuspensaAte == null || c.SuspensaAte <= agora), ct);
         return conta is null ? (null, null) : (conta, sessao);
     }
 
