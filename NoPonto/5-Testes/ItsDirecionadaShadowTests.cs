@@ -451,4 +451,85 @@ public sealed class ItsDirecionadaShadowTests
         Assert.Equal(1, estado.PonteSegura!.SemRetorno);
         Assert.Equal(0, estado.PonteSegura.Pendentes);
     }
+
+    [Fact]
+    public async Task EstratosDaPonteSeparamFornecedorIdadeDoSentidoELatencia()
+    {
+        var cliente = new ClienteFake();
+        // Posicao nova da conecta, sentido da zirix com 200s de idade:
+        // a foto nao e coerente em tempo nem fornecedor, e o estrato
+        // precisa mostrar isso em vez de esconder no total.
+        cliente.Respostas.Enqueue(Resposta(
+        [
+            Registro("D86227", "conecta", Agora.AddSeconds(50),
+                lat: -22.8982),
+            Registro("D86227", "zirix", Agora.AddSeconds(-120),
+                sentido: "ida", lat: -22.8990),
+        ]));
+        var servico = Servico(cliente);
+        Sumir(servico);
+        Assert.Equal(1, await servico.ExecutarRodadaAsync(
+            Agora.AddSeconds(80)));
+
+        var pendente = servico.Estado(Agora.AddSeconds(80));
+        var entrada = pendente.PonteEstratos!.Single(x =>
+            x.Escopo == "geral" && x.Dimensao == "fornecedores");
+        Assert.Equal("posicao_conecta_sentido_zirix", entrada.Valor);
+        Assert.Equal(1, entrada.Entradas);
+        Assert.Equal(1, entrada.Pendentes);
+        Assert.Null(entrada.DivergenciaPercentual);
+
+        // Volta no outro sentido 120s depois da consulta.
+        servico.ObservarCiclo(
+            [Posicao(SentidoB, gps: Agora.AddSeconds(200),
+                progresso: 0.45, direction: "1", lat: -22.8982)],
+            Agora.AddSeconds(200));
+        var estado = servico.Estado(Agora.AddSeconds(200));
+        Assert.Equal(1, estado.PonteErradaSentido);
+        foreach (var (dimensao, valor) in new[]
+        {
+            ("tipo", "sumiu"), ("duracao", "61_120"),
+            ("progresso", "0_50"),
+            ("fornecedores", "posicao_conecta_sentido_zirix"),
+            ("idade_sentido", "acima_90"),
+            ("latencia_retorno", "ate_180"),
+        })
+        {
+            var estrato = estado.PonteEstratos!.Single(x =>
+                x.Escopo == "geral" && x.Dimensao == dimensao);
+            Assert.Equal(valor, estrato.Valor);
+            Assert.Equal(1, estrato.Entradas);
+            Assert.Equal(1, estrato.Errada);
+            Assert.Equal(1, estrato.ErradaSentido);
+            Assert.Equal(100.0, estrato.DivergenciaPercentual);
+        }
+        // A ponte entrou no filtro seguro e o estrato segura acompanha.
+        Assert.Contains(estado.PonteEstratos!, x =>
+            x.Escopo == "segura" && x.Dimensao == "idade_sentido"
+            && x.Valor == "acima_90" && x.Errada == 1);
+    }
+
+    [Fact]
+    public async Task EstratoSemRetornoFechaNaExpiracaoDaPonte()
+    {
+        var cliente = new ClienteFake();
+        cliente.Respostas.Enqueue(Resposta(
+            [Registro("D86227", "zirix", Agora.AddSeconds(50),
+                sentido: "ida", lat: -22.8982)]));
+        var servico = Servico(cliente);
+        Sumir(servico);
+        Assert.Equal(1, await servico.ExecutarRodadaAsync(
+            Agora.AddSeconds(80)));
+
+        var estado = servico.Estado(Agora.AddMinutes(20));
+        Assert.Equal(1, estado.PonteSemRetorno);
+        var latencia = estado.PonteEstratos!.Single(x =>
+            x.Escopo == "geral" && x.Dimensao == "latencia_retorno");
+        Assert.Equal("sem_retorno", latencia.Valor);
+        Assert.Equal(1, latencia.Entradas);
+        Assert.Equal(1, latencia.SemRetorno);
+        Assert.Equal(0, latencia.Pendentes);
+        Assert.Null(latencia.DivergenciaPercentual);
+        Assert.Equal(100.0, latencia.SemRetornoPercentual);
+    }
 }

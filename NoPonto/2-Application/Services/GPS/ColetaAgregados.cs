@@ -307,6 +307,22 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
             ["controle_sentido_divergue"] = e.ControleSentidoDivergue,
             ["controle_sentido_ausente"] = e.ControleSentidoAusente,
         };
+        // Estratos de julgamento da ponte: chaves do catalogo fechado
+        // de ItsPonteEstratos, sem linha por evento.
+        foreach (var estrato in e.PonteEstratos ?? [])
+        {
+            void Gravar(string metrica, long valor) =>
+                contadores[ItsPonteEstratos.Chave(estrato.Escopo,
+                    estrato.Dimensao, estrato.Valor, metrica)] = valor;
+            Gravar("entradas", estrato.Entradas);
+            Gravar("correta", estrato.Correta);
+            Gravar("errada", estrato.Errada);
+            Gravar("errada_linha", estrato.ErradaLinha);
+            Gravar("errada_sentido", estrato.ErradaSentido);
+            Gravar("errada_progresso", estrato.ErradaProgresso);
+            Gravar("errada_distancia", estrato.ErradaDistancia);
+            Gravar("sem_retorno", estrato.SemRetorno);
+        }
         foreach (var estrato in e.Estratos)
         {
             var chave = $"estrato_{Sanitizar(estrato.Tipo)}_{Sanitizar(estrato.Faixa)}";

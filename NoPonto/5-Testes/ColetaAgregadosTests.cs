@@ -48,7 +48,14 @@ public sealed class ColetaAgregadosTests
                 ["zirix=ok"] = 18, ["conecta=pending"] = 2,
             },
             PonteSegura: new ItsPonteSeguraEstado(
-                10, 6, 0, 2, 1, 1, 2, 4, 1, 0, 1, 0, 0, 1));
+                10, 6, 0, 2, 1, 1, 2, 4, 1, 0, 1, 0, 0, 1),
+            PonteEstratos:
+            [
+                new ItsPonteEstratoEstado("geral", "duracao", "acima_300",
+                    10, 4, 2, 0, 2, 0, 0, 3),
+                new ItsPonteEstratoEstado("segura", "idade_sentido",
+                    "acima_90", 6, 1, 2, 0, 2, 0, 0, 2),
+            ]);
 
     [Fact]
     public void PrimeiroFlushGravaAcumuladoNoBaldeDaHora()
@@ -84,6 +91,10 @@ public sealed class ColetaAgregadosTests
         Assert.Equal(2, its.Contadores["ponte_segura_recusada_sentido"]);
         Assert.Equal(2, its.Medidores["ponte_segura_pendentes"]);
         Assert.Equal(0, its.Medidores["pausado_fallback"]);
+        Assert.Equal(10, its.Contadores["pe_g_duracao_acima_300_entradas"]);
+        Assert.Equal(2, its.Contadores["pe_g_duracao_acima_300_errada_sentido"]);
+        Assert.Equal(6, its.Contadores["pe_s_idade_sentido_acima_90_entradas"]);
+        Assert.Equal(2, its.Contadores["pe_s_idade_sentido_acima_90_sem_retorno"]);
     }
 
     [Fact]
@@ -200,6 +211,12 @@ public sealed class ColetaAgregadosTests
                     ["estrato_sumiu_61_120_elegiveis"] = 300,
                     ["estrato_sumiu_61_120_consultados"] = 100,
                     ["provider_zirix_ok"] = 180,
+                    ["pe_g_duracao_acima_300_entradas"] = 10,
+                    ["pe_g_duracao_acima_300_correta"] = 4,
+                    ["pe_g_duracao_acima_300_errada"] = 2,
+                    ["pe_g_duracao_acima_300_errada_sentido"] = 2,
+                    ["pe_g_duracao_acima_300_sem_retorno"] = 3,
+                    ["pe_x_fora_do_catalogo_entradas"] = 99,
                 },
                 new Dictionary<string, long> { ["pontes_pendentes"] = 4 }),
         };
@@ -226,6 +243,15 @@ public sealed class ColetaAgregadosTests
             (estrato.Tipo, estrato.Faixa, estrato.Elegiveis,
                 estrato.Consultados));
         Assert.Equal(180, acumulado.ItsDirecionada.ProvidersStatus["zirix=ok"]);
+        var ponteEstrato = Assert.Single(
+            acumulado.ItsDirecionada.PonteEstratos!);
+        Assert.Equal(("geral", "duracao", "acima_300"),
+            (ponteEstrato.Escopo, ponteEstrato.Dimensao, ponteEstrato.Valor));
+        Assert.Equal(6, ponteEstrato.Julgadas);
+        Assert.Equal(9, ponteEstrato.Desfechos);
+        Assert.Equal(1, ponteEstrato.Pendentes);
+        Assert.Equal(33.3, ponteEstrato.DivergenciaPercentual);
+        Assert.Equal(33.3, ponteEstrato.SemRetornoPercentual);
 
         // Sem nada gravado, acumulado e nulo, nunca zero enganoso.
         Assert.Null(ContinuidadeJanelasDto.De(
