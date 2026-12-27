@@ -42,7 +42,7 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
         var result = new List<EventoParadaDto>();
         result.AddRange(await RoadEvents(occurrences, now, ct));
         result.AddRange(await RailEvents(occurrences, now, ct));
-        result.AddRange(BarcasEvents(occurrences, now));
+        result.AddRange(await BarcasEventsAsync(occurrences, now, ct));
         return Order(result);
     }
 
@@ -358,12 +358,25 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
 
     // Barca é modal de grade: na origem, próximas saídas programadas; no
     // destino, próximas chegadas previstas pela duração média. Sempre
-    // rotulado como estimativa da grade, nunca tempo real.
-    private IReadOnlyList<EventoParadaDto> BarcasEvents(StopContext[] stops, DateTimeOffset now)
+    // rotulado como estimativa da grade, nunca tempo real. O estado é
+    // Scheduled e a saída nomeia a estação de destino (última ocorrência
+    // do padrão), para o Radar anunciar "Barca para X" sem inventar GPS;
+    // na chegada o destino fica nulo, porque quem espera já está nele.
+    private async Task<IReadOnlyList<EventoParadaDto>> BarcasEventsAsync(
+        StopContext[] stops, DateTimeOffset now, CancellationToken ct)
     {
+        var barcas = stops.Where(IsBarca).ToArray();
+        if (barcas.Length == 0) return [];
+        var versoes = barcas.Select(x => x.PadraoVersaoId).Distinct().ToArray();
+        var destinos = (await db.OcorrenciasParadasPadroes.AsNoTracking()
+                .Where(x => versoes.Contains(x.PadraoVersaoId))
+                .Select(x => new { x.PadraoVersaoId, x.Ordem, Nome = x.Parada.Nome })
+                .ToArrayAsync(ct))
+            .GroupBy(x => x.PadraoVersaoId)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Ordem).First().Nome);
         var grade = barcasGrade ?? new BarcasGradeService();
         var events = new List<EventoParadaDto>();
-        foreach (var stop in stops.Where(IsBarca))
+        foreach (var stop in barcas)
         {
             var origem = stop.Ordem == 1;
             var viagens = origem
@@ -381,6 +394,9 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
                     BarcasGradeService.Fonte, "horario_programado", null, true, null,
                     origem ? PapeisEstacaoEvento.Origin : PapeisEstacaoEvento.Destination,
                     origem ? ModosProximosVeiculos.Departures : ModosProximosVeiculos.Arrivals,
+                    OperationalStatus: "Scheduled",
+                    DestinationName: origem && destinos.TryGetValue(stop.PadraoVersaoId, out var destino)
+                        ? NonBlank(destino) : null,
                     LineName: stop.NomeLinha));
             }
         }

@@ -138,6 +138,51 @@ public sealed class RadarSelectorTests
     }
 
     [Fact]
+    public void BarcaPelaGradeSemEvidenciaEhElegivelNaJanela()
+    {
+        // Regressão: saída programada em 6 min com Radar ligado não
+        // notificava, porque a qualidade horario_programado não estava
+        // entre as programações aceitas sem evidência em tempo real.
+        var saida = RadarSamples.Now.AddMinutes(6);
+        var barca = Event(0, 360) with
+        {
+            EventId = "barca:BARCA-ARARIBOIA:202611061806:origem",
+            EventType = TiposEventoParada.Departure, Modal = "barca", TipoRota = "barca",
+            CodigoLinha = "BARCA-ARARIBOIA", VehicleId = "estimado:BARCA-ARARIBOIA:202611061806",
+            Source = "grade_programada", Quality = "horario_programado",
+            LastRealtimeEvidenceUtc = null, ScheduledAt = saida, EstimatedAt = saida,
+            OperationalStatus = "Scheduled", DestinationName = "Praça XV",
+            LineName = "Arariboia"
+        };
+        var item = Assert.Single(Select(RadarSamples.Session(), [barca]).Itens);
+        Assert.Equal(saida, item.PrevistoEm);
+        Assert.Equal(360, item.EtaSegundos);
+        Assert.Equal("grade_programada", item.Source);
+        Assert.Equal("horario_programado", item.Quality);
+        Assert.Null(item.EvidenciaEm);
+        Assert.Equal("Praça XV", item.DestinationName);
+        // Fora da janela de antecedência continua fora, como os demais.
+        Assert.Empty(Select(RadarSamples.Session() with { AntecedenciaMinutos = 5 }, [barca]).Itens);
+    }
+
+    [Theory]
+    [InlineData("onibus", "onibus", "grade_programada", "horario_programado")]
+    [InlineData("barca", "barca", "ScheduledEstimated", "horario_programado")]
+    [InlineData("barca", "barca", "grade_programada", "qualidade_desconhecida")]
+    public void ExcecaoDaGradeDaBarcaNaoAbreParaOutroModalOuQualidade(
+        string modal, string tipoRota, string source, string quality)
+    {
+        var evento = Event(0, 360) with
+        {
+            EventType = TiposEventoParada.Departure, Modal = modal, TipoRota = tipoRota,
+            Source = source, Quality = quality, LastRealtimeEvidenceUtc = null,
+            ScheduledAt = RadarSamples.Now.AddMinutes(6),
+            EstimatedAt = RadarSamples.Now.AddMinutes(6)
+        };
+        Assert.Empty(Select(RadarSamples.Session(), [evento]).Itens);
+    }
+
+    [Fact]
     public void FerroviaPropagaIdentidadeEstruturalEEstadoSemDuplicarTransicoes()
     {
         var expectedRun = Guid.NewGuid();

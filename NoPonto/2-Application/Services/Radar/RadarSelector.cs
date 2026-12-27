@@ -43,10 +43,21 @@ public sealed class RadarSelector(IOptions<PhysicalEtaOptions> physical)
                 if (evidence > now || (!estimatedRailRemainsPublished && now - evidence > TimeSpan.FromSeconds(maxAge))) continue;
                 if (!estimatedRailRemainsPublished) freshUntil = Min(freshUntil, evidence.AddSeconds(maxAge));
             }
-            else if (isPhysical || e.ScheduledAt is null || e.Quality is not ("ScheduleOnly" or "ScheduleAnchored")) continue;
+            // Barca é modal de grade: sem evidência em tempo real, a saída
+            // programada (fonte grade_programada, qualidade
+            // horario_programado) é elegível pelo horário da grade, como a
+            // programação ferroviária. Sem isso o Radar ligava na estação e
+            // nunca notificava a barca. A exceção é fechada no modal e no
+            // par fonte/qualidade: outro modal ou qualidade não entra.
+            var isBarcaGrade = IsBarca(e) && e.Source == "grade_programada"
+                && e.Quality == "horario_programado";
+            if (e.LastRealtimeEvidenceUtc is null
+                && (isPhysical || e.ScheduledAt is null
+                    || !(e.Quality is "ScheduleOnly" or "ScheduleAnchored" || isBarcaGrade))) continue;
             if (IsRail(e.Modal) && e.OperationalStatus == "Live" && e.LastRealtimeEvidenceUtc is null) continue;
             // Não estimar velocidade, distância ou saída. Somente instantes/duração do contrato existente.
-            DateTimeOffset? at = e.EstimatedAt ?? e.ScheduledAt;
+            // Na barca vale o horário programado da grade, nunca um estimado.
+            DateTimeOffset? at = isBarcaGrade ? e.ScheduledAt : e.EstimatedAt ?? e.ScheduledAt;
             if (at is null && e.SecondsUntilEvent is >= 0 and <= 900)
                 at = consultadoEm.AddSeconds(e.SecondsUntilEvent.Value);
             if (at is null || at < now || at - now > TimeSpan.FromMinutes(session.AntecedenciaMinutos)) continue;
@@ -94,4 +105,7 @@ public sealed class RadarSelector(IOptions<PhysicalEtaOptions> physical)
     private static DateTimeOffset Min(DateTimeOffset a, DateTimeOffset b) => a < b ? a : b;
     private static bool IsRail(string? modal) => modal?.Contains("trem", StringComparison.OrdinalIgnoreCase) == true
         || modal?.Contains("ferro", StringComparison.OrdinalIgnoreCase) == true;
+    private static bool IsBarca(EventoParadaDto e) =>
+        string.Equals(e.Modal, "barca", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(e.TipoRota, "barca", StringComparison.OrdinalIgnoreCase);
 }

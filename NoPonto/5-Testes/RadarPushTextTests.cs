@@ -30,6 +30,24 @@ public sealed class RadarPushTextTests
     }
 
     [Fact]
+    public void BarcaNomeiaDestinoEGradeSemFingirTempoReal()
+    {
+        var saida = Item("BARCA-ARARIBOIA", 6, type: TiposEventoParada.Departure) with
+        {
+            Modal = "barca", TipoRota = "barca", Source = "grade_programada",
+            Quality = "horario_programado", OperationalStatus = "Scheduled",
+            DestinationName = "Praça XV", LineName = "Arariboia", EvidenciaEm = null
+        };
+        Assert.Equal("Barca para Praça XV sai em 6 min · grade programada", Body(saida));
+
+        var chegada = saida with
+        {
+            TipoEvento = TiposEventoParada.Arrival, DestinationName = null
+        };
+        Assert.Equal("Barca chega em 6 min · grade programada", Body(chegada));
+    }
+
+    [Fact]
     public void UmaLinhaComTresVeiculosResumeOsOutros()
     {
         var line = Guid.NewGuid();

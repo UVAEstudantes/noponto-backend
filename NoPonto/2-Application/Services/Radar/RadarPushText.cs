@@ -39,9 +39,10 @@ internal static class RadarPushText
             return (title, $"Nenhuma chegada prevista nos próximos {session.AntecedenciaMinutos} min");
 
         var entries = candidate.Itens.Select(i => new Entry(i, Minutes(i.PrevistoEm - now))).ToArray();
-        if (entries.Any(e => IsRail(e.Item)))
+        if (entries.Any(e => IsRail(e.Item) || IsBarca(e.Item)))
         {
-            var railSegments = entries.Select(e => IsRail(e.Item) ? RailSegment(e) : LineSegment(e)).ToList();
+            var railSegments = entries.Select(e => IsBarca(e.Item) ? BarcaSegment(e)
+                : IsRail(e.Item) ? RailSegment(e) : LineSegment(e)).ToList();
             if (candidate.LinhasAdicionais > 0)
                 railSegments.Add($"+{candidate.LinhasAdicionais} {(candidate.LinhasAdicionais == 1 ? "linha acompanhada" : "linhas acompanhadas")}");
             else if (candidate.Adicionais > 0)
@@ -107,9 +108,23 @@ internal static class RadarPushText
         return $"{summary}\n{labeled}{more}";
     }
 
-    private static string LineSegment(Entry entry) => IsRail(entry.Item) ? RailSegment(entry) : Departure(entry.Item)
+    private static string LineSegment(Entry entry) => IsBarca(entry.Item) ? BarcaSegment(entry)
+        : IsRail(entry.Item) ? RailSegment(entry) : Departure(entry.Item)
         ? $"{Code(entry.Item)} saída prevista em {entry.Minutes} min"
         : $"{Code(entry.Item)} em {entry.Minutes} min";
+
+    // Barca não tem tempo real: o texto nomeia o destino da saída e diz
+    // que o horário é da grade programada, nunca previsão ao vivo. Na
+    // chegada não nomeia destino, porque quem espera já está nele.
+    private static string BarcaSegment(Entry entry)
+    {
+        var destino = Safe((entry.Item.DestinationName ?? "").Trim(), 40);
+        return Departure(entry.Item)
+            ? destino.Length > 0
+                ? $"Barca para {destino} sai em {entry.Minutes} min · grade programada"
+                : $"Barca sai em {entry.Minutes} min · grade programada"
+            : $"Barca chega em {entry.Minutes} min · grade programada";
+    }
 
     private static string RailSegment(Entry entry)
     {
@@ -126,6 +141,9 @@ internal static class RadarPushText
     private static bool Departure(RadarItemCandidato item) => item.TipoEvento == TiposEventoParada.Departure;
     private static bool IsRail(RadarItemCandidato item) => item.Modal?.Contains("trem", StringComparison.OrdinalIgnoreCase) == true
         || item.Modal?.Contains("ferro", StringComparison.OrdinalIgnoreCase) == true;
+    private static bool IsBarca(RadarItemCandidato item) =>
+        string.Equals(item.Modal, "barca", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(item.TipoRota, "barca", StringComparison.OrdinalIgnoreCase);
     private static string Code(RadarItemCandidato item) => Safe(item.CodigoLinha, 12);
     private static int Minutes(TimeSpan remaining) => (int)Math.Ceiling(remaining.TotalMinutes);
     private static string Safe(string value, int max) => new(value.Where(c => !char.IsControl(c)).Take(max).ToArray());
