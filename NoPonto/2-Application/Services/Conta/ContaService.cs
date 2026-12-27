@@ -16,6 +16,8 @@ public sealed record ResultadoConta(
     FavoritosContaDto? Favoritos = null,
     MeuPerfilPublicoDto? MeuPerfil = null,
     PerfilPublicoDto? PerfilPublico = null,
+    MinhasConquistasDto? MinhasConquistas = null,
+    RaridadesConquistasDto? Raridades = null,
     DateTimeOffset? SuspensaAte = null,
     bool? Disponivel = null,
     bool ConflitoVersao = false,
@@ -894,6 +896,8 @@ public sealed partial class ContaService(
             .ExecuteDeleteAsync(ct);
         await db.ContasAvaliacoes.Where(a => a.ContaId == conta.Id)
             .ExecuteDeleteAsync(ct);
+        await db.ContasConquistas.Where(c => c.ContaId == conta.Id)
+            .ExecuteDeleteAsync(ct);
         await db.ContasCodigosRecuperacao.Where(c => c.ContaId == conta.Id)
             .ExecuteDeleteAsync(ct);
         await ApagarDenunciasDaContaAsync(conta.Id, ct);
@@ -960,6 +964,8 @@ public sealed partial class ContaService(
         conta.AvatarTipo = "iniciais";
         conta.AvatarCor = null;
         conta.AvatarOpcao = null;
+        conta.BannerPerfil = BannerPadrao;
+        conta.CorBannerPerfil = CorBannerPadrao;
         conta.AvaliacoesBloqueadasEm = null;
         conta.TrocaNomeObrigatoriaEm = null;
         conta.SuspensaAte = null;
@@ -1108,6 +1114,8 @@ public sealed partial class ContaService(
         await db.ContasFavoritos.Where(f => f.ContaId == conta.Id)
             .ExecuteDeleteAsync(ct);
         await db.ContasAvaliacoes.Where(a => a.ContaId == conta.Id)
+            .ExecuteDeleteAsync(ct);
+        await db.ContasConquistas.Where(c => c.ContaId == conta.Id)
             .ExecuteDeleteAsync(ct);
         await db.ContasCodigosRecuperacao.Where(c => c.ContaId == conta.Id)
             .ExecuteDeleteAsync(ct);

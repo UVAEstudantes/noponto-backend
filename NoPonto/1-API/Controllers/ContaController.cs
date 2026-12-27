@@ -175,6 +175,40 @@ public sealed class ContaController(ContaService contas) : ControllerBase
         return resultado.MeuPerfil is { } perfil ? Ok(perfil) : Erro(resultado);
     }
 
+    // Conquistas da propria conta: desbloqueadas, destaque, XP e
+    // nivel calculados no servidor, banner e cor do banner.
+    [HttpGet("conquistas")]
+    [ProducesResponseType<MinhasConquistasDto>(200)]
+    [ProducesResponseType(401)]
+    public async Task<ActionResult<MinhasConquistasDto>> Conquistas(
+        CancellationToken ct)
+    {
+        var resultado = await contas.MinhasConquistasAsync(Token(), ct);
+        return resultado.MinhasConquistas is { } conquistas
+            ? Ok(conquistas)
+            : Erro(resultado);
+    }
+
+    // Sincroniza o estado local do aparelho com a conta, por
+    // uniao: conquista guardada nunca sai. Devolve o estado
+    // completo ja unido para o app adotar sem perder progresso.
+    [HttpPut("conquistas")]
+    [ProducesResponseType<MinhasConquistasDto>(200)]
+    [ProducesResponseType(400)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(429)]
+    public async Task<ActionResult<MinhasConquistasDto>>
+        SincronizarConquistas(
+            [FromBody] SincronizarConquistasRequest pedido,
+            CancellationToken ct)
+    {
+        var resultado = await contas.SincronizarConquistasAsync(
+            Token(), pedido, ct);
+        return resultado.MinhasConquistas is { } conquistas
+            ? Ok(conquistas)
+            : Erro(resultado);
+    }
+
     [HttpGet("favoritos")]
     [ProducesResponseType<FavoritosContaDto>(200)]
     [ProducesResponseType(401)]

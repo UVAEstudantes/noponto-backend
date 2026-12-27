@@ -15,7 +15,12 @@ namespace NoPonto.Application.DTOs.Conta;
 public sealed record SalvarPerfilPublicoRequest(
     bool Publico, string? NomePerfil, string? Instagram,
     string? AvatarTipo, string? AvatarCor, string? AvatarOpcao,
-    bool? MostrarFavoritosPublico = null);
+    bool? MostrarFavoritosPublico = null,
+    // Banner e cor do banner do cabecalho: nulo mantem o
+    // guardado, para app antigo nao resetar a escolha. Ids
+    // fechados: banner baia/ceu/busao/trilhos/farol, cor
+    // dourado/azul/verde/turquesa/roxo/coral.
+    string? Banner = null, string? CorBanner = null);
 
 // Perfil como a propria conta ve e edita, publico ou privado.
 // TrocaNomeObrigatoria avisa que a moderacao mandou trocar o nome
@@ -24,7 +29,8 @@ public sealed record MeuPerfilPublicoDto(
     bool Publico, string? NomeExibicao, string? NomePerfil,
     string? Instagram, string AvatarTipo, string AvatarCor,
     string? AvatarOpcao, bool TrocaNomeObrigatoria,
-    bool MostrarFavoritosPublico);
+    bool MostrarFavoritosPublico,
+    string Banner, string CorBanner);
 
 // Favorito como aparece no perfil publico de outra pessoa: so o
 // que identifica a linha ou parada na tela (tipo do alvo, codigo,
@@ -42,4 +48,7 @@ public sealed record PerfilPublicoDto(
     string NomeExibicao, string NomePerfil, string? Instagram,
     string AvatarTipo, string AvatarCor, string? AvatarOpcao,
     string MembroDesdeMesAno, int Avaliacoes,
-    IReadOnlyList<FavoritoPublicoDto> Favoritos);
+    IReadOnlyList<FavoritoPublicoDto> Favoritos,
+    // Conquistas reais da conta (desbloqueadas, destaque, XP,
+    // nivel, banner e cor), so porque o perfil esta publico.
+    ConquistasPublicasDto Conquistas);

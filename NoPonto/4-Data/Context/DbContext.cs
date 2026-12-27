@@ -19,6 +19,7 @@ public class TransporteDbContext : DbContext
     public DbSet<ContaFavorito> ContasFavoritos => Set<ContaFavorito>();
     public DbSet<ContaAvaliacao> ContasAvaliacoes => Set<ContaAvaliacao>();
     public DbSet<ContaDenuncia> ContasDenuncias => Set<ContaDenuncia>();
+    public DbSet<ContaConquista> ContasConquistas => Set<ContaConquista>();
 
     public TransporteDbContext(
         DbContextOptions<TransporteDbContext> options
@@ -80,6 +81,7 @@ public class TransporteDbContext : DbContext
         modelBuilder.ApplyConfiguration(new NoPonto.Data.ContaFavoritoMapping());
         modelBuilder.ApplyConfiguration(new NoPonto.Data.ContaAvaliacaoMapping());
         modelBuilder.ApplyConfiguration(new NoPonto.Data.ContaDenunciaMapping());
+        modelBuilder.ApplyConfiguration(new NoPonto.Data.ContaConquistaMapping());
         ConfigurarEstruturaTransporteV21(modelBuilder);
         ConfigurarRailSchedule(modelBuilder);
         ConfigurarAuditoriaAdminEstrutura(modelBuilder);

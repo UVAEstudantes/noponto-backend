@@ -519,6 +519,39 @@ namespace NoPonto.Migrations
                     b.ToTable("ContasCodigosRecuperacao", (string)null);
                 });
 
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaConquista", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ConquistaId")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<Guid>("ContaId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("DesbloqueadaEm")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("DestaqueOrdem")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConquistaId");
+
+                    b.HasIndex("ContaId", "ConquistaId")
+                        .IsUnique();
+
+                    b.ToTable("ContasConquistas", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_ContasConquistas_DestaqueOrdem", "\"DestaqueOrdem\" IS NULL OR (\"DestaqueOrdem\" >= 0 AND \"DestaqueOrdem\" <= 2)");
+                        });
+                });
+
             modelBuilder.Entity("NoPonto.Domain.Entities.ContaDenuncia", b =>
                 {
                     b.Property<Guid>("Id")
@@ -743,6 +776,20 @@ namespace NoPonto.Migrations
                     b.Property<DateTimeOffset?>("BanidaEm")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("BannerPerfil")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("baia");
+
+                    b.Property<string>("CorBannerPerfil")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)")
+                        .HasDefaultValue("dourado");
+
                     b.Property<DateTimeOffset>("CriadoEm")
                         .HasColumnType("timestamp with time zone");
 
@@ -824,6 +871,10 @@ namespace NoPonto.Migrations
                             t.HasCheckConstraint("CK_ContasUsuarios_AvatarOpcao", "\"AvatarOpcao\" IS NULL OR \"AvatarOpcao\" IN ('onibus','vlt','trem','barca','ponto')");
 
                             t.HasCheckConstraint("CK_ContasUsuarios_AvatarTipo", "\"AvatarTipo\" IN ('iniciais','opcao')");
+
+                            t.HasCheckConstraint("CK_ContasUsuarios_BannerPerfil", "\"BannerPerfil\" IN ('baia','ceu','busao','trilhos','farol')");
+
+                            t.HasCheckConstraint("CK_ContasUsuarios_CorBannerPerfil", "\"CorBannerPerfil\" IN ('dourado','azul','verde','turquesa','roxo','coral')");
 
                             t.HasCheckConstraint("CK_ContasUsuarios_PerfilPublico", "\"PerfilPublico\" = FALSE OR \"NomePerfil\" IS NOT NULL");
                         });
@@ -3209,6 +3260,15 @@ namespace NoPonto.Migrations
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.ContaCodigoRecuperacao", b =>
+                {
+                    b.HasOne("NoPonto.Domain.Entities.ContaUsuario", null)
+                        .WithMany()
+                        .HasForeignKey("ContaId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("NoPonto.Domain.Entities.ContaConquista", b =>
                 {
                     b.HasOne("NoPonto.Domain.Entities.ContaUsuario", null)
                         .WithMany()
