@@ -189,7 +189,7 @@ public sealed class DenunciasPerfilTests
         Assert.Equal(
             ["NomeExibicao", "NomePerfil", "Instagram", "AvatarTipo",
              "AvatarCor", "AvatarOpcao", "MembroDesdeMesAno",
-             "Avaliacoes", "Favoritos"],
+             "Avaliacoes", "Favoritos", "Conquistas"],
             Campos(typeof(PerfilPublicoDto)));
         // Favorito publico so identifica a linha ou parada na tela:
         // sem AlvoId da sincronizacao, ordem nem datas.
