@@ -28,6 +28,11 @@ public sealed class ContaUsuarioMapping : IEntityTypeConfiguration<ContaUsuario>
                 "(\"AvatarTipo\" = 'opcao') = (\"AvatarOpcao\" IS NOT NULL)");
             t.HasCheckConstraint("CK_ContasUsuarios_PerfilPublico",
                 "\"PerfilPublico\" = FALSE OR \"NomePerfil\" IS NOT NULL");
+            t.HasCheckConstraint("CK_ContasUsuarios_BannerPerfil",
+                "\"BannerPerfil\" IN ('baia','ceu','busao','trilhos','farol')");
+            t.HasCheckConstraint("CK_ContasUsuarios_CorBannerPerfil",
+                "\"CorBannerPerfil\" IN " +
+                "('dourado','azul','verde','turquesa','roxo','coral')");
         });
         e.Property(x => x.PerfilPublico).HasDefaultValue(false);
         e.Property(x => x.MostrarFavoritosPublico).HasDefaultValue(false);
@@ -37,6 +42,10 @@ public sealed class ContaUsuarioMapping : IEntityTypeConfiguration<ContaUsuario>
             .HasDefaultValue("iniciais");
         e.Property(x => x.AvatarCor).HasMaxLength(7);
         e.Property(x => x.AvatarOpcao).HasMaxLength(10);
+        e.Property(x => x.BannerPerfil).HasMaxLength(10).IsRequired()
+            .HasDefaultValue("baia");
+        e.Property(x => x.CorBannerPerfil).HasMaxLength(10).IsRequired()
+            .HasDefaultValue("dourado");
         e.HasIndex(x => x.SuspensaAte);
         // Unicidade so entre contas vivas; conta apagada e anonima e
         // nao segura o nick (quem segura e NickReservado).
@@ -201,5 +210,27 @@ public sealed class ContaDenunciaMapping
         e.HasOne<ContaAvaliacao>().WithMany()
             .HasForeignKey(x => x.AvaliacaoId)
             .OnDelete(DeleteBehavior.SetNull);
+    }
+}
+
+public sealed class ContaConquistaMapping
+    : IEntityTypeConfiguration<ContaConquista>
+{
+    public void Configure(EntityTypeBuilder<ContaConquista> e)
+    {
+        e.ToTable("ContasConquistas", t => t.HasCheckConstraint(
+            "CK_ContasConquistas_DestaqueOrdem",
+            "\"DestaqueOrdem\" IS NULL OR " +
+            "(\"DestaqueOrdem\" >= 0 AND \"DestaqueOrdem\" <= 2)"));
+        e.HasKey(x => x.Id);
+        e.Property(x => x.ConquistaId).HasMaxLength(60).IsRequired();
+        // Uma linha por conta e conquista: sincronizar de novo, de
+        // outro aparelho, nao duplica nem perde o desbloqueio.
+        e.HasIndex(x => new { x.ContaId, x.ConquistaId }).IsUnique();
+        // Raridade conta contas por conquista.
+        e.HasIndex(x => x.ConquistaId);
+        e.HasOne<ContaUsuario>().WithMany()
+            .HasForeignKey(x => x.ContaId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

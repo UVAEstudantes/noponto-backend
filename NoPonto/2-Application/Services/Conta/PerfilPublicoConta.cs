@@ -35,7 +35,8 @@ public sealed partial class ContaService
     public sealed record PerfilValidado(
         bool Publico, string? NomePerfil, string? Instagram,
         string AvatarTipo, string? AvatarCor, string? AvatarOpcao,
-        bool? MostrarFavoritosPublico);
+        bool? MostrarFavoritosPublico,
+        string? Banner, string? CorBanner);
 
     // Nome de perfil e texto de exibicao, nao e unico: letras com
     // acento, numeros, espaco, ponto, hifen e sublinhado, de 2 a 40
@@ -101,12 +102,25 @@ public sealed partial class ContaService
         if (avatarCor.Length > 0 && !AvatarCorValida().IsMatch(avatarCor))
             erros.Add("avatarCor deve ser hexadecimal no formato #RRGGBB.");
 
+        // Banner e cor: nulo mantem o guardado; enviado precisa
+        // ser id do catalogo fechado, igual na sincronizacao de
+        // conquistas.
+        var banner = NormalizarEscolha(pedido.Banner);
+        if (banner is not null && !BannersPerfil.Contains(banner))
+            erros.Add(
+                "banner deve ser baia, ceu, busao, trilhos ou farol.");
+        var corBanner = NormalizarEscolha(pedido.CorBanner);
+        if (corBanner is not null &&
+            !CoresBannerPerfil.Contains(corBanner))
+            erros.Add("corBanner deve ser dourado, azul, verde, " +
+                      "turquesa, roxo ou coral.");
+
         if (erros.Count == 0)
             validado = new PerfilValidado(
                 pedido.Publico, nomePerfil, instagram, avatarTipo,
                 avatarCor.Length == 0 ? null : avatarCor,
                 avatarOpcao.Length == 0 ? null : avatarOpcao,
-                pedido.MostrarFavoritosPublico);
+                pedido.MostrarFavoritosPublico, banner, corBanner);
         return erros;
     }
 
@@ -168,6 +182,10 @@ public sealed partial class ContaService
         // o campo nao desliga os favoritos publicos sem querer.
         if (validado.MostrarFavoritosPublico is { } mostrarFavoritos)
             conta.MostrarFavoritosPublico = mostrarFavoritos;
+        if (validado.Banner is { } banner)
+            conta.BannerPerfil = banner;
+        if (validado.CorBanner is { } corBanner)
+            conta.CorBannerPerfil = corBanner;
         await db.SaveChangesAsync(ct);
         return new(MeuPerfil: MeuPerfilDto(conta));
     }
@@ -208,11 +226,15 @@ public sealed partial class ContaService
                         f.TipoAlvo, f.Codigo, f.Modal, f.Nome))
                     .ToListAsync(ct)
                 : [];
+        // Conquistas, XP, nivel, banner e destaque reais da conta:
+        // a consulta acima ja garante perfil publico de conta
+        // ativa, entao nada disso vaza de perfil privado.
+        var conquistas = await ConquistasPublicasAsync(conta, ct);
         return new(PerfilPublico: new PerfilPublicoDto(
             conta.NomeExibicao!, conta.NomePerfil!, conta.Instagram,
             conta.AvatarTipo, AvatarCorEfetiva(conta), conta.AvatarOpcao,
             AvaliacoesConta.MesAno(conta.CriadoEm), avaliacoes,
-            favoritos));
+            favoritos, conquistas));
     }
 
     // Favorito publico exige as duas escolhas: perfil publico
@@ -225,5 +247,6 @@ public sealed partial class ContaService
         new(conta.PerfilPublico, conta.NomeExibicao, conta.NomePerfil,
             conta.Instagram, conta.AvatarTipo, AvatarCorEfetiva(conta),
             conta.AvatarOpcao, conta.TrocaNomeObrigatoriaEm is not null,
-            conta.MostrarFavoritosPublico);
+            conta.MostrarFavoritosPublico,
+            conta.BannerPerfil, conta.CorBannerPerfil);
 }

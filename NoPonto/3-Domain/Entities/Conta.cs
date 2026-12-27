@@ -47,6 +47,13 @@ public sealed class ContaUsuario
     public string AvatarTipo { get; set; } = "iniciais";
     public string? AvatarCor { get; set; }
     public string? AvatarOpcao { get; set; }
+    // Banner do cabecalho do perfil e cor dele, ids fechados do
+    // catalogo do app (arte baia/ceu/busao/trilhos/farol, cor
+    // dourado/azul/verde/turquesa/roxo/coral). Nascem no padrao que
+    // o app ja mostrava sem servidor; so aparecem para outras
+    // pessoas com o perfil publico ligado.
+    public string BannerPerfil { get; set; } = "baia";
+    public string CorBannerPerfil { get; set; } = "dourado";
     // Moderacao vinda de denuncia decidida pela administracao.
     // Troca de nome obrigatoria bloqueia avaliar ate a pessoa trocar
     // o nome de exibicao. SuspensaAte no futuro e BanidaEm preenchido
@@ -166,4 +173,20 @@ public sealed class ContaDenuncia
     public string? ObservacaoDecisao { get; set; }
     public DateTimeOffset CriadoEm { get; set; }
     public DateTimeOffset? DecididoEm { get; set; }
+}
+
+// Conquista desbloqueada de uma conta, uma linha por conquista do
+// catalogo fechado do app. DesbloqueadaEm e quando o servidor
+// registrou (a sincronizacao do estado local nao traz a data
+// original do aparelho). DestaqueOrdem 0..2 marca os ate 3
+// trofeus em destaque no perfil, na ordem escolhida; nulo e fora
+// do destaque. XP e nivel nao moram aqui: sao calculados do
+// catalogo, para nao divergirem das conquistas guardadas.
+public sealed class ContaConquista
+{
+    public Guid Id { get; set; }
+    public Guid ContaId { get; set; }
+    public string ConquistaId { get; set; } = "";
+    public int? DestaqueOrdem { get; set; }
+    public DateTimeOffset DesbloqueadaEm { get; set; }
 }
