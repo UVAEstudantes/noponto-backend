@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using NoPonto.Application.Conta;
 using NoPonto.Application.DTOs.Conta;
 using NoPonto.Domain.Entities;
