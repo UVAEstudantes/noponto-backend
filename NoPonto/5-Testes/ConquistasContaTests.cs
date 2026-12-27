@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using NoPonto.Application.Conta;
 using NoPonto.Application.DTOs.Conta;
 using NoPonto.Domain.Entities;
@@ -191,7 +192,10 @@ public sealed class ConquistasContaTests
     public void ModeloConquistasTemUnicidadeEDestaqueLimitado()
     {
         using var db = BancoSemAbrir();
-        var conquista = db.Model.FindEntityType(typeof(ContaConquista))!;
+        // Checks so existem no modelo de design-time; o modelo de
+        // runtime otimizado recusa GetCheckConstraints.
+        var modelo = db.GetService<IDesignTimeModel>().Model;
+        var conquista = modelo.FindEntityType(typeof(ContaConquista))!;
         Assert.Equal("ContasConquistas", conquista.GetTableName());
         Assert.Contains(conquista.GetIndexes(), indice =>
             indice.IsUnique &&
@@ -200,7 +204,7 @@ public sealed class ConquistasContaTests
         Assert.Contains(conquista.GetCheckConstraints(), check =>
             check.Name == "CK_ContasConquistas_DestaqueOrdem");
 
-        var conta = db.Model.FindEntityType(typeof(ContaUsuario))!;
+        var conta = modelo.FindEntityType(typeof(ContaUsuario))!;
         Assert.Equal("baia", conta.FindProperty(
             nameof(ContaUsuario.BannerPerfil))!.GetDefaultValue());
         Assert.Equal("dourado", conta.FindProperty(
