@@ -374,7 +374,14 @@ public sealed class GtfsRealtimeGpsTests(ITestOutputHelper output)
         Assert.Equal("BRT-00123", observation.VehicleId);
         Assert.Equal("brt", GpsObservationMapper.ToPosition(observation,"BRT").TipoRota);
         f.Entity[0].Vehicle.Position.ClearSpeed();
-        Assert.Empty((await Source(f, lookup, GpsModalNames.Brt).ReadAsync(default)).Observations);
+        // Velocidade ausente nao descarta a posicao: fica com
+        // qualidade menor e fora do ETA.
+        var semVelocidade = Assert.Single(
+            (await Source(f, lookup, GpsModalNames.Brt).ReadAsync(default)).Observations);
+        Assert.Equal("BRT-00123", semVelocidade.VehicleId);
+        Assert.False(semVelocidade.SpeedReliable);
+        Assert.Equal(0, semVelocidade.SpeedKmh);
+        Assert.Equal("ausente", semVelocidade.Quality?.SpeedSource);
     }
 
     [Theory]

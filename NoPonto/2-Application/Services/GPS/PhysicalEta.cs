@@ -31,6 +31,7 @@ internal static class PhysicalEta
             || (p.Status == StatusVeiculo.SemSinal && !p.PhysicalEtaRecentActiveCapture)
             || p.EtaConfianca != Prefix + "estimativa_fisica"
             || p.TopologiaPadrao is not ("LINEAR" or "CIRCULAR")
+            || !p.VelocidadeConfiavel
             || !double.IsFinite(p.Velocidade) || p.Velocidade is < 1 or > 160
             || p.PosicaoNaRota is not { } pos || !double.IsFinite(pos) || pos is < 0 or >= 1
             || p.LinhaId is null || p.LinhaId == Guid.Empty || p.SentidoId is null || p.SentidoId == Guid.Empty
@@ -108,7 +109,8 @@ internal static class PhysicalEta
             return PhysicalEtaReason.distance_invalid;
         if (p.ComprimentoRotaMetros is not { } length || !double.IsFinite(length) || length <= 0 || distance > length)
             return PhysicalEtaReason.route_length_invalid;
-        if (!double.IsFinite(p.Velocidade) || p.Velocidade is < 1 or > 160) return PhysicalEtaReason.speed_invalid;
+        if (!p.VelocidadeConfiavel
+            || !double.IsFinite(p.Velocidade) || p.Velocidade is < 1 or > 160) return PhysicalEtaReason.speed_invalid;
         return PhysicalEtaReason.available;
     }
 }

@@ -310,7 +310,8 @@ public sealed class ParadaService : IParadaService
                 paradaNome.Trim(),
                 StringComparison.OrdinalIgnoreCase))
         {
-            if (veiculo.EtaProximaParadaSegundos.HasValue)
+            if (veiculo.VelocidadeConfiavel
+                && veiculo.EtaProximaParadaSegundos.HasValue)
                 return veiculo.EtaProximaParadaSegundos.Value;
 
             if (veiculo.DistanciaProximaParadaMetros.HasValue)
@@ -325,6 +326,8 @@ public sealed class ParadaService : IParadaService
 
     private static double? EstimarEtaSegundos(double distanciaMetros, PosicaoVeiculoDto veiculo)
     {
+        // Posicao mantida sem velocidade confiavel fica fora do ETA.
+        if (!veiculo.VelocidadeConfiavel) return null;
         var velocidadeKmh = veiculo.VelocidadeMedia ?? veiculo.Velocidade;
         if (velocidadeKmh <= 0)
             return null;

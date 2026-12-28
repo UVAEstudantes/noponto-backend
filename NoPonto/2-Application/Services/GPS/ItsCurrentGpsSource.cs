@@ -233,7 +233,8 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
         if (mapped is null) { rejection = "payload"; return null; }
         if (mapped.Provider is not ("ZIRIX" or "CONECTA")) { rejection = "provider"; return null; }
         if (mapped.VehicleId.Length > 64 || mapped.VehicleId.Any(char.IsControl)) { rejection = "identity"; return null; }
-        if (!double.IsFinite(mapped.SpeedKmh) || mapped.SpeedKmh < 0) { rejection = "speed"; return null; }
+        // Velocidade ausente/implausivel ja vem zerada e marcada como
+        // nao confiavel do Map: posicao fica, fora do ETA.
         return mapped with
         {
             VehicleId = mapped.VehicleId.ToUpperInvariant(), OriginalVehicleId = raw.IdVeiculo,

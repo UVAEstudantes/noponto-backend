@@ -304,6 +304,9 @@ public sealed class EventosParadaService(TransporteDbContext db, IVeiculosLinhaR
 
     internal static double? EstimateRoadSeconds(PosicaoVeiculoDto position, StopContext stop, double remaining)
     {
+        // Posicao mantida sem velocidade confiavel fica fora do ETA,
+        // inclusive do fallback de velocidade nominal.
+        if (!position.VelocidadeConfiavel) return null;
         if (position.ProximaOcorrenciaParadaPadraoId == stop.Id && position.EtaProximaParadaSegundos is >= 0)
             return position.EtaProximaParadaSegundos;
         var speed = position.VelocidadeMedia is > 2 ? position.VelocidadeMedia : position.Velocidade is > 2 ? position.Velocidade : 15;

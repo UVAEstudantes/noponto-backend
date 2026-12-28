@@ -37,6 +37,10 @@ public sealed record GpsObservation
     public required double Longitude { get; init; }
     public required DateTimeOffset GpsTimestamp { get; init; }
     public double SpeedKmh { get; init; }
+    // Falso quando a fonte nao trouxe velocidade ou trouxe valor
+    // implausivel: a posicao continua valendo, mas SpeedKmh vai zerada
+    // e nao pode alimentar ETA nem dead-reckoning.
+    public bool SpeedReliable { get; init; } = true;
     public double? Bearing { get; init; }
     public string? ServiceCode { get; init; }
     public string? RouteId { get; init; }
@@ -205,6 +209,7 @@ internal static class GpsObservationMapper
         Longitude = position.Longitude,
         GpsTimestamp = position.TimestampGps,
         SpeedKmh = position.Velocidade,
+        SpeedReliable = position.VelocidadeConfiavel,
         Bearing = position.Bearing,
         ServiceCode = position.CodigoLinha,
         Source = source,
@@ -224,6 +229,7 @@ internal static class GpsObservationMapper
         Latitude = observation.Latitude,
         Longitude = observation.Longitude,
         Velocidade = observation.SpeedKmh,
+        VelocidadeConfiavel = observation.SpeedReliable,
         Bearing = observation.Bearing,
         TimestampGps = observation.GpsTimestamp,
         TimestampServidor = observation.SourceServerTimestamp ?? observation.GpsTimestamp,

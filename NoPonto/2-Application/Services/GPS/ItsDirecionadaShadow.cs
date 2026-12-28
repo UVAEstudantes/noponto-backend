@@ -109,7 +109,9 @@ public sealed record ItsDirecionadaShadowEstado(
     // Subgrupo seguro da ponte (ItsPonteFiltroSeguro), aditivo.
     ItsPonteSeguraEstado? PonteSegura = null,
     // Estratos de julgamento da ponte geral e segura, aditivo.
-    IReadOnlyList<ItsPonteEstratoEstado>? PonteEstratos = null);
+    IReadOnlyList<ItsPonteEstratoEstado>? PonteEstratos = null,
+    // Regra congelada da ponte (ItsPonteRegraCongelada), aditivo.
+    ItsPonteCongeladaEstado? PonteCongelada = null);
 
 public sealed class ItsDirecionadaShadowService(
     ItsDirecionadaShadowOptions options,
@@ -129,6 +131,7 @@ public sealed class ItsDirecionadaShadowService(
         public DateTimeOffset GpsItsEm;
         public DateTimeOffset ConsultadaEm;
         public bool Segura;
+        public bool Congelada;
         public required ItsPonteFaixas Faixas;
     }
 
@@ -208,6 +211,13 @@ public sealed class ItsDirecionadaShadowService(
     private long _seguraCorreta, _seguraErrada, _seguraErradaLinha;
     private long _seguraErradaSentido, _seguraErradaProgresso;
     private long _seguraErradaDistancia, _seguraSemRetorno;
+    private long _congeladaAvaliadas, _congeladas;
+    private long _congeladaRecusadaAusencia, _congeladaRecusadaLinha;
+    private long _congeladaRecusadaSentido, _congeladaRecusadaProgresso;
+    private long _congeladaRecusadaGps;
+    private long _congeladaCorreta, _congeladaErrada, _congeladaErradaLinha;
+    private long _congeladaErradaSentido, _congeladaErradaProgresso;
+    private long _congeladaErradaDistancia, _congeladaSemRetorno;
     private readonly ItsPonteEstratosContadores _ponteEstratos = new();
 
     public bool Ativo => options.Enabled && options.Valid()
@@ -311,6 +321,7 @@ public sealed class ItsDirecionadaShadowService(
         {
             _ponteSemRetorno++;
             if (ponte.Segura) _seguraSemRetorno++;
+            if (ponte.Congelada) _congeladaSemRetorno++;
             _ponteEstratos.RegistrarDesfecho(ponte.Faixas, ponte.Segura,
                 null, false, false, false, false, false);
             return;
@@ -352,13 +363,22 @@ public sealed class ItsDirecionadaShadowService(
             Math.Max(0, (agora - ponte.ConsultadaEm).TotalSeconds),
             errada, erradaLinha, erradaSentido, erradaProgresso,
             erradaDistancia);
-        if (!ponte.Segura) return;
-        if (erradaLinha) _seguraErradaLinha++;
-        if (erradaSentido) _seguraErradaSentido++;
-        if (erradaProgresso) _seguraErradaProgresso++;
-        if (erradaDistancia) _seguraErradaDistancia++;
-        if (errada) _seguraErrada++;
-        else _seguraCorreta++;
+        if (ponte.Segura)
+        {
+            if (erradaLinha) _seguraErradaLinha++;
+            if (erradaSentido) _seguraErradaSentido++;
+            if (erradaProgresso) _seguraErradaProgresso++;
+            if (erradaDistancia) _seguraErradaDistancia++;
+            if (errada) _seguraErrada++;
+            else _seguraCorreta++;
+        }
+        if (!ponte.Congelada) return;
+        if (erradaLinha) _congeladaErradaLinha++;
+        if (erradaSentido) _congeladaErradaSentido++;
+        if (erradaProgresso) _congeladaErradaProgresso++;
+        if (erradaDistancia) _congeladaErradaDistancia++;
+        if (errada) _congeladaErrada++;
+        else _congeladaCorreta++;
     }
 
     private void ContarElegiveis(DateTimeOffset agora)
@@ -408,6 +428,7 @@ public sealed class ItsDirecionadaShadowService(
                 veiculo.PontePendente = null;
                 _ponteSemRetorno++;
                 if (ponte.Segura) _seguraSemRetorno++;
+                if (ponte.Congelada) _congeladaSemRetorno++;
                 _ponteEstratos.RegistrarDesfecho(ponte.Faixas, ponte.Segura,
                     null, false, false, false, false, false);
             }
@@ -560,6 +581,33 @@ public sealed class ItsDirecionadaShadowService(
                     _seguraRecusadaProgresso++; break;
                 case ItsPonteRecusa.Gps: _seguraRecusadaGps++; break;
             }
+            // Regra congelada avaliada na mesma consulta, com os
+            // limiares fixos de ItsPonteRegraCongelada. So contagem:
+            // a ponte continua nao publicada como todas as outras.
+            var recusaCongelada = ItsPonteRegraCongelada.Avaliar(
+                new ItsPonteCongeladaCandidata(
+                    candidato.EpisodioDesde is { } episodioDesde
+                        ? Math.Max(0, (agora - episodioDesde).TotalSeconds)
+                        : 0,
+                    candidato.Linha, achado.ServicoMapeado,
+                    candidato.DirectionTexto, candidato.SentidoId is not null,
+                    achado.SentidoZirix, candidato.Progresso,
+                    achado.GpsEm, agora));
+            _congeladaAvaliadas++;
+            switch (recusaCongelada)
+            {
+                case ItsPonteCongeladaRecusa.Nenhuma: _congeladas++; break;
+                case ItsPonteCongeladaRecusa.Ausencia:
+                    _congeladaRecusadaAusencia++; break;
+                case ItsPonteCongeladaRecusa.Linha:
+                    _congeladaRecusadaLinha++; break;
+                case ItsPonteCongeladaRecusa.Sentido:
+                    _congeladaRecusadaSentido++; break;
+                case ItsPonteCongeladaRecusa.Progresso:
+                    _congeladaRecusadaProgresso++; break;
+                case ItsPonteCongeladaRecusa.Gps:
+                    _congeladaRecusadaGps++; break;
+            }
             var faixas = ItsPonteEstratos.Classificar(
                 candidato.Tipo,
                 candidato.EpisodioDesde is { } desde
@@ -580,6 +628,7 @@ public sealed class ItsDirecionadaShadowService(
                 GpsItsEm = achado.GpsEm,
                 ConsultadaEm = agora,
                 Segura = recusa == ItsPonteRecusa.Nenhuma,
+                Congelada = recusaCongelada == ItsPonteCongeladaRecusa.Nenhuma,
                 Faixas = faixas,
             };
         }
@@ -848,14 +897,10 @@ public sealed class ItsDirecionadaShadowService(
         }
     }
 
-    // Na ITS a 884 aparece como SN884; sem o mapa ela pareceria outra linha.
+    // Mesmo mapa exato do operacional (SN884 vira 884, sem remover
+    // prefixo generico).
     internal static string? MapearServico(string? servico) =>
-        servico?.Trim().ToUpperInvariant() switch
-        {
-            null or "" => null,
-            "SN884" => "884",
-            var valor => valor,
-        };
+        ItsServicoCodigo.Mapear(servico);
 
     internal static string? SentidoTexto(string? sentido) =>
         sentido?.Trim().ToLowerInvariant() switch
@@ -944,7 +989,18 @@ public sealed class ItsDirecionadaShadowService(
                     _seguraCorreta, _seguraErrada, _seguraErradaLinha,
                     _seguraErradaSentido, _seguraErradaProgresso,
                     _seguraErradaDistancia, _seguraSemRetorno),
-                _ponteEstratos.Estado());
+                _ponteEstratos.Estado(),
+                new ItsPonteCongeladaEstado(
+                    _congeladaAvaliadas, _congeladas,
+                    _congeladaRecusadaAusencia, _congeladaRecusadaLinha,
+                    _congeladaRecusadaSentido, _congeladaRecusadaProgresso,
+                    _congeladaRecusadaGps,
+                    _veiculos.Values.Count(
+                        x => x.PontePendente is { Congelada: true }),
+                    _congeladaCorreta, _congeladaErrada,
+                    _congeladaErradaLinha, _congeladaErradaSentido,
+                    _congeladaErradaProgresso, _congeladaErradaDistancia,
+                    _congeladaSemRetorno));
         }
     }
 }

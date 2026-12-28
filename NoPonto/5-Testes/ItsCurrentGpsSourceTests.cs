@@ -107,7 +107,6 @@ public sealed partial class ItsCurrentGpsSourceTests
     [InlineData("future")] [InlineData("stale")] [InlineData("missing_time")]
     [InlineData("ambiguous_time")] [InlineData("coordinate")] [InlineData("identity")]
     [InlineData("system")] [InlineData("mode")] [InlineData("provider")] [InlineData("service")]
-    [InlineData("negative_speed")] [InlineData("nonfinite_speed")]
     public async Task InvalidOnlyBatchIsFailureRatherThanRealEmpty(string kind)
     {
         var row = Row("A1", "ZIRIX");
@@ -123,12 +122,26 @@ public sealed partial class ItsCurrentGpsSourceTests
             case "mode": row["modo"] = "trem"; break;
             case "provider": row["fornecedor"] = "unknown"; break;
             case "service": row["servico"] = null; break;
-            case "negative_speed": row["velocidade"] = -1; break;
-            case "nonfinite_speed": row["velocidade"] = "NaN"; break;
         }
         var result = await Source(new Clock(), (_, _) => Task.FromResult(Page(Now.AddSeconds(-30), [row]))).ReadAsync(default);
         Assert.Equal(StatusFonteGps.Falha, result.Status); Assert.Equal("no_valid_records", result.FailureReason);
         Assert.Empty(result.Observations);
+    }
+
+    [Theory]
+    [InlineData(-1)] [InlineData(180)]
+    public async Task ImplausibleSpeedKeepsPositionUnreliable(double velocidade)
+    {
+        // Velocidade implausivel nao descarta a posicao: ela fica com
+        // qualidade menor e fora do ETA.
+        var row = Row("A1", "ZIRIX"); row["velocidade"] = velocidade;
+        var result = await Source(new Clock(),
+            (_, _) => Task.FromResult(Page(Now.AddSeconds(-30), [row])))
+            .ReadAsync(default);
+        var x = Assert.Single(result.Observations);
+        Assert.False(x.SpeedReliable);
+        Assert.Equal(0, x.SpeedKmh);
+        Assert.Equal("implausivel", x.Quality?.SpeedSource);
     }
 
     [Fact]

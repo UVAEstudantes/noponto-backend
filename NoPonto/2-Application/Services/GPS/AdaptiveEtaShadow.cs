@@ -64,6 +64,7 @@ public sealed class AdaptiveEtaShadow(NpgsqlDataSource? source = null)
         return options.Valid() && p.TimestampGps>DateTimeOffset.UnixEpoch
             && (now-p.TimestampGps).TotalSeconds is >=0 && (now-p.TimestampGps).TotalSeconds<=options.MaxAgeSeconds
             && p.Status!=StatusVeiculo.SemSinal && p.MatchingOperacionalPlausivel
+            && p.VelocidadeConfiavel
             && double.IsFinite(p.Velocidade) && p.Velocidade is >=0 and <=160
             && d?.ValidacaoTemporalPassou==true && d.BearingConfiavel
             && d.PadraoVersaoId==p.PadraoVersaoId && d.SentidoId==p.SentidoId && d.PadraoOperacionalId==p.PadraoOperacionalId
