@@ -165,3 +165,29 @@ public sealed class RotaDiretaTests
             }, default));
     }
 }
+
+public sealed class BuscaLugaresTests
+{
+    private static LugarBuscaResposta Lugar(
+        string nome, string tipo, string fonte, double lat = -22.90, double lng = -43.20) =>
+        new(nome, null, tipo, fonte, lat, lng);
+
+    [Fact]
+    public void CombinarPriorizaBaseEDeduplicaMesmoLugarDoOsm()
+    {
+        var resultado = BuscaLugaresService.Combinar("copacabana",
+            [Lugar("Copacabana Palace", "poi", "base")],
+            [Lugar("Av. Atlântica - Copacabana", "parada", "base", -22.97, -43.18)],
+            [Lugar("Copacabana Palace", "lugar", "osm"),
+             Lugar("Rua Copacabana", "rua", "osm", -22.80, -43.30)]);
+        Assert.Equal(3, resultado.Count);
+        Assert.Equal("base", resultado[0].Fonte);
+        Assert.Equal("Rua Copacabana", resultado[^1].Nome);
+    }
+
+    [Fact]
+    public void NormalizarRemoveAcentoECaixa()
+    {
+        Assert.Equal("sao cristovao", BuscaLugaresService.Normalizar(" São Cristóvão "));
+    }
+}
