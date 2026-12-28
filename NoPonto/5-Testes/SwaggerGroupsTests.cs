@@ -38,6 +38,7 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
     [InlineData("PoisPublicos", null, "Pontos de Interesse")]
     [InlineData("Frequencia", null, "Frequência")]
     [InlineData("AdminFrequencia", "admin", "Admin · Frequência")]
+    [InlineData("AdminRotas", "admin", "Admin · Rotas")]
     public void TagsCentralizadasIncluemFallbackSemMudarDocumento(string controller, string? document, string expected)
     {
         var api = new ApiDescription { GroupName = document,
@@ -104,8 +105,9 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
                 new[] { "Administração", "Admin · ETA Shadow", "Admin · Login",
                     "Admin · Avisos", "Admin · Reportes", "Admin · Servidor",
                     "Admin · Painel", "Admin · Tarifas", "Admin · Estrutura", "Admin · POIs",
-                    "Admin · Frequência" }));
+                    "Admin · Frequência", "Admin · Rotas" }));
         Assert.Equal("Admin · Frequência", Tag(admin, "/admin/frequencia", OperationType.Get));
+        Assert.Equal("Admin · Rotas", Tag(admin, "/admin/rotas/direta", OperationType.Post));
     }
 
     private static string Tag(OpenApiDocument doc, string path, OperationType method) =>
