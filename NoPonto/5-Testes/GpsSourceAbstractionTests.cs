@@ -50,7 +50,9 @@ public sealed class GpsSourceAbstractionTests
         Assert.Equal("1", observation.DirectionId);
         Assert.Equal(0, observation.SpeedKmh);
         Assert.Equal(8, observation.Quality!.Satellites);
-        Assert.Null(observation.Quality.SpeedSource);
+        // Velocidade ausente: posicao mantida, marcada nao confiavel.
+        Assert.False(observation.SpeedReliable);
+        Assert.Equal("ausente", observation.Quality.SpeedSource);
     }
 
     [Fact]
