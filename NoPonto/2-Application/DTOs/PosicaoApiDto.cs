@@ -152,6 +152,14 @@ public sealed record PosicaoVeiculoDto
     /// </summary>
     public double Velocidade { get; init; }
 
+    /// <summary>
+    /// Falso quando a fonte nao trouxe velocidade ou trouxe valor
+    /// implausivel: a posicao continua no mapa com qualidade menor,
+    /// Velocidade vai zerada e o veiculo fica fora do ETA. Payload
+    /// antigo sem o campo le como confiavel.
+    /// </summary>
+    public bool VelocidadeConfiavel { get; init; } = true;
+
     public DateTimeOffset TimestampGps { get; init; }
     public DateTimeOffset TimestampServidor { get; init; }
 

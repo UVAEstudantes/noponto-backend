@@ -551,7 +551,16 @@ public sealed record ContinuidadeJanelasDto(
         Valor(c, "terminal_candidatos"),
         Valor(c, "terminal_retornos_outro_sentido"),
         Valor(c, "heranca_simulada_180s"), Valor(c, "heranca_acertou"),
-        Valor(c, "heranca_divergiu"), Valor(c, "heranca_sem_retorno"));
+        Valor(c, "heranca_divergiu"), Valor(c, "heranca_sem_retorno"),
+        TerminalPermanencia: TerminalPermanenciaDto.Criar(
+            Valor(c, "terminal_permanencia_ate_60s"),
+            Valor(c, "terminal_permanencia_61_180s"),
+            Valor(c, "terminal_permanencia_181_300s"),
+            Valor(c, "terminal_permanencia_301_600s"),
+            Valor(c, "terminal_permanencia_acima_600s"),
+            Valor(c, "terminal_permanencia_soma_segundos"),
+            Valor(c, "terminal_saiu_mesmo_sentido"),
+            Valor(c, "terminal_expirados"), 0));
 
     private static ItsDirecionadaDto ItsAcumulada(
         IReadOnlyDictionary<string, long> c, ItsDirecionadaDto? processo,
@@ -619,7 +628,22 @@ public sealed record ContinuidadeJanelasDto(
             Valor(c, "ponte_segura_errada_distancia"),
             Valor(c, "ponte_segura_sem_retorno")),
         PonteEstratos: ItsPonteEstratosContadores.DeContadores(c)
-            .Select(ItsPonteEstratoDto.De).ToArray());
+            .Select(ItsPonteEstratoDto.De).ToArray(),
+        PonteCongelada: ItsPonteCongeladaDto.Criar(
+            Valor(c, "ponte_congelada_avaliadas"),
+            Valor(c, "ponte_congelada"),
+            Valor(c, "ponte_congelada_recusada_ausencia"),
+            Valor(c, "ponte_congelada_recusada_linha"),
+            Valor(c, "ponte_congelada_recusada_sentido"),
+            Valor(c, "ponte_congelada_recusada_progresso"),
+            Valor(c, "ponte_congelada_recusada_gps"),
+            Valor(c, "ponte_congelada_correta"),
+            Valor(c, "ponte_congelada_errada"),
+            Valor(c, "ponte_congelada_errada_linha"),
+            Valor(c, "ponte_congelada_errada_sentido"),
+            Valor(c, "ponte_congelada_errada_progresso"),
+            Valor(c, "ponte_congelada_errada_distancia"),
+            Valor(c, "ponte_congelada_sem_retorno")));
 
     private static IReadOnlyList<ItsDirecionadaEstratoDto> EstratosAcumulados(
         IReadOnlyDictionary<string, long> c)
@@ -682,7 +706,9 @@ public sealed record MemoriaVeiculoDto(
     int Ausentes121a300s = 0, int AusentesAcima300s = 0,
     long TerminalCandidatos = 0, long TerminalRetornosOutroSentido = 0,
     long HerancaSimulada180s = 0, long HerancaAcertou = 0,
-    long HerancaDivergiu = 0, long HerancaSemRetorno = 0)
+    long HerancaDivergiu = 0, long HerancaSemRetorno = 0,
+    // Permanencia no terminal em sombra, aditivo.
+    TerminalPermanenciaDto? TerminalPermanencia = null)
 {
     public static MemoriaVeiculoDto De(MemoriaVeiculoEstado e) => new(
         e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.ItsComplementarEnabled,
@@ -700,7 +726,36 @@ public sealed record MemoriaVeiculoDto(
         e.Ausentes61a120s, e.Ausentes121a300s, e.AusentesAcima300s,
         e.TerminalCandidatos, e.TerminalRetornosOutroSentido,
         e.HerancaSimulada180s, e.HerancaAcertou, e.HerancaDivergiu,
-        e.HerancaSemRetorno);
+        e.HerancaSemRetorno,
+        TerminalPermanenciaDto.Criar(
+            e.TerminalPermanenciaAte60s, e.TerminalPermanencia61a180s,
+            e.TerminalPermanencia181a300s, e.TerminalPermanencia301a600s,
+            e.TerminalPermanenciaAcima600s,
+            e.TerminalPermanenciaSomaSegundos, e.TerminalSaiuMesmoSentido,
+            e.TerminalExpirados, e.TerminalEmPermanencia));
+}
+
+// Permanencia no terminal: faixas e media so do retorno em outro
+// sentido (desfecho que fecha a permanencia); saiu no mesmo sentido e
+// expirado sao contados a parte. Media sem retorno vai nula.
+public sealed record TerminalPermanenciaDto(
+    long Ate60s, long De61a180s, long De181a300s, long De301a600s,
+    long Acima600s, long SomaSegundos, long SaiuMesmoSentido,
+    long Expirados, int EmPermanencia,
+    long RetornosOutroSentido = 0, double? MediaSegundos = null)
+{
+    public static TerminalPermanenciaDto Criar(
+        long ate60, long de61a180, long de181a300, long de301a600,
+        long acima600, long somaSegundos, long saiuMesmoSentido,
+        long expirados, int emPermanencia)
+    {
+        var retornos = ate60 + de61a180 + de181a300 + de301a600 + acima600;
+        return new(ate60, de61a180, de181a300, de301a600, acima600,
+            somaSegundos, saiuMesmoSentido, expirados, emPermanencia,
+            retornos,
+            retornos > 0 ? Math.Round((double)somaSegundos / retornos, 1)
+                : null);
+    }
 }
 
 public sealed record ContinuidadeFunilDto(long EntradaBruta, long AposDedupe,
@@ -747,7 +802,9 @@ public sealed record ItsDirecionadaDto(
     // Subgrupo seguro da ponte, aditivo; nulo so em payload antigo.
     ItsPonteSeguraDto? PonteSegura = null,
     // Estratos de julgamento da ponte, aditivo.
-    IReadOnlyList<ItsPonteEstratoDto>? PonteEstratos = null)
+    IReadOnlyList<ItsPonteEstratoDto>? PonteEstratos = null,
+    // Regra congelada da ponte, aditivo.
+    ItsPonteCongeladaDto? PonteCongelada = null)
 {
     public static ItsDirecionadaDto De(ItsDirecionadaShadowEstado e) => new(
         e.Ativo, e.Habilitado, e.ConfiguracaoValida, e.PausadoFallback,
@@ -784,7 +841,9 @@ public sealed record ItsDirecionadaDto(
             x.Tipo, x.Faixa, x.Elegiveis, x.Consultados)).ToArray(),
         e.ProvidersStatus,
         e.PonteSegura is null ? null : ItsPonteSeguraDto.De(e.PonteSegura),
-        (e.PonteEstratos ?? []).Select(ItsPonteEstratoDto.De).ToArray());
+        (e.PonteEstratos ?? []).Select(ItsPonteEstratoDto.De).ToArray(),
+        e.PonteCongelada is null ? null
+            : ItsPonteCongeladaDto.De(e.PonteCongelada));
 }
 
 // Subgrupo seguro da ponte ITS: mesma linha, mesmo sentido, progresso
@@ -850,6 +909,69 @@ public sealed record ItsPonteSeguraDto(
 
     private static double? Percentual(long parte, long todo) =>
         todo > 0 ? Math.Round(parte * 100.0 / todo, 2) : null;
+}
+
+// Regra congelada da ponte ITS: limiares fixos de
+// ItsPonteRegraCongelada (ausencia 61-180s, progresso abaixo de 80%,
+// mesma linha, sentido zirix igual e GPS ate 60s). O veredito so sai
+// de coletando com 1000 julgadas: aprovada exige no maximo 11 erros
+// por 1000 julgadas e sem retorno de no maximo 10% dos desfechos.
+// Cobertura (entradas sobre avaliadas) vai sempre ao lado. So metrica,
+// nada e exibido ao usuario.
+public sealed record ItsPonteCongeladaDto(
+    long Avaliadas, long Entradas,
+    long RecusadaAusencia, long RecusadaLinha, long RecusadaSentido,
+    long RecusadaProgresso, long RecusadaGps,
+    long Pendentes, long Correta, long Errada,
+    long ErradaLinha, long ErradaSentido,
+    long ErradaProgresso, long ErradaDistancia,
+    long SemRetorno,
+    long Julgadas = 0, long Desfechos = 0,
+    double? ErrosPor1000Julgadas = null,
+    double? SemRetornoPercentual = null,
+    double? CoberturaPercentual = null,
+    long JulgadasMinimas = 1000, long ErrosMaximosPor1000 = 11,
+    long SemRetornoMaximoPercentual = 10,
+    bool AmostraMinimaAtingida = false,
+    bool CriterioErrosAtendido = false,
+    bool CriterioSemRetornoAtendido = false,
+    bool ReprovadaAntecipada = false,
+    string Veredito = "coletando")
+{
+    public static ItsPonteCongeladaDto De(ItsPonteCongeladaEstado e) =>
+        Criar(e.Avaliadas, e.Entradas, e.RecusadaAusencia,
+            e.RecusadaLinha, e.RecusadaSentido, e.RecusadaProgresso,
+            e.RecusadaGps, e.Correta, e.Errada, e.ErradaLinha,
+            e.ErradaSentido, e.ErradaProgresso, e.ErradaDistancia,
+            e.SemRetorno);
+
+    public static ItsPonteCongeladaDto Criar(
+        long avaliadas, long entradas, long recusadaAusencia,
+        long recusadaLinha, long recusadaSentido,
+        long recusadaProgresso, long recusadaGps, long correta,
+        long errada, long erradaLinha, long erradaSentido,
+        long erradaProgresso, long erradaDistancia, long semRetorno)
+    {
+        var estado = new ItsPonteCongeladaEstado(
+            avaliadas, entradas, recusadaAusencia, recusadaLinha,
+            recusadaSentido, recusadaProgresso, recusadaGps,
+            (int)Math.Max(0, entradas - (correta + errada + semRetorno)),
+            correta, errada, erradaLinha, erradaSentido,
+            erradaProgresso, erradaDistancia, semRetorno);
+        return new(avaliadas, entradas, recusadaAusencia, recusadaLinha,
+            recusadaSentido, recusadaProgresso, recusadaGps,
+            estado.Pendentes, correta, errada, erradaLinha, erradaSentido,
+            erradaProgresso, erradaDistancia, semRetorno,
+            estado.Julgadas, estado.Desfechos,
+            estado.ErrosPor1000Julgadas, estado.SemRetornoPercentual,
+            estado.CoberturaPercentual,
+            ItsPonteRegraCongelada.JulgadasMinimas,
+            ItsPonteRegraCongelada.ErrosMaximosPor1000,
+            ItsPonteRegraCongelada.SemRetornoMaximoPercentual,
+            estado.AmostraMinimaAtingida, estado.CriterioErrosAtendido,
+            estado.CriterioSemRetornoAtendido, estado.ReprovadaAntecipada,
+            estado.Veredito);
+    }
 }
 
 public sealed record ItsDirecionadaEstratoDto(

@@ -147,6 +147,7 @@ public sealed class GpsEtaClient
     }
 
     private static bool Elegivel(PosicaoVeiculoDto v) =>
+        v.VelocidadeConfiavel &&
         v.DistanciaProximaParadaMetros is > 10 and < 5000 &&
         v.VelocidadeMedia.HasValue &&
         v.VelocidadeMedia >= 0 &&

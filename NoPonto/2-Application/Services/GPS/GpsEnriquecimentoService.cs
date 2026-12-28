@@ -683,6 +683,11 @@ public sealed partial class GpsEnriquecimentoService : IEnriquecimentoRetryOpera
 
         lock (fila)
         {
+            // Velocidade nao confiavel nao entra na media nem gera
+            // VelocidadeMedia neste ciclo: sem media, sem ETA nem
+            // dead-reckoning a partir dela. A fila anterior fica.
+            if (!posicao.VelocidadeConfiavel)
+                return null;
             if (posicao.Velocidade <= _opcoes.VelocidadeMaximaKmh)
             {
                 fila.Enqueue(posicao.Velocidade);

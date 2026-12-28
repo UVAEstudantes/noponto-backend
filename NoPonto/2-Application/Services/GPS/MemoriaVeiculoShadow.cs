@@ -68,7 +68,20 @@ public sealed record MemoriaVeiculoEstado(
     int Ausentes61a120s = 0, int Ausentes121a300s = 0, int AusentesAcima300s = 0,
     long TerminalCandidatos = 0, long TerminalRetornosOutroSentido = 0,
     long HerancaSimulada180s = 0, long HerancaAcertou = 0,
-    long HerancaDivergiu = 0, long HerancaSemRetorno = 0);
+    long HerancaDivergiu = 0, long HerancaSemRetorno = 0,
+    // Permanencia no terminal em sombra: tempo entre entrar no fim da
+    // rota (progresso >= 98%) e o desfecho. Faixas e soma so do retorno
+    // em outro sentido; saiu no mesmo sentido e expirou sao desfechos
+    // a parte, para a media nao misturar populacoes.
+    long TerminalPermanenciaAte60s = 0,
+    long TerminalPermanencia61a180s = 0,
+    long TerminalPermanencia181a300s = 0,
+    long TerminalPermanencia301a600s = 0,
+    long TerminalPermanenciaAcima600s = 0,
+    long TerminalPermanenciaSomaSegundos = 0,
+    long TerminalSaiuMesmoSentido = 0,
+    long TerminalExpirados = 0,
+    int TerminalEmPermanencia = 0);
 
 public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
 {
@@ -84,6 +97,7 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
         public bool Ausente;
         public DateTimeOffset? AusenteDesde;
         public bool TerminalCandidato;
+        public DateTimeOffset? TerminalDesde;
         public Guid? HerancaSentido;
         public DateTimeOffset? HerancaDesde;
     }
@@ -100,6 +114,9 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
         new(StringComparer.OrdinalIgnoreCase);
     private long _presencaObservacoes, _presencaOverflow, _presencaExpirados;
     private long _terminalCandidatos, _terminalRetornos;
+    private long _terminalAte60, _terminal61a180, _terminal181a300;
+    private long _terminal301a600, _terminalAcima600;
+    private long _terminalSomaSegundos, _terminalSaiuMesmo, _terminalExpirados;
     private long _herancaSimulada, _herancaAcertou, _herancaDivergiu, _herancaSemRetorno;
     private DateTimeOffset? _ultimoCicloEm;
 
@@ -263,6 +280,7 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
             && !episodio.TerminalCandidato)
         {
             episodio.TerminalCandidato = true;
+            episodio.TerminalDesde = agora;
             _terminalCandidatos++;
         }
         else if (episodio.TerminalCandidato && comSentido
@@ -271,9 +289,25 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
         {
             episodio.TerminalCandidato = false;
             _terminalRetornos++;
+            if (episodio.TerminalDesde is { } desde)
+            {
+                var permanencia = Math.Max(0,
+                    (agora - desde).TotalSeconds);
+                _terminalSomaSegundos += (long)Math.Round(permanencia);
+                if (permanencia <= 60) _terminalAte60++;
+                else if (permanencia <= 180) _terminal61a180++;
+                else if (permanencia <= 300) _terminal181a300++;
+                else if (permanencia <= 600) _terminal301a600++;
+                else _terminalAcima600++;
+            }
+            episodio.TerminalDesde = null;
         }
         else if (posicao.PosicaoNaRota is < 0.80)
+        {
+            if (episodio.TerminalCandidato) _terminalSaiuMesmo++;
             episodio.TerminalCandidato = false;
+            episodio.TerminalDesde = null;
+        }
         var fonte = FonteDe(posicao);
         if (!string.IsNullOrWhiteSpace(posicao.CodigoLinha))
             episodio.Linha = new CampoMemoria<string>(posicao.CodigoLinha, fonte, agora);
@@ -313,6 +347,7 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
         foreach (var ordem in remover)
         {
             if (_episodios[ordem].HerancaSentido is not null) _herancaSemRetorno++;
+            if (_episodios[ordem].TerminalCandidato) _terminalExpirados++;
             _episodios.Remove(ordem);
         }
         _expirados += remover.Count;
@@ -355,7 +390,11 @@ public sealed class MemoriaVeiculoShadowService(MemoriaVeiculoOptions options)
                 _presencaObservacoes, _presencaBruta.Count, _presencaOverflow,
                 _presencaExpirados, aus60, aus120, aus300, ausMais,
                 _terminalCandidatos, _terminalRetornos, _herancaSimulada,
-                _herancaAcertou, _herancaDivergiu, _herancaSemRetorno);
+                _herancaAcertou, _herancaDivergiu, _herancaSemRetorno,
+                _terminalAte60, _terminal61a180, _terminal181a300,
+                _terminal301a600, _terminalAcima600, _terminalSomaSegundos,
+                _terminalSaiuMesmo, _terminalExpirados,
+                _episodios.Values.Count(x => x.TerminalCandidato));
         }
     }
 }

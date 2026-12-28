@@ -41,6 +41,26 @@ public sealed class BrtCurrentGpsSource(GpsBrtClient client) : IStatusGpsSource
     }
 }
 
+// Codigo de servico da ITS no operacional. A 884 aparece na ITS como
+// SN884; sem o mapa ela pareceria outra linha e sumiria do matching.
+// O mapa e exato, so SN884: prefixo SN generico nao e removido, porque
+// outro servico SN* nao e a linha numerica correspondente.
+public static class ItsServicoCodigo
+{
+    public static string? Mapear(string? servico) =>
+        servico?.Trim().ToUpperInvariant() switch
+        {
+            null or "" => null,
+            "SN884" => "884",
+            var valor => valor,
+        };
+
+    // Teto de plausibilidade da velocidade da ITS (km/h), o mesmo da
+    // sombra direcionada. Acima disso, negativa ou ausente, a posicao
+    // fica e a velocidade sai de cena.
+    public const double VelocidadeMaximaPlausivelKmh = 140;
+}
+
 public sealed class DatarioGpsSource(GpsDatarioClient client) : IGpsSource
 {
     public string Name => GpsSourceNames.Datario;
@@ -60,15 +80,22 @@ public sealed class DatarioGpsSource(GpsDatarioClient client) : IGpsSource
         var provider = string.IsNullOrWhiteSpace(value.Fornecedor)
             ? "UNKNOWN"
             : value.Fornecedor.Trim().ToUpperInvariant();
+        // Velocidade ausente ou implausivel nao descarta a posicao:
+        // ela entra com qualidade menor e fora do ETA.
+        var velocidadeConfiavel = value.Velocidade is { } velocidade
+            && double.IsFinite(velocidade)
+            && velocidade >= 0
+            && velocidade <= ItsServicoCodigo.VelocidadeMaximaPlausivelKmh;
         return new GpsObservation
         {
             VehicleId = value.IdVeiculo.Trim(),
             Latitude = value.Latitude.Value,
             Longitude = value.Longitude.Value,
             GpsTimestamp = value.TimestampGps.Value,
-            SpeedKmh = value.Velocidade ?? 0,
+            SpeedKmh = velocidadeConfiavel ? value.Velocidade!.Value : 0,
+            SpeedReliable = velocidadeConfiavel,
             Bearing = NormalizeBearing(value.Direcao),
-            ServiceCode = Empty(value.Servico),
+            ServiceCode = ItsServicoCodigo.Mapear(value.Servico),
             RouteId = Empty(value.RouteId),
             DirectionId = Empty(value.DirectionId),
             ShapeId = Empty(value.ShapeId),
@@ -81,7 +108,9 @@ public sealed class DatarioGpsSource(GpsDatarioClient client) : IGpsSource
             SourceServerTimestamp = value.TimestampServidor,
             ReceivedAtUtc = DateTimeOffset.UtcNow,
             Quality = new GpsQuality(Empty(value.QualidadeSinal), value.QuantidadeSatelites,
-                value.Hdop, value.Vdop, value.Pdop, Empty(value.FontePosicao), Empty(value.FonteVelocidade)),
+                value.Hdop, value.Vdop, value.Pdop, Empty(value.FontePosicao),
+                velocidadeConfiavel ? Empty(value.FonteVelocidade)
+                    : value.Velocidade is null ? "ausente" : "implausivel"),
         };
     }
 

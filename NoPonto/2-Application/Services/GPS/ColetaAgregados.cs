@@ -201,6 +201,16 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
             ["presenca_bruta_expirados"] = e.PresencaBrutaExpirados,
             ["terminal_candidatos"] = e.TerminalCandidatos,
             ["terminal_retornos_outro_sentido"] = e.TerminalRetornosOutroSentido,
+            ["terminal_permanencia_ate_60s"] = e.TerminalPermanenciaAte60s,
+            ["terminal_permanencia_61_180s"] = e.TerminalPermanencia61a180s,
+            ["terminal_permanencia_181_300s"] = e.TerminalPermanencia181a300s,
+            ["terminal_permanencia_301_600s"] = e.TerminalPermanencia301a600s,
+            ["terminal_permanencia_acima_600s"] =
+                e.TerminalPermanenciaAcima600s,
+            ["terminal_permanencia_soma_segundos"] =
+                e.TerminalPermanenciaSomaSegundos,
+            ["terminal_saiu_mesmo_sentido"] = e.TerminalSaiuMesmoSentido,
+            ["terminal_expirados"] = e.TerminalExpirados,
             ["heranca_simulada_180s"] = e.HerancaSimulada180s,
             ["heranca_acertou"] = e.HerancaAcertou,
             ["heranca_divergiu"] = e.HerancaDivergiu,
@@ -219,6 +229,7 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
         ["ausentes_61_120s"] = e.Ausentes61a120s,
         ["ausentes_121_300s"] = e.Ausentes121a300s,
         ["ausentes_acima_300s"] = e.AusentesAcima300s,
+        ["terminal_em_permanencia"] = e.TerminalEmPermanencia,
     };
 
     internal static Dictionary<string, long> ContadoresIts(
@@ -288,6 +299,30 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
             ["ponte_segura_errada_distancia"] =
                 e.PonteSegura?.ErradaDistancia ?? 0,
             ["ponte_segura_sem_retorno"] = e.PonteSegura?.SemRetorno ?? 0,
+            ["ponte_congelada_avaliadas"] = e.PonteCongelada?.Avaliadas ?? 0,
+            ["ponte_congelada"] = e.PonteCongelada?.Entradas ?? 0,
+            ["ponte_congelada_recusada_ausencia"] =
+                e.PonteCongelada?.RecusadaAusencia ?? 0,
+            ["ponte_congelada_recusada_linha"] =
+                e.PonteCongelada?.RecusadaLinha ?? 0,
+            ["ponte_congelada_recusada_sentido"] =
+                e.PonteCongelada?.RecusadaSentido ?? 0,
+            ["ponte_congelada_recusada_progresso"] =
+                e.PonteCongelada?.RecusadaProgresso ?? 0,
+            ["ponte_congelada_recusada_gps"] =
+                e.PonteCongelada?.RecusadaGps ?? 0,
+            ["ponte_congelada_correta"] = e.PonteCongelada?.Correta ?? 0,
+            ["ponte_congelada_errada"] = e.PonteCongelada?.Errada ?? 0,
+            ["ponte_congelada_errada_linha"] =
+                e.PonteCongelada?.ErradaLinha ?? 0,
+            ["ponte_congelada_errada_sentido"] =
+                e.PonteCongelada?.ErradaSentido ?? 0,
+            ["ponte_congelada_errada_progresso"] =
+                e.PonteCongelada?.ErradaProgresso ?? 0,
+            ["ponte_congelada_errada_distancia"] =
+                e.PonteCongelada?.ErradaDistancia ?? 0,
+            ["ponte_congelada_sem_retorno"] =
+                e.PonteCongelada?.SemRetorno ?? 0,
             ["controle_id_achado"] = e.ControleIdAchado,
             ["controle_gps_util"] = e.ControleGpsUtil,
             ["controle_distancia_ate_100m"] = e.ControleDistanciaAte100m,
@@ -346,6 +381,7 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
         ["episodios_elegiveis"] = e.EpisodiosElegiveis,
         ["pontes_pendentes"] = e.PontesPendentes,
         ["ponte_segura_pendentes"] = e.PonteSegura?.Pendentes ?? 0,
+        ["ponte_congelada_pendentes"] = e.PonteCongelada?.Pendentes ?? 0,
         ["consultas_ultimo_minuto"] = e.ConsultasUltimoMinuto,
         // Maximo 1 na hora = houve pausa por fallback naquela hora.
         ["pausado_fallback"] = e.PausadoFallback ? 1 : 0,

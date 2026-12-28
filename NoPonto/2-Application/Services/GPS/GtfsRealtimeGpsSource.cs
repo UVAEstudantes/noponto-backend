@@ -173,13 +173,22 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
                 && !line.Directions.Contains(r.DirectionId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)))
             { invalidDirection++; continue; }
             var speed = SpeedKmh(r.SpeedRaw, _modal == GpsModalNames.Bus ? _options.BusSpeedUnit : _options.BrtSpeedUnit);
-            if (speed is null) { invalidSpeed++; continue; }
+            // Velocidade ausente ou implausivel nao descarta a posicao:
+            // ela entra com qualidade menor, velocidade zerada e fora
+            // do ETA (SpeedReliable falso).
+            if (speed is null) invalidSpeed++;
             var id = r.VehicleId.Trim().ToUpperInvariant();
             if (_modal == GpsModalNames.Brt && !id.StartsWith("BRT-", StringComparison.Ordinal)) id = "BRT-" + id;
             observations.Add(new GpsObservation
             {
                 VehicleId = id, Latitude = r.Latitude, Longitude = r.Longitude,
-                GpsTimestamp = r.TimestampGps, SpeedKmh = speed.Value, Bearing = r.Bearing,
+                GpsTimestamp = r.TimestampGps, SpeedKmh = speed ?? 0,
+                SpeedReliable = speed is not null,
+                Quality = speed is null
+                    ? new GpsQuality(SpeedSource: r.SpeedRaw is null
+                        ? "ausente" : "implausivel")
+                    : null,
+                Bearing = r.Bearing,
                 ServiceCode = line.Codigo, RouteId = r.RouteId,
                 DirectionId = r.DirectionId?.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 TripId = r.TripId, Source = Name, Provider = Name,
@@ -198,7 +207,7 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
                 var reason = r.TimestampGps < now.AddSeconds(-_options.MaxAgeSeconds) ? "expired" :
                     !routes.TryGetValue(r.RouteId, out var line) || line.LinhaId == Guid.Empty || !line.ModalValidated || line.Brt || string.IsNullOrWhiteSpace(line.Codigo) || line.Codigo == "0" ? "route_rejected" :
                     r.DirectionId is not null && line.Directions is not null && !line.Directions.Contains(r.DirectionId.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)) ? "direction_rejected" :
-                    SpeedKmh(r.SpeedRaw, _options.BusSpeedUnit) is null ? "speed_rejected" :
+                    SpeedKmh(r.SpeedRaw, _options.BusSpeedUnit) is null ? "speed_unreliable_kept" :
                     unique.Any(x => x.VehicleId == r.VehicleId.Trim().ToUpperInvariant()) ? "normalized" : "identity_collision";
                 _diagnostics.Record(r.VehicleId, "gtfs_gate", r.TimestampGps, Name, reason);
             }
@@ -246,7 +255,7 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
         _mappedObservations = Array.AsReadOnly(unique);
         _mappingExpires = now.AddSeconds(30);
         processingWatch.Stop();
-        _logger.LogInformation("GTFSRT source={source} raw={raw} promoted={promoted} unresolved_route={unresolved} invalid_direction={invalidDirection} invalid_speed={invalidSpeed} parser_rejected={rejected} duplicates={duplicates} reused={reused} crosswalk_ms={crosswalkMs:F0} processing_ms={processingMs:F0}; snapshot does not prove historical coverage.",
+        _logger.LogInformation("GTFSRT source={source} raw={raw} promoted={promoted} unresolved_route={unresolved} invalid_direction={invalidDirection} speed_unreliable_kept={invalidSpeed} parser_rejected={rejected} duplicates={duplicates} reused={reused} crosswalk_ms={crosswalkMs:F0} processing_ms={processingMs:F0}; snapshot does not prove historical coverage.",
             Name, raw.Length, unique.Length, unresolved, invalidDirection, invalidSpeed, result.Snapshot.Rejected,
             result.Snapshot.DuplicateVehicles, result.Reused, crosswalkWatch.Elapsed.TotalMilliseconds,
             processingWatch.Elapsed.TotalMilliseconds);
