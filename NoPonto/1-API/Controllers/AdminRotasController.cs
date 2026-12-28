@@ -15,7 +15,8 @@ namespace NoPonto.API.Controllers;
 [ProducesResponseType(typeof(ProblemDetails), 400)]
 [ProducesResponseType(typeof(ProblemDetails), 401)]
 [ProducesResponseType(503)]
-public sealed class AdminRotasController(RotaDiretaService service) : ControllerBase
+public sealed class AdminRotasController(
+    RotaDiretaService service, BuscaLugaresService buscaLugares) : ControllerBase
 {
     /// <summary>
     /// Rota direta de ônibus sem baldeação entre origem e destino.
@@ -26,6 +27,15 @@ public sealed class AdminRotasController(RotaDiretaService service) : Controller
     /// e viagem pela velocidade típica. Sem rota, rotas vem vazia e
     /// motivoSemRota explica o motivo.
     /// </summary>
+    /// <summary>
+    /// Autocomplete de origem/destino: POIs e paradas da base, mais
+    /// ruas e locais conhecidos do OpenStreetMap na região do Rio.
+    /// </summary>
+    [HttpGet("lugares"), ProducesResponseType(typeof(LugaresBuscaResposta), 200)]
+    public async Task<ActionResult<LugaresBuscaResposta>> Lugares(
+        [FromQuery] string? q, CancellationToken ct) =>
+        Ok(await buscaLugares.BuscarAsync(q, ct));
+
     [HttpPost("direta"), ProducesResponseType(typeof(RotasDiretaResposta), 200)]
     public async Task<ActionResult<RotasDiretaResposta>> Direta(
         RotaDiretaRequest? body, CancellationToken ct)

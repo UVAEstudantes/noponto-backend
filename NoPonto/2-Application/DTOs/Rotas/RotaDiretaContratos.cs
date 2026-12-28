@@ -31,7 +31,21 @@ public sealed record RotaDiretaResposta(
     double TempoEsperaMinutos, double TempoViagemMinutos,
     double DistanciaCaminhadaMetros, decimal? Tarifa,
     ParadaRotaResposta Embarque, ParadaRotaResposta Desembarque,
-    IReadOnlyList<EtapaRotaResposta> Etapas, double[][] Geometria);
+    IReadOnlyList<EtapaRotaResposta> Etapas, double[][] Geometria,
+    // Paradas entre embarque e desembarque, inclusive, na ordem do
+    // sentido: sao as bolinhas da rota no mapa.
+    IReadOnlyList<ParadaRotaResposta> Paradas);
 
 public sealed record RotasDiretaResposta(
     IReadOnlyList<RotaDiretaResposta> Rotas, string? MotivoSemRota);
+
+// Busca de lugares para origem/destino (GET /admin/rotas/lugares):
+// POIs e paradas da base propria primeiro, ruas e locais conhecidos
+// do OpenStreetMap (Nominatim) completando. Tipo diz o que e
+// (poi/parada/rua/lugar) e fonte de onde veio (base/osm).
+public sealed record LugarBuscaResposta(
+    string Nome, string? Detalhe, string Tipo, string Fonte,
+    double Latitude, double Longitude);
+
+public sealed record LugaresBuscaResposta(
+    IReadOnlyList<LugarBuscaResposta> Lugares, string? Aviso);

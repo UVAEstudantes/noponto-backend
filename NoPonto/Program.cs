@@ -130,6 +130,13 @@ builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
 builder.Services.AddScoped<NoPonto.Application.AdminEstrutura.AdminEstruturaService>();
 builder.Services.AddScoped<NoPonto.Application.Rotas.RotaDiretaService>();
+builder.Services.AddScoped<NoPonto.Application.Rotas.BuscaLugaresService>();
+builder.Services.AddHttpClient("nominatim-lugares", cliente =>
+{
+    cliente.Timeout = TimeSpan.FromSeconds(6);
+    cliente.DefaultRequestHeaders.UserAgent.ParseAdd(
+        "NoPonto/1.0 (painel admin; busca de lugares das rotas)");
+});
 builder.Services.AddScoped<NoPonto.Application.EstruturaCurada.EstruturaCuradaImportService>();
 builder.Services.AddSingleton<NoPonto.Application.Barcas.BarcasGradeService>();
 builder.Services.AddScoped<NoPonto.Application.Barcas.BarcasVeiculosService>();

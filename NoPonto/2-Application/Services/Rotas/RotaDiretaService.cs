@@ -78,10 +78,12 @@ public sealed class RotaDiretaService(TransporteDbContext db)
 
         var geometrias = await GeometriasAsync(candidatas, ct);
         var tarifas = await TarifasAsync(candidatas, ct);
-        var rotas = candidatas.Select(c => MontarRota(
-            origem, destino, c,
-            geometrias.GetValueOrDefault(c.Embarque.PadraoVersaoId),
-            tarifas.GetValueOrDefault(c.Embarque.LinhaId))).ToArray();
+        var rotas = new List<RotaDiretaResposta>();
+        foreach (var candidata in candidatas)
+            rotas.Add(MontarRota(origem, destino, candidata,
+                geometrias.GetValueOrDefault(candidata.Embarque.PadraoVersaoId),
+                tarifas.GetValueOrDefault(candidata.Embarque.LinhaId),
+                await ParadasDaRotaAsync(candidata, ct)));
         return new(rotas, null);
     }
 
@@ -145,7 +147,8 @@ public sealed class RotaDiretaService(TransporteDbContext db)
     internal static RotaDiretaResposta MontarRota(
         (double Latitude, double Longitude, string Nome) origem,
         (double Latitude, double Longitude, string Nome) destino,
-        Candidata candidata, double[][]? geometriaViagem, decimal? tarifa)
+        Candidata candidata, double[][]? geometriaViagem, decimal? tarifa,
+        IReadOnlyList<ParadaRotaResposta>? paradas = null)
     {
         var embarque = candidata.ParadaEmbarque;
         var desembarque = candidata.ParadaDesembarque;
@@ -190,7 +193,8 @@ public sealed class RotaDiretaService(TransporteDbContext db)
             new(desembarque.ParadaId, desembarque.Nome, desembarque.Latitude,
                 desembarque.Longitude, candidata.Desembarque.Ordem),
             etapas,
-            etapas.SelectMany(x => x.Geometria).ToArray());
+            etapas.SelectMany(x => x.Geometria).ToArray(),
+            paradas ?? []);
     }
 
     // Recorta a geometria do padrao entre as fracoes de posicao do
@@ -281,6 +285,21 @@ ORDER BY ""DistanciaMetros""
 LIMIT {LimiteParadasCandidatas};";
         return await db.Database.SqlQuery<ParadaProxima>(sql).ToListAsync(ct);
     }
+
+    // Paradas do trecho escolhido, na ordem: bolinhas no mapa e
+    // contagem honesta de quantas paradas a viagem passa.
+    private async Task<IReadOnlyList<ParadaRotaResposta>> ParadasDaRotaAsync(
+        Candidata candidata, CancellationToken ct) =>
+        await db.OcorrenciasParadasPadroes.AsNoTracking()
+            .Where(x => x.PadraoVersaoId == candidata.Embarque.PadraoVersaoId
+                && x.Ordem >= candidata.Embarque.Ordem
+                && x.Ordem <= candidata.Desembarque.Ordem)
+            .OrderBy(x => x.Ordem)
+            .Select(x => new ParadaRotaResposta(
+                x.ParadaId, x.Parada.Nome,
+                x.Parada.Localizacao.Y, x.Parada.Localizacao.X, x.Ordem))
+            .Take(300)
+            .ToListAsync(ct);
 
     private async Task<Dictionary<Guid, double[][]>> GeometriasAsync(
         IReadOnlyList<Candidata> candidatas, CancellationToken ct)
