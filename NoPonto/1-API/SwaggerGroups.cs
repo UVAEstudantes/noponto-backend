@@ -20,6 +20,7 @@ internal static class SwaggerGroups
                 "AdminServidor" => ["Admin · Servidor"],
                 "AdminPainel" => ["Admin · Painel"],
                 "AdminTarifas" => ["Admin · Tarifas"],
+                "AdminRotas" => ["Admin · Rotas"],
                 "AdminEstrutura" or "AdminAuditoriaTracado" => ["Admin · Estrutura"],
                 "AdminPoisCuradoria" => ["Admin · POIs"],
                 _ => ["Administração"]
