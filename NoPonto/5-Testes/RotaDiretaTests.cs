@@ -106,6 +106,114 @@ public sealed class RotaDiretaTests
     }
 
     [Fact]
+    public void RecortarAntesEmbarqueTerminaNoEmbarqueERespeitaTeto()
+    {
+        // Reta de ~30,7 km: embarque na metade fica a ~15,4 km do
+        // inicio, entao o teto de 12 km corta o comeco do trecho.
+        var coordenadas = Enumerable.Range(0, 31)
+            .Select(i => (-22.90, -43.20 - 0.01 * i)).ToArray();
+        var antes = RotaDiretaService.RecortarAntesEmbarque(
+            coordenadas, 0.5);
+        Assert.True(antes.Length >= 2);
+        // Termina no embarque e comeca 12 km antes dele, nao no
+        // inicio do padrao.
+        Assert.Equal(-43.35, antes[^1][1], 3);
+        Assert.InRange(antes[0][1], -43.24, -43.23);
+        var comprimento = RotaDiretaService.DistanciaMetros(
+            antes[0][0], antes[0][1], antes[^1][0], antes[^1][1]);
+        Assert.InRange(comprimento, 11900, 12050);
+        // O fim do antes e o comeco da geometria da viagem.
+        var viagem = RotaDiretaService.RecortarGeometria(
+            coordenadas, 0.5, 0.75);
+        Assert.NotNull(viagem);
+        Assert.Equal(antes[^1][1], viagem![0][1], 6);
+        // Teto menor encurta o trecho na mesma medida.
+        var curto = RotaDiretaService.RecortarAntesEmbarque(
+            coordenadas, 0.5, 2000);
+        Assert.InRange(RotaDiretaService.DistanciaMetros(
+            curto[0][0], curto[0][1], curto[^1][0], curto[^1][1]),
+            1950, 2050);
+        // Embarque no inicio do padrao: nao ha veiculo vindo de
+        // antes, o trecho e vazio. Fracao invalida idem.
+        Assert.Empty(RotaDiretaService.RecortarAntesEmbarque(
+            coordenadas, 0));
+        Assert.Empty(RotaDiretaService.RecortarAntesEmbarque(
+            coordenadas, 0.001));
+        Assert.Empty(RotaDiretaService.RecortarAntesEmbarque(
+            coordenadas, 1.5));
+        Assert.Empty(RotaDiretaService.RecortarAntesEmbarque(
+            [coordenadas[0]], 0.5));
+    }
+
+    [Fact]
+    public void AntesPorParadasUsaAnterioresDentroDoTeto()
+    {
+        // Sem geometria do padrao, o antes sai das paradas
+        // anteriores dentro dos 12 km, terminando no embarque.
+        var ocorrencias = new[]
+        {
+            (1, 0.0, -22.901, -43.201), (2, 5000.0, -22.902, -43.202),
+            (3, 10000.0, -22.903, -43.203), (4, 16000.0, -22.904, -43.204),
+            (5, 22000.0, -22.905, -43.205), (6, 28000.0, -22.906, -43.206)
+        };
+        var antes = RotaDiretaService.AntesPorParadas(ocorrencias, 5);
+        Assert.Equal(3, antes.Length);
+        Assert.Equal(-22.903, antes[0][0], 6);
+        Assert.Equal(-22.905, antes[^1][0], 6);
+        // Embarque na primeira parada e embarque fora da lista:
+        // vazio, sem inventar trecho.
+        Assert.Empty(RotaDiretaService.AntesPorParadas(ocorrencias, 1));
+        Assert.Empty(RotaDiretaService.AntesPorParadas(ocorrencias, 9));
+        // Muitas paradas anteriores: teto de 40, as ultimas.
+        var muitas = Enumerable.Range(1, 51)
+            .Select(ordem => (ordem, (ordem - 1) * 100.0,
+                -22.90 - ordem * 0.001, -43.20)).ToArray();
+        var limitado = RotaDiretaService.AntesPorParadas(muitas, 51);
+        Assert.Equal(41, limitado.Length);
+        Assert.Equal(-22.911, limitado[0][0], 6);
+        Assert.Equal(-22.951, limitado[^1][0], 6);
+    }
+
+    [Fact]
+    public void PernaEAlternativaLevamGeometriaAntesEmbarque()
+    {
+        var perna = new RotaDiretaService.PernaCandidata(
+            Ocorrencia(ParadaA, 4, 0.4, 8000),
+            Ocorrencia(ParadaB, 9, 0.9, 14000),
+            Parada(ParadaA, "A", -22.90, -43.20, 100),
+            Parada(ParadaB, "B", -22.91, -43.21, 100), 6000);
+        double[][] antes = [[-22.85, -43.15], [-22.90, -43.20]];
+        double[][] antesAlternativa = [[-22.86, -43.16], [-22.90, -43.20]];
+        var alternativa = RotaDiretaService.MontarAlternativa(
+            perna, null, 4.70m, [], antesAlternativa);
+        var rota = RotaDiretaService.MontarRotaPernas(
+            (-22.899, -43.199, "Casa"), (-22.911, -43.211, "Trabalho"),
+            [perna], [], 40,
+            [[[-22.90, -43.20], [-22.91, -43.21]]],
+            [4.70m], [[]], null, [[alternativa]], [antes]);
+
+        Assert.Equal(antes, rota.Pernas[0].GeometriaAntesEmbarque);
+        Assert.Equal(antesAlternativa,
+            rota.Pernas[0].Alternativas[0].GeometriaAntesEmbarque);
+        // O antes nao entra na geometria nem nas etapas da rota:
+        // e so referencia de onde o veiculo vem.
+        Assert.All(rota.Geometria, ponto =>
+            Assert.NotEqual(-22.85, ponto[0]));
+        Assert.All(rota.Etapas.SelectMany(x => x.Geometria), ponto =>
+            Assert.NotEqual(-22.85, ponto[0]));
+        var json = JsonSerializer.Serialize(
+            new RotasDiretaResposta([rota], null),
+            new JsonSerializerOptions
+                { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        Assert.Contains("\"geometriaAntesEmbarque\"", json);
+        // Sem trecho calculado, perna e alternativa vao vazias em
+        // vez de nulas.
+        var semAntes = RotaDiretaService.MontarAlternativa(
+            perna, null, 4.70m, []);
+        Assert.Empty(semAntes.GeometriaAntesEmbarque);
+    }
+
+    [Fact]
     public void MontarRotaSegueContratoComEtapasRotuladas()
     {
         var origem = new[] { Parada(ParadaA, "Parada A", -22.90, -43.20, 160) };

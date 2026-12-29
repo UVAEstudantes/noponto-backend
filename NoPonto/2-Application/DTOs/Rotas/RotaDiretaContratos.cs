@@ -11,9 +11,15 @@ namespace NoPonto.Application.DTOs.Rotas;
 // da ultima, tarifa e a soma das pernas (null se alguma nao tiver
 // tarifa) e paradas junta as bolinhas de todas as pernas. O
 // detalhe por perna fica em pernas (1 a 3), o de cada troca em
-// Opcoes equivalentes (mesma estrutura, mesmos embarque e
-// desembarque em cada perna, mesmo modal e mesma tarifa por
-// perna, mudando so a linha de alguma perna) nao ocupam vagas
+// trocas. Cada perna e alternativa traz tambem
+// geometriaAntesEmbarque: o trecho do padrao imediatamente antes
+// do embarque (ate 12 km, terminando no embarque), para a tela
+// desenhar suave e mostrar o veiculo chegando; vazio quando o
+// embarque e o inicio do padrao. Nao entra em tempo, tarifa,
+// paradas nem nas etapas. Opcoes equivalentes (mesma estrutura,
+// mesmos embarque e desembarque em cada perna, mesmo modal e
+// mesma tarifa por perna, mudando so a linha de alguma perna)
+// nao ocupam vagas
 // separadas na lista: entra uma representante e as outras linhas
 // vao em pernas[].alternativas, com paradas, geometria, tempo de
 // viagem, espera e tarifa proprios para a tela trocar a linha da
@@ -96,7 +102,13 @@ public sealed record AlternativaPernaRotaResposta(
     ParadaRotaResposta Embarque, ParadaRotaResposta Desembarque,
     double TempoViagemMinutos, double TempoEsperaMinutos,
     double DistanciaViagemMetros, decimal? Tarifa,
-    IReadOnlyList<ParadaRotaResposta> Paradas, double[][] Geometria);
+    IReadOnlyList<ParadaRotaResposta> Paradas, double[][] Geometria)
+{
+    // Trecho do padrao antes do embarque, igual ao da perna
+    // principal (ver PernaRotaResposta): trocar a linha na tela
+    // nao pode perder o trecho de onde o veiculo vem.
+    public double[][] GeometriaAntesEmbarque { get; init; } = [];
+}
 
 public sealed record PernaRotaResposta(
     string LinhaCodigo, string LinhaNome, string SentidoNome, string Modal,
@@ -116,6 +128,16 @@ public sealed record PernaRotaResposta(
     // faz a perna entre as opcoes encontradas.
     public IReadOnlyList<AlternativaPernaRotaResposta> Alternativas
         { get; init; } = [];
+    // Trecho do padrao imediatamente antes do embarque, em
+    // [latitude, longitude], terminando no embarque: e de onde o
+    // veiculo vem, para a tela desenhar suave e mostrar ele
+    // chegando. Teto de 12 km antes do embarque (linha inteira
+    // explodiria o payload com varias rotas e alternativas) e
+    // simplificacao um pouco mais forte que a da geometria da
+    // viagem, porque e so referencia. Vazio quando o embarque e
+    // o inicio do padrao ou nao ha geometria confiavel. Nao entra
+    // em tempo, tarifa, paradas nem nas etapas da rota.
+    public double[][] GeometriaAntesEmbarque { get; init; } = [];
 }
 
 // Uma troca entre pernas vizinhas. MesmaParada true quando desce e

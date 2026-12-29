@@ -29,7 +29,10 @@ namespace NoPonto.Application.Rotas;
 // que serve vizinha dos dois lados, na ordem, vira candidato com
 // teto e cota por modal. Geometria,
 // paradas e tarifa so sao lidas para as rotas devolvidas e suas
-// alternativas, dentro dos tetos de payload.
+// alternativas, dentro dos tetos de payload. Cada perna e
+// alternativa leva tambem o trecho do padrao antes do embarque
+// (geometriaAntesEmbarque, teto de 12 km), para a tela mostrar o
+// veiculo chegando; ele nao entra em tempo, tarifa nem paradas.
 public sealed partial class RotaDiretaService(TransporteDbContext db)
 {
     internal const double RaioPadraoMetros = 800;
@@ -85,6 +88,17 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     internal const double FatorCaminhadaLinhaReta = 1.25;
     internal const double EsperaAssumidaMinutos = 7.5;
     internal const double PenalidadeTrocaMinutos = 5;
+    // Trecho antes do embarque devolvido em cada perna e
+    // alternativa para ver o veiculo chegando: 12 km cobre a
+    // espera tipica mesmo em modal rapido, sem mandar a linha
+    // inteira em cada uma das rotas e alternativas da resposta.
+    // A simplificacao dele e mais forte que a da viagem (25 m
+    // contra 12 m) porque ele e so referencia no mapa.
+    internal const double TrechoAntesEmbarqueMetros = 12000;
+    internal const double ToleranciaAntesEmbarqueMetros = 25;
+    // Sem geometria do padrao, o antes sai das paradas anteriores
+    // ao embarque: no maximo estas, terminando na do embarque.
+    internal const int LimiteParadasAntesEmbarque = 40;
 
     // Caches limitados: padrao/versao muda raramente e a rota e
     // estimativa, entao poucos minutos nao mudam a qualidade; o teto
@@ -465,8 +479,13 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             paradasPorTrecho.GetValueOrDefault(
                 TrechoDe(perna.Embarque, perna.Desembarque)) ?? [];
         double[][]? GeometriaDe(PernaCandidata perna) =>
-            geometrias.GetValueOrDefault(
-                TrechoDe(perna.Embarque, perna.Desembarque));
+            geometrias.TryGetValue(
+                TrechoDe(perna.Embarque, perna.Desembarque), out var g)
+                ? g.Geometria : null;
+        double[][] AntesDe(PernaCandidata perna) =>
+            geometrias.TryGetValue(
+                TrechoDe(perna.Embarque, perna.Desembarque), out var g)
+                ? g.AntesEmbarque : [];
 
         var rotas = new List<RotaDiretaResposta>();
         for (var i = 0; i < escolhidas.Count; i++)
@@ -477,7 +496,7 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 .Select(daPerna => (IReadOnlyList<AlternativaPernaRotaResposta>)
                     daPerna.Select(perna => MontarAlternativa(perna,
                         GeometriaDe(perna), TarifaDe(perna),
-                        ParadasDe(perna))).ToArray())
+                        ParadasDe(perna), AntesDe(perna))).ToArray())
                 .ToArray();
             rotas.Add(MontarRotaPernas(origem, destino, pernas,
                 DistanciasTrocaDaOpcao(escolhida),
@@ -485,7 +504,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 pernas.Select(GeometriaDe).ToArray(),
                 pernas.Select(TarifaDe).ToArray(),
                 pernas.Select(ParadasDe).ToArray(),
-                escolhida.LinhasPreferidasAtendidas, alternativas));
+                escolhida.LinhasPreferidasAtendidas, alternativas,
+                pernas.Select(AntesDe).ToArray()));
         }
         return Resposta(rotas, null, opcoes);
     }
@@ -1205,7 +1225,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     private static PernaRotaResposta MontarPerna(
         PernaCandidata perna, double[][]? geometria, decimal? tarifa,
         IReadOnlyList<ParadaRotaResposta>? paradas,
-        IReadOnlyList<AlternativaPernaRotaResposta>? alternativas = null)
+        IReadOnlyList<AlternativaPernaRotaResposta>? alternativas = null,
+        double[][]? geometriaAntesEmbarque = null)
     {
         var modal = ModalChave(perna.Embarque.ModalNome);
         return new(perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome,
@@ -1220,7 +1241,9 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             LinhaNomeExibicao = NomeExibicaoLinha(modal,
                 perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome),
             TempoEsperaMinutos = Arredondar(EsperaModal(modal)),
-            Alternativas = alternativas ?? []
+            Alternativas = alternativas ?? [],
+            GeometriaAntesEmbarque = geometriaAntesEmbarque is
+                { Length: >= 2 } ? geometriaAntesEmbarque : []
         };
     }
 
@@ -1228,7 +1251,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     // principal, sem alternativas dentro dela.
     internal static AlternativaPernaRotaResposta MontarAlternativa(
         PernaCandidata perna, double[][]? geometria, decimal? tarifa,
-        IReadOnlyList<ParadaRotaResposta>? paradas)
+        IReadOnlyList<ParadaRotaResposta>? paradas,
+        double[][]? geometriaAntesEmbarque = null)
     {
         var modal = ModalChave(perna.Embarque.ModalNome);
         return new(perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome,
@@ -1241,7 +1265,11 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 / VelocidadeModal(modal)),
             Arredondar(EsperaModal(modal)),
             Arredondar(perna.DistanciaViagemMetros), tarifa,
-            paradas ?? [], GeometriaDaPerna(perna, geometria));
+            paradas ?? [], GeometriaDaPerna(perna, geometria))
+        {
+            GeometriaAntesEmbarque = geometriaAntesEmbarque is
+                { Length: >= 2 } ? geometriaAntesEmbarque : []
+        };
     }
 
     private static EtapaRotaResposta EtapaCaminhada(
@@ -1305,13 +1333,17 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         IReadOnlyList<IReadOnlyList<ParadaRotaResposta>> paradasPorPerna,
         IReadOnlyList<string>? linhasPreferidasAtendidas = null,
         IReadOnlyList<IReadOnlyList<AlternativaPernaRotaResposta>>?
-            alternativasPorPerna = null)
+            alternativasPorPerna = null,
+        IReadOnlyList<double[][]>? geometriasAntesEmbarque = null)
     {
         var pernas = pernasCandidatas.Select((perna, i) => MontarPerna(
             perna, geometrias[i], tarifas[i], paradasPorPerna[i],
             alternativasPorPerna is not null
                 && i < alternativasPorPerna.Count
-                ? alternativasPorPerna[i] : null)).ToArray();
+                ? alternativasPorPerna[i] : null,
+            geometriasAntesEmbarque is not null
+                && i < geometriasAntesEmbarque.Count
+                ? geometriasAntesEmbarque[i] : null)).ToArray();
         var trocas = new List<TrocaRotaResposta>();
         var etapas = new List<EtapaRotaResposta>();
         var origemParada = new ParadaProxima
@@ -1408,7 +1440,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     // devolve null e quem chama usa as paradas como geometria.
     internal static double[][]? RecortarGeometria(
         IReadOnlyList<(double Latitude, double Longitude)> coordenadas,
-        double fracaoInicio, double fracaoFim)
+        double fracaoInicio, double fracaoFim,
+        double toleranciaMetros = 12)
     {
         if (coordenadas.Count < 2 || fracaoInicio < 0 || fracaoFim > 1
             || fracaoFim <= fracaoInicio) return null;
@@ -1427,8 +1460,9 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 pontos.Add([coordenadas[i].Latitude, coordenadas[i].Longitude]);
         pontos.Add(Interpolar(coordenadas, acumuladas, fim));
         if (pontos.Count < 2) return null;
-        // Douglas-Peucker 12 m: corta o payload sem mudar o desenho
-        // visivel no mapa (a rota vinha com 200+ KB de geometria).
+        // Douglas-Peucker (12 m na viagem, mais no trecho antes do
+        // embarque): corta o payload sem mudar o desenho visivel
+        // no mapa (a rota vinha com 200+ KB de geometria).
         var manter = new bool[pontos.Count];
         manter[0] = manter[^1] = true;
         void Simplificar(int ini, int fim)
@@ -1439,12 +1473,38 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 var d = DistanciaPontoSegmento(pontos[i], pontos[ini], pontos[fim]);
                 if (d > maior) { maior = d; indice = i; }
             }
-            if (indice < 0 || maior <= 12) return;
+            if (indice < 0 || maior <= toleranciaMetros) return;
             manter[indice] = true;
             Simplificar(ini, indice); Simplificar(indice, fim);
         }
         Simplificar(0, pontos.Count - 1);
         return pontos.Where((_, i) => manter[i]).ToArray();
+    }
+
+    // Trecho do padrao imediatamente antes do embarque, terminando
+    // nele: de onde o veiculo vem. Teto em metros de tracado
+    // antes do embarque, nao a linha inteira. Embarque no inicio
+    // do padrao (ou a menos de 50 m dele) devolve vazio, que e a
+    // verdade: nao ha veiculo vindo de antes. Fracao invalida ou
+    // geometria curta tambem devolve vazio, sem inventar reta.
+    internal static double[][] RecortarAntesEmbarque(
+        IReadOnlyList<(double Latitude, double Longitude)> coordenadas,
+        double fracaoEmbarque,
+        double tetoMetros = TrechoAntesEmbarqueMetros)
+    {
+        if (coordenadas.Count < 2 || fracaoEmbarque <= 0
+            || fracaoEmbarque > 1 || tetoMetros <= 0) return [];
+        var total = 0.0;
+        for (var i = 1; i < coordenadas.Count; i++)
+            total += DistanciaMetros(
+                coordenadas[i - 1].Latitude, coordenadas[i - 1].Longitude,
+                coordenadas[i].Latitude, coordenadas[i].Longitude);
+        var embarqueMetros = fracaoEmbarque * total;
+        if (total <= 0 || embarqueMetros < 50) return [];
+        var fracaoInicio = Math.Max(0,
+            (embarqueMetros - tetoMetros) / total);
+        return RecortarGeometria(coordenadas, fracaoInicio,
+            fracaoEmbarque, ToleranciaAntesEmbarqueMetros) ?? [];
     }
 
     private static double DistanciaPontoSegmento(
@@ -1560,7 +1620,13 @@ LIMIT {LimiteParadasCandidatas};";
         return resultado;
     }
 
-    private async Task<Dictionary<Trecho, double[][]>> GeometriasAsync(
+    // Geometria da viagem e trecho antes do embarque de cada
+    // trecho, recortados da geometria do padrao (em cache). Sem
+    // recorte confiavel, os dois saem da sequencia de paradas:
+    // viagem entre embarque e desembarque, antes das paradas
+    // anteriores ao embarque terminando nele.
+    private async Task<Dictionary<Trecho,
+        (double[][] Geometria, double[][] AntesEmbarque)>> GeometriasAsync(
         IReadOnlyList<Trecho> trechos, CancellationToken ct)
     {
         var ids = trechos.Select(x => x.PadraoVersaoId).Distinct().ToArray();
@@ -1579,30 +1645,86 @@ LIMIT {LimiteParadasCandidatas};";
         }
         var coordenadas = ids.Where(CacheGeometrias.ContainsKey)
             .ToDictionary(id => id, id => CacheGeometrias[id].Pontos);
-        var resultado = new Dictionary<Trecho, double[][]>();
+        var resultado = new Dictionary<Trecho,
+            (double[][] Geometria, double[][] AntesEmbarque)>();
+        var semRecorte = new List<Trecho>();
         foreach (var trecho in trechos)
         {
             var recorte = coordenadas.TryGetValue(trecho.PadraoVersaoId, out var pontos)
                 ? RecortarGeometria(pontos, trecho.PosicaoInicio, trecho.PosicaoFim)
                 : null;
-            if (recorte is not null)
+            if (recorte is null)
             {
-                resultado[trecho] = recorte;
+                semRecorte.Add(trecho);
                 continue;
             }
-            // Sem recorte confiavel, a geometria da viagem e a sequencia
-            // de paradas entre embarque e desembarque.
-            var paradas = await db.OcorrenciasParadasPadroes.AsNoTracking()
-                .Where(x => x.PadraoVersaoId == trecho.PadraoVersaoId
-                    && x.Ordem >= trecho.OrdemInicio && x.Ordem <= trecho.OrdemFim)
-                .OrderBy(x => x.Ordem)
-                .Select(x => new { x.Parada.Localizacao })
-                .ToListAsync(ct);
-            if (paradas.Count >= 2)
-                resultado[trecho] = paradas
-                    .Select(x => new[] { x.Localizacao.Y, x.Localizacao.X }).ToArray();
+            resultado[trecho] = (recorte,
+                RecortarAntesEmbarque(pontos!, trecho.PosicaoInicio));
+        }
+        if (semRecorte.Count == 0) return resultado;
+        // Uma leitura so para todos os trechos sem recorte, em vez
+        // de uma consulta por trecho.
+        var idsSemRecorte = semRecorte.Select(x => x.PadraoVersaoId)
+            .Distinct().ToArray();
+        var ocorrencias = await db.OcorrenciasParadasPadroes.AsNoTracking()
+            .Where(x => idsSemRecorte.Contains(x.PadraoVersaoId))
+            .OrderBy(x => x.PadraoVersaoId).ThenBy(x => x.Ordem)
+            .Select(x => new
+            {
+                x.PadraoVersaoId, x.Ordem, x.DistanciaAcumuladaMetros,
+                Latitude = x.Parada.Localizacao.Y,
+                Longitude = x.Parada.Localizacao.X
+            })
+            .ToListAsync(ct);
+        var porPadrao = ocorrencias.GroupBy(x => x.PadraoVersaoId)
+            .ToDictionary(g => g.Key, g => g.ToArray());
+        foreach (var trecho in semRecorte)
+        {
+            if (!porPadrao.TryGetValue(trecho.PadraoVersaoId, out var doPadrao))
+                continue;
+            var viagem = doPadrao
+                .Where(x => x.Ordem >= trecho.OrdemInicio
+                    && x.Ordem <= trecho.OrdemFim)
+                .Select(x => new[] { x.Latitude, x.Longitude }).ToArray();
+            if (viagem.Length < 2) continue;
+            resultado[trecho] = (viagem, AntesPorParadas(
+                doPadrao.Select(x => (x.Ordem,
+                    x.DistanciaAcumuladaMetros, x.Latitude,
+                    x.Longitude)).ToArray(),
+                trecho.OrdemInicio));
         }
         return resultado;
+    }
+
+    // Antes do embarque pela sequencia de paradas, quando nao ha
+    // geometria do padrao: paradas anteriores dentro do teto de
+    // distancia acumulada (ultimas 40 no maximo), na ordem,
+    // terminando na parada do embarque para conectar com a
+    // viagem. Sem parada anterior, vazio.
+    internal static double[][] AntesPorParadas(
+        IReadOnlyList<(int Ordem, double DistanciaAcumuladaMetros,
+            double Latitude, double Longitude)> ocorrencias,
+        int ordemEmbarque)
+    {
+        var embarque = ocorrencias
+            .FirstOrDefault(x => x.Ordem == ordemEmbarque);
+        if (embarque.Ordem != ordemEmbarque) return [];
+        var anteriores = ocorrencias
+            .Where(x => x.Ordem < ordemEmbarque)
+            .OrderBy(x => x.Ordem).ToArray();
+        if (embarque.DistanciaAcumuladaMetros > 0)
+            anteriores = anteriores.Where(x =>
+                x.DistanciaAcumuladaMetros
+                    >= embarque.DistanciaAcumuladaMetros
+                        - TrechoAntesEmbarqueMetros
+                && x.DistanciaAcumuladaMetros
+                    <= embarque.DistanciaAcumuladaMetros).ToArray();
+        var pontos = anteriores
+            .TakeLast(LimiteParadasAntesEmbarque)
+            .Select(x => new[] { x.Latitude, x.Longitude }).ToList();
+        if (pontos.Count == 0) return [];
+        pontos.Add([embarque.Latitude, embarque.Longitude]);
+        return pontos.ToArray();
     }
 
     private async Task<Dictionary<Guid, decimal?>> TarifasAsync(
