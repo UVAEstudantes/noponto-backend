@@ -19,3 +19,4 @@ sobrescrever as anteriores. Este índice resume cada dia em uma linha.
 - [2026-12-25](2026-12-25.md) — conta opcional com nick e senha, sessão por token, nome de exibição separado do login, avaliações de linha e parada e lista admin de contas.
 - [2026-12-26](2026-12-26.md) — denúncias de comentário e perfil com decisão da administração, perfil público com avatar e limite de criação de 3 contas por dia por aparelho no beta.
 - [2026-12-28](2026-12-28.md) — SN884 operacional, velocidade ausente/implausivel sem descartar posicao, regra congelada da ponte em sombra e permanencia no terminal.
+- [2026-12-29](2026-12-29.md) — rotas multimodais públicas, cadeia de até 6 linhas forçadas, raio padrão de 1000 m e paradas antes do embarque.

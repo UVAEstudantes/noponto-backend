@@ -618,12 +618,237 @@ public sealed class RotaDiretaTests
         var preferidasDemais = Pedido();
         preferidasDemais.LinhasPreferidas =
             ["1", "2", "3", "4", "5", "6", "7"];
+        // Cadeia forcada: 7 linhas nao cabem, e baldeacao acima
+        // de 2 sem forcadas cobrindo todas as pernas nao libera.
+        var forcadasDemais = Pedido();
+        forcadasDemais.MaximoBaldeacoes = 5;
+        forcadasDemais.LinhasForcadas =
+            ["1", "2", "3", "4", "5", "6", "7"];
+        var baldeacoesSemForcadas = Pedido();
+        baldeacoesSemForcadas.MaximoBaldeacoes = 5;
+        var cadeiaIncompleta = Pedido();
+        cadeiaIncompleta.MaximoBaldeacoes = 3;
+        cadeiaIncompleta.LinhasForcadas = ["brt:12", "brt:22", "metro:1"];
+        var cadeiaComPernaLivre = Pedido();
+        cadeiaComPernaLivre.MaximoBaldeacoes = 4;
+        cadeiaComPernaLivre.LinhasForcadas =
+            ["brt:12", "brt:22", "metro:4", "metro:1"];
         foreach (var pedido in new[]
             { modalRuim, modalVazio, ordenacaoRuim, limiteZero, limiteAlto,
               baldeacoesAltas, forcadasSemPernas, forcadaForaDoFiltro,
-              linhaInvalida, preferidasDemais })
+              linhaInvalida, preferidasDemais, forcadasDemais,
+              baldeacoesSemForcadas, cadeiaIncompleta,
+              cadeiaComPernaLivre })
             await Assert.ThrowsAsync<ArgumentException>(
                 () => service.CalcularAsync(pedido, default));
+    }
+
+    [Fact]
+    public void CadeiaForcadaCompletaLiberaAteSeisLinhas()
+    {
+        RotaDiretaRequest Pedido(string[] forcadas, int baldeacoes) => new()
+        {
+            Origem = new() { Latitude = -22.9, Longitude = -43.2 },
+            Destino = new() { Latitude = -22.91, Longitude = -43.21 },
+            LinhasForcadas = forcadas, MaximoBaldeacoes = baldeacoes
+        };
+        // Seis forcadas cobrindo as seis pernas: aceito.
+        var seis = RotaDiretaService.ValidarOpcoes(Pedido(
+            ["brt:12", "brt:22", "metro:4", "metro:1", "onibus:855",
+             "onibus:884"], 5));
+        Assert.True(seis.CadeiaForcadaCompleta);
+        Assert.Equal(6, seis.Forcadas.Count);
+        // Quatro forcadas com tres baldeacoes: a cadeia real
+        // Itapecuru-Mirim -> UVA Tijuca.
+        var quatro = RotaDiretaService.ValidarOpcoes(Pedido(
+            ["brt:12", "brt:22", "metro:4", "metro:1"], 3));
+        Assert.True(quatro.CadeiaForcadaCompleta);
+        // Linha repetida na cadeia e aceita como pedida.
+        var repetida = RotaDiretaService.ValidarOpcoes(Pedido(
+            ["brt:22", "brt:22", "metro:4", "metro:1"], 3));
+        Assert.True(repetida.CadeiaForcadaCompleta);
+        // Busca comum continua com teto de duas baldeacoes e o
+        // raio padrao alcanca estacao a pouco mais de 800 m.
+        var comum = RotaDiretaService.ValidarOpcoes(Pedido(
+            ["brt:22", "metro:1"], 2));
+        Assert.False(comum.CadeiaForcadaCompleta);
+        Assert.Equal(1000, RotaDiretaService.RaioPadraoMetros);
+    }
+
+    // Cadeia generica de N pernas em paradas vizinhas em linha:
+    // cada posicao embarca na parada i e desembarca na i + 1.
+    private static (
+        RotaDiretaService.ParadaProxima[] Origem,
+        RotaDiretaService.ParadaProxima[] Destino,
+        RotaDiretaService.OcorrenciaTroca[][] PorPosicao)
+        CenarioCadeia(
+            (string Codigo, string Modal, Guid? Linha)[] linhas)
+    {
+        var paradas = Enumerable.Range(0, linhas.Length + 1)
+            .Select(i => Guid.NewGuid()).ToArray();
+        (double Lat, double Lng) Ponto(int i) =>
+            (-22.90, -43.60 + 0.05 * i);
+        var porPosicao = linhas.Select((linha, i) =>
+        {
+            var padrao = Guid.NewGuid();
+            var linhaId = linha.Linha ?? Guid.NewGuid();
+            return new[]
+            {
+                new RotaDiretaService.OcorrenciaTroca(
+                    Ocorrencia(paradas[i], 1, 0, 0, padrao: padrao,
+                        linha: linhaId, codigo: linha.Codigo,
+                        modal: linha.Modal),
+                    "Parada " + i, Ponto(i).Lat, Ponto(i).Lng),
+                new RotaDiretaService.OcorrenciaTroca(
+                    Ocorrencia(paradas[i + 1], 2, 1, 5000,
+                        padrao: padrao, linha: linhaId,
+                        codigo: linha.Codigo, modal: linha.Modal),
+                    "Parada " + (i + 1),
+                    Ponto(i + 1).Lat, Ponto(i + 1).Lng)
+            };
+        }).ToArray();
+        return (
+            [Parada(paradas[0], "Origem", Ponto(0).Lat, Ponto(0).Lng, 50)],
+            [Parada(paradas[^1], "Destino", Ponto(linhas.Length).Lat,
+                Ponto(linhas.Length).Lng, 50)],
+            porPosicao);
+    }
+
+    [Fact]
+    public void CadeiaForcadaQuatroPernasBrtBrtMetroMetro()
+    {
+        var (origem, destino, porPosicao) = CenarioCadeia(
+            [("12", "BRT", null), ("22", "BRT", null),
+             ("METRO-4", "Metrô", null), ("METRO-1", "Metrô", null)]);
+        var forcadas = RotaDiretaService.ParseLinhas(
+            ["brt:12", "brt:22", "metro:4", "metro:1"],
+            "linhasForcadas", 6);
+        var candidata = Assert.Single(
+            RotaDiretaService.CombinarCadeiaForcada(
+                (-22.90, -43.60, "Itapecuru-Mirim"),
+                (-22.90, -43.40, "UVA Tijuca"),
+                origem, destino, porPosicao, forcadas));
+        Assert.Equal(["12", "22", "METRO-4", "METRO-1"],
+            candidata.Pernas.Select(x => x.Embarque.LinhaCodigo).ToArray());
+        Assert.Equal([0.0, 0.0, 0.0], candidata.DistanciasTrocaMetros);
+        // Caminhadas de 50 m nas pontas, esperas BRT/BRT/metro/
+        // metro (5+5+5+5), tres penalidades e viagens de 5000 m
+        // a 420 (BRT) e 580 (metro) m/min.
+        Assert.Equal(50 * 1.25 / 80 + 5 + 5000.0 / 420
+            + 5 + 5 + 5000.0 / 420 + 5 + 5 + 5000.0 / 580
+            + 5 + 5 + 5000.0 / 580 + 50 * 1.25 / 80,
+            candidata.TempoTotalMinutos, 6);
+
+        var opcao = RotaDiretaService.OpcaoDe(candidata,
+            [5.00m, 5.00m, 7.90m, 7.90m]);
+        Assert.Equal("brt+brt+metro+metro", opcao.Assinatura);
+        Assert.Equal(3, opcao.Trocas);
+        Assert.Equal(25.80m, opcao.Tarifa);
+        Assert.Equal(4, RotaDiretaService.PernasDaOpcao(opcao).Length);
+        Assert.True(RotaDiretaService.CumpreForcadas(
+            RotaDiretaService.PernasDaOpcao(opcao), forcadas));
+        var rota = RotaDiretaService.MontarRotaPernas(
+            (-22.90, -43.60, "Itapecuru-Mirim"),
+            (-22.90, -43.40, "UVA Tijuca"),
+            candidata.Pernas, candidata.DistanciasTrocaMetros,
+            candidata.TempoTotalMinutos, [null, null, null, null],
+            [5.00m, 5.00m, 7.90m, 7.90m], [[], [], [], []]);
+        Assert.Equal(3, rota.NumeroBaldeacoes);
+        Assert.Equal(4, rota.Pernas.Count);
+        Assert.Equal(3, rota.Trocas.Count);
+        Assert.Equal("12 + 22 + METRO-4 + METRO-1", rota.LinhaCodigo);
+    }
+
+    [Fact]
+    public void CadeiaForcadaSeisPernasELinhaRepetida()
+    {
+        var (origem, destino, porPosicao) = CenarioCadeia(
+            [("1", "Ônibus", null), ("2", "Ônibus", null),
+             ("3", "Ônibus", null), ("4", "Ônibus", null),
+             ("5", "Ônibus", null), ("6", "Ônibus", null)]);
+        var candidata = Assert.Single(
+            RotaDiretaService.CombinarCadeiaForcada(
+                (-22.90, -43.60, "Origem"), (-22.90, -43.30, "Destino"),
+                origem, destino, porPosicao,
+                RotaDiretaService.ParseLinhas(
+                    ["onibus:1", "onibus:2", "onibus:3", "onibus:4",
+                     "onibus:5", "onibus:6"], "linhasForcadas", 6)));
+        Assert.Equal(6, candidata.Pernas.Count);
+        Assert.Equal(5, candidata.DistanciasTrocaMetros.Count);
+
+        // Mesma linha em duas posicoes seguidas, como pedida:
+        // a cadeia fecha em vez de descartar a segunda perna.
+        var linhaRepetida = Guid.NewGuid();
+        var (origem2, destino2, porPosicao2) = CenarioCadeia(
+            [("22", "BRT", linhaRepetida), ("22", "BRT", linhaRepetida),
+             ("METRO-4", "Metrô", null), ("METRO-1", "Metrô", null)]);
+        var repetida = Assert.Single(
+            RotaDiretaService.CombinarCadeiaForcada(
+                (-22.90, -43.60, "Origem"), (-22.90, -43.40, "Destino"),
+                origem2, destino2, porPosicao2,
+                RotaDiretaService.ParseLinhas(
+                    ["brt:22", "brt:22", "metro:4", "metro:1"],
+                    "linhasForcadas", 6)));
+        Assert.Equal(4, repetida.Pernas.Count);
+    }
+
+    [Fact]
+    public void ParadasAntesEmbarqueDentroDoTetoSemOEmbarque()
+    {
+        ParadaRotaResposta P(int ordem) => new(
+            Guid.NewGuid(), "Parada " + ordem,
+            -22.90 - ordem * 0.001, -43.20, ordem);
+        var ocorrencias = new[]
+        {
+            (1, 0.0, P(1)), (2, 5000.0, P(2)), (3, 10000.0, P(3)),
+            (4, 16000.0, P(4)), (5, 22000.0, P(5)), (6, 28000.0, P(6))
+        };
+        // Embarque na ordem 5 (22 km): anteriores dentro dos
+        // 12 km sao as ordens 3 e 4, sem a do embarque.
+        var antes = RotaDiretaService.ParadasAntesEmbarqueDe(
+            ocorrencias, 5);
+        Assert.Equal([3, 4], antes.Select(x => x.Ordem).ToArray());
+        Assert.Empty(RotaDiretaService.ParadasAntesEmbarqueDe(
+            ocorrencias, 1));
+        Assert.Empty(RotaDiretaService.ParadasAntesEmbarqueDe(
+            ocorrencias, 9));
+        // Muitas anteriores: teto de 40, as ultimas.
+        var muitas = Enumerable.Range(1, 51)
+            .Select(ordem => (ordem, (ordem - 1) * 100.0, P(ordem)))
+            .ToArray();
+        var limitado = RotaDiretaService.ParadasAntesEmbarqueDe(
+            muitas, 51);
+        Assert.Equal(40, limitado.Count);
+        Assert.Equal(11, limitado[0].Ordem);
+        Assert.Equal(50, limitado[^1].Ordem);
+
+        // Perna e alternativa levam as paradas do trecho anterior
+        // e o campo sai no JSON do contrato.
+        var perna = new RotaDiretaService.PernaCandidata(
+            Ocorrencia(ParadaA, 4, 0.4, 8000),
+            Ocorrencia(ParadaB, 9, 0.9, 14000),
+            Parada(ParadaA, "A", -22.90, -43.20, 100),
+            Parada(ParadaB, "B", -22.91, -43.21, 100), 6000);
+        var paradasAntes = new[] { P(2), P(3) };
+        var alternativa = RotaDiretaService.MontarAlternativa(
+            perna, null, 4.70m, [],
+            [[-22.86, -43.16], [-22.90, -43.20]], paradasAntes);
+        var rota = RotaDiretaService.MontarRotaPernas(
+            (-22.899, -43.199, "Casa"), (-22.911, -43.211, "Trabalho"),
+            [perna], [], 40,
+            [[[-22.90, -43.20], [-22.91, -43.21]]],
+            [4.70m], [[]], null, [[alternativa]],
+            [[[-22.85, -43.15], [-22.90, -43.20]]], [paradasAntes]);
+        Assert.Equal(paradasAntes, rota.Pernas[0].ParadasAntesEmbarque);
+        Assert.Equal(paradasAntes,
+            rota.Pernas[0].Alternativas[0].ParadasAntesEmbarque);
+        // As paradas anteriores nao entram nas paradas da viagem.
+        Assert.Empty(rota.Paradas);
+        var json = JsonSerializer.Serialize(
+            new RotasDiretaResposta([rota], null),
+            new JsonSerializerOptions
+                { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        Assert.Contains("\"paradasAntesEmbarque\"", json);
     }
 
     // Cenario do pedido real: BRT 10 de Guaratiba, troca para o

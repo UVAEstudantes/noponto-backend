@@ -10,13 +10,17 @@ namespace NoPonto.Application.DTOs.Rotas;
 // ("10 + 22 + 1"), embarque e o da primeira perna, desembarque o
 // da ultima, tarifa e a soma das pernas (null se alguma nao tiver
 // tarifa) e paradas junta as bolinhas de todas as pernas. O
-// detalhe por perna fica em pernas (1 a 3), o de cada troca em
+// detalhe por perna fica em pernas (1 a 3 na busca comum, ate 6
+// na cadeia de linhas forcadas completa), o de cada troca em
 // trocas. Cada perna e alternativa traz tambem
 // geometriaAntesEmbarque: o trecho do padrao imediatamente antes
 // do embarque (ate 12 km, terminando no embarque), para a tela
 // desenhar suave e mostrar o veiculo chegando; vazio quando o
-// embarque e o inicio do padrao. Nao entra em tempo, tarifa,
-// paradas nem nas etapas. Opcoes equivalentes (mesma estrutura,
+// embarque e o inicio do padrao. Junto vai paradasAntesEmbarque:
+// as paradas desse trecho anterior (sem a do embarque, no maximo
+// 40, dentro dos mesmos 12 km), para as bolinhas de onde o
+// veiculo vem. Nada disso entra em tempo, tarifa, paradas da
+// viagem nem nas etapas. Opcoes equivalentes (mesma estrutura,
 // mesmos embarque e desembarque em cada perna, mesmo modal e
 // mesma tarifa por perna, mudando so a linha de alguma perna)
 // nao ocupam vagas
@@ -58,7 +62,12 @@ public sealed class RotaDiretaRequest
     public string? Ordenacao { get; set; }
     // Quantas rotas devolver: padrao 10, teto 12.
     public int? Limite { get; set; }
-    // Teto de trocas da busca: 0 (so direta), 1 ou 2 (padrao).
+    // Teto de trocas da busca comum: 0 (so direta), 1 ou 2
+    // (padrao). Acima de 2, ate 5, so quando linhasForcadas
+    // cobre todas as pernas (quantidade de forcadas igual a
+    // maximoBaldeacoes + 1, de 4 a 6 linhas): ai a busca e a
+    // cadeia dirigida das linhas pedidas, sem combinatoria
+    // aberta. Sem forcadas completas, pedir mais de 2 e erro.
     public int? MaximoBaldeacoes { get; set; }
     // Linhas que a pessoa prefere, ex.: ["brt:10", "brt:12"].
     // Prefixo de modal e opcional ("884" casa qualquer modal);
@@ -71,9 +80,14 @@ public sealed class RotaDiretaRequest
     // Linhas que a rota precisa usar, na ordem, ex.:
     // ["brt:22", "metro:1"] exige uma perna BRT 22 antes de uma
     // perna de metro linha 1 (pode haver perna antes, entre ou
-    // depois). Sem rota que cumpra, rotas vem vazia e o motivo
-    // diz isso, em vez de ignorar o pedido. No maximo 3, e nao
-    // pode pedir mais linhas do que maximoBaldeacoes + 1 pernas.
+    // depois, dentro do teto de baldeacoes). Sem rota que
+    // cumpra, rotas vem vazia e o motivo diz isso, em vez de
+    // ignorar o pedido. No maximo 6, e nao pode pedir mais
+    // linhas do que maximoBaldeacoes + 1 pernas. Com 4 a 6
+    // linhas cobrindo todas as pernas (maximoBaldeacoes igual a
+    // quantidade - 1), a rota e exatamente essa cadeia, na
+    // ordem, com troca a pe de ate 500 m entre pernas vizinhas;
+    // linha repetida na cadeia e aceita como pedida.
     public string[]? LinhasForcadas { get; set; }
 }
 
@@ -108,6 +122,9 @@ public sealed record AlternativaPernaRotaResposta(
     // principal (ver PernaRotaResposta): trocar a linha na tela
     // nao pode perder o trecho de onde o veiculo vem.
     public double[][] GeometriaAntesEmbarque { get; init; } = [];
+    // Paradas desse trecho anterior, igual as da perna principal.
+    public IReadOnlyList<ParadaRotaResposta> ParadasAntesEmbarque
+        { get; init; } = [];
 }
 
 public sealed record PernaRotaResposta(
@@ -138,6 +155,14 @@ public sealed record PernaRotaResposta(
     // o inicio do padrao ou nao ha geometria confiavel. Nao entra
     // em tempo, tarifa, paradas nem nas etapas da rota.
     public double[][] GeometriaAntesEmbarque { get; init; } = [];
+    // Paradas do trecho antes do embarque, na ordem do sentido e
+    // sem a parada do embarque (ela ja e a bolinha do embarque):
+    // as ultimas 40 dentro dos 12 km anteriores, para a tela
+    // mostrar as bolinhas de onde o veiculo vem. Vazio quando o
+    // embarque e o inicio do padrao. Nao entra em tempo, tarifa,
+    // paradas da viagem nem nas etapas.
+    public IReadOnlyList<ParadaRotaResposta> ParadasAntesEmbarque
+        { get; init; } = [];
 }
 
 // Uma troca entre pernas vizinhas. MesmaParada true quando desce e
@@ -167,7 +192,8 @@ public sealed record RotaDiretaResposta(
     // Primeira troca ou null: formato antigo, mantido.
     TrocaRotaResposta? Troca)
 {
-    // Todas as trocas, na ordem: 0 na direta, 1 ou 2 na baldeacao.
+    // Todas as trocas, na ordem: 0 na direta, 1 ou 2 na busca
+    // comum e ate 5 na cadeia de linhas forcadas completa.
     public IReadOnlyList<TrocaRotaResposta> Trocas { get; init; } = [];
     public int NumeroBaldeacoes { get; init; }
     // Das linhasPreferidas pedidas, as que esta rota usa, no
