@@ -517,7 +517,6 @@ public sealed class RotaDiretaTests
             await Assert.ThrowsAsync<ArgumentException>(
                 () => service.CalcularAsync(pedido, default));
     }
-}
 
     // Cenario do pedido real: BRT 10 de Guaratiba, troca para o
     // BRT 22, troca para o metro ate perto da UVA Tijuca.
@@ -720,6 +719,8 @@ public sealed class RotaDiretaTests
             }, _ => { emitidos++; return Task.CompletedTask; }, default));
         Assert.Equal(0, emitidos);
     }
+
+}
 
 public sealed class BuscaLugaresTests
 {
