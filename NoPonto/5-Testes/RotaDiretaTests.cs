@@ -93,10 +93,11 @@ public sealed class RotaDiretaTests
             { (-22.90, -43.20), (-22.90, -43.21), (-22.90, -43.22) };
         var recorte = RotaDiretaService.RecortarGeometria(coordenadas, 0.25, 0.75);
         Assert.NotNull(recorte);
-        Assert.Equal(3, recorte!.Length);
+        // O ponto do meio e colinear e sai na simplificacao de 12 m;
+        // restam as pontas interpoladas do recorte.
+        Assert.Equal(2, recorte!.Length);
         Assert.Equal(-43.205, recorte[0][1], 3);
-        Assert.Equal(-43.21, recorte[1][1], 6);
-        Assert.Equal(-43.215, recorte[2][1], 3);
+        Assert.Equal(-43.215, recorte[1][1], 3);
         Assert.Null(RotaDiretaService.RecortarGeometria(coordenadas, 0.8, 0.2));
         Assert.Null(RotaDiretaService.RecortarGeometria(coordenadas, -0.1, 0.5));
         Assert.Null(RotaDiretaService.RecortarGeometria([coordenadas[0]], 0, 1));
