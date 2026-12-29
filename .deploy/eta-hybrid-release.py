@@ -298,17 +298,42 @@ def read_server_env_updates(current):
 # que por desenho nao quebra a API anterior.
 MIGRATION_BACKUPS_KEPT = 3
 
-def _migration_command(image, env_file, mode, timeout=300):
-    try:
-        output = run(['docker', 'run', '--rm', '--network', 'container:noponto_api',
-                      '--env-file', str(env_file), image,
-                      '--deploy-migrations', mode], timeout)
-    except subprocess.CalledProcessError as error:
-        # A saida do comando so traz ids de migration e status, sem segredo.
-        detail = (error.output or '').strip().splitlines()
-        raise RuntimeError('Migrations do deploy falharam (' + mode + '): '
-                           + (detail[-1] if detail else 'sem detalhe')) from None
-    return output
+def _migration_command(image, env_file, mode, timeout=240):
+    # Container com nome unico: no timeout, matar o cliente docker nao mata
+    # o container, que seguiria consumindo CPU/memoria e segurando conexao
+    # no servidor fraco (deploy de 2026-12-29 estourou 300 s no verificar
+    # sem explicar nada e podendo deixar orfao). O nome permite remover o
+    # orfao e o erro nomeia modo e timeout, com a API antiga intacta.
+    # verificar e so leitura e idempotente: uma segunda tentativa apos
+    # limpar o orfao. aplicar nunca repete: pode estar no meio de uma
+    # migration, entao falha nomeada e o deploy aborta como antes.
+    tentativas = 2 if mode == 'verificar' else 1
+    for tentativa in range(1, tentativas + 1):
+        nome = 'noponto-deploy-migrations-' + uuid.uuid4().hex[:12]
+        try:
+            return run(['docker', 'run', '--rm', '--name', nome,
+                        '--network', 'container:noponto_api',
+                        '--env-file', str(env_file), image,
+                        '--deploy-migrations', mode], timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                run(['docker', 'rm', '-f', nome], 60)
+            except Exception:
+                pass  # ja removido pelo --rm ou docker indisponivel
+            if tentativa < tentativas:
+                log('Migrations: verificar estourou %d s; container removido, '
+                    'tentando de novo.' % timeout)
+                continue
+            raise RuntimeError(
+                'Migrations do deploy: %s estourou o timeout de %d s '
+                '(%d tentativa(s)); container removido, deploy abortado '
+                'antes da troca, API antiga intacta.'
+                % (mode, timeout, tentativas)) from None
+        except subprocess.CalledProcessError as error:
+            # A saida do comando so traz ids de migration e status, sem segredo.
+            detail = (error.output or '').strip().splitlines()
+            raise RuntimeError('Migrations do deploy falharam (' + mode + '): '
+                               + (detail[-1] if detail else 'sem detalhe')) from None
 
 # O banco passa de 20 GB, quase tudo historico operacional regeneravel
 # (posicoes, passagens, telemetria). Dump completo com compressao padrao
@@ -436,7 +461,8 @@ def aplicar_migrations_deploy(image, environment, commit):
     env_file.write_text('\n'.join(lines) + '\n'); env_file.chmod(0o600)
     try:
         log('Migrations: verificando pendentes na imagem candidata.')
-        output = _migration_command(image, env_file, 'verificar', 300)
+        # 240 s por tentativa (2 no verificar) cabem no teto do job.
+        output = _migration_command(image, env_file, 'verificar', 240)
         pending = [line.split(' ', 1)[1] for line in output.splitlines()
                    if line.startswith('PENDENTE ')]
         if not pending:

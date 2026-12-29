@@ -317,6 +317,46 @@ class DeployMigrationsTests(unittest.TestCase):
         self.assertIn('destrutiva sem liberacao', str(error))
         self.assertEqual(['verificar', 'backup', 'aplicar'], chamadas)
 
+    def test_timeout_no_verificar_remove_orfao_e_tenta_de_novo(self):
+        import subprocess as sp
+        chamadas = []
+        def command(cmd, *a):
+            chamadas.append(cmd)
+            if cmd[:3] == ['docker', 'rm', '-f']:
+                return ''
+            if len([c for c in chamadas if c[-1] == 'verificar']) == 1:
+                raise sp.TimeoutExpired(cmd, 240)
+            return 'PENDENTES 0\n'
+        with patch.object(release, 'run', side_effect=command):
+            output = release._migration_command('img', 'env', 'verificar', 240)
+        self.assertEqual('PENDENTES 0\n', output)
+        # Container nomeado nas duas tentativas e orfao removido pelo nome.
+        nomes = [c[c.index('--name') + 1] for c in chamadas if '--name' in c]
+        self.assertEqual(2, len(nomes))
+        self.assertNotEqual(nomes[0], nomes[1])
+        self.assertIn(['docker', 'rm', '-f', nomes[0]], chamadas)
+
+    def test_timeout_persistente_nomeia_modo_e_aplicar_nao_repete(self):
+        import subprocess as sp
+        for mode, tentativas in (('verificar', 2), ('aplicar', 1)):
+            chamadas = []
+            def command(cmd, *a):
+                chamadas.append(cmd)
+                if cmd[:3] == ['docker', 'rm', '-f']:
+                    return ''
+                raise sp.TimeoutExpired(cmd, 240)
+            with patch.object(release, 'run', side_effect=command):
+                with self.assertRaises(RuntimeError) as raised:
+                    release._migration_command('img', 'env', mode, 240)
+            self.assertIn(mode, str(raised.exception))
+            self.assertIn('240 s', str(raised.exception))
+            self.assertIn('API antiga intacta', str(raised.exception))
+            self.assertEqual(tentativas,
+                             len([c for c in chamadas if c[-1] == mode]))
+            self.assertEqual(tentativas,
+                             len([c for c in chamadas
+                                  if c[:3] == ['docker', 'rm', '-f']]))
+
     def test_migration_antes_da_troca_e_falha_nao_troca_api(self):
         ci = CiReleaseTests('test_success_changes_only_api_image_and_persists_digest_sequence_and_live_rollback')
         _, _, _, files, _, up, error = ci.execute()

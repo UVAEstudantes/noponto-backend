@@ -48,11 +48,34 @@ internal static partial class DeployMigrationsCommand
                 Database = postgres.Database,
                 Username = postgres.User,
                 Password = postgres.Password,
-                ApplicationName = "noponto-deploy-migrations"
+                ApplicationName = "noponto-deploy-migrations",
+                // Falha rapido e nomeada em vez de pendurar ate o timeout
+                // do executor do deploy. O Migrate do aplicar mantem os
+                // 600 s configurados no EF abaixo.
+                Timeout = 15,
+                CommandTimeout = 30
             }.ConnectionString;
 
             await using var connection = new NpgsqlConnection(connectionString);
+            Console.WriteLine("Migrations: conectando.");
             await connection.OpenAsync();
+            Console.WriteLine("Migrations: conectado.");
+
+            if (modo == "verificar")
+            {
+                // Verificar nao monta o modelo EF inteiro so para listar
+                // pendentes: no servidor fraco, em pico, isso estourou o
+                // timeout do deploy em 2026-12-29 mesmo sem migration nova.
+                // Ids vem dos atributos da assembly e aplicadas da tabela
+                // de historico, por SQL direto.
+                var pendentesLeves = CalcularPendentes(
+                    IdsDeMigrationsDaAssembly(),
+                    await LerAplicadasAsync(connection));
+                Console.WriteLine($"PENDENTES {pendentesLeves.Count}");
+                foreach (var id in pendentesLeves)
+                    Console.WriteLine($"PENDENTE {id}");
+                return 0;
+            }
 
             var options = new DbContextOptionsBuilder<TransporteDbContext>()
                 .UseNpgsql(connection, npgsql =>
@@ -116,6 +139,39 @@ internal static partial class DeployMigrationsCommand
             return 1;
         }
     }
+
+    /// <summary>Ids de migration declarados na assembly, em ordem.</summary>
+    internal static List<string> IdsDeMigrationsDaAssembly() =>
+        typeof(TransporteDbContext).Assembly.GetTypes()
+            .Select(tipo => tipo.GetCustomAttributes(typeof(MigrationAttribute), false)
+                .Cast<MigrationAttribute>().FirstOrDefault()?.Id)
+            .Where(id => id is not null)
+            .Select(id => id!)
+            .OrderBy(id => id, StringComparer.Ordinal)
+            .ToList();
+
+    private static async Task<HashSet<string>> LerAplicadasAsync(NpgsqlConnection connection)
+    {
+        var aplicadas = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                "SELECT \"MigrationId\" FROM \"__EFMigrationsHistory\"", connection);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+                aplicadas.Add(reader.GetString(0));
+        }
+        catch (PostgresException ex) when (ex.SqlState == "42P01")
+        {
+            // Banco novo, sem historico: tudo esta pendente.
+        }
+        return aplicadas;
+    }
+
+    /// <summary>Pendentes = declaradas na assembly e fora do historico.</summary>
+    internal static List<string> CalcularPendentes(
+        List<string> declaradas, HashSet<string> aplicadas) =>
+        declaradas.Where(id => !aplicadas.Contains(id)).ToList();
 
     /// <summary>Ids pendentes cujo SQL gerado contém operação destrutiva.</summary>
     internal static List<string> MigrationsDestrutivas(TransporteDbContext db, List<string> pendentes)
