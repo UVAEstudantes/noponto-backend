@@ -210,7 +210,25 @@ public sealed class BuscaLugaresService(
         var indiceNumero = Array.FindIndex(normalizadas,
             x => Regex.IsMatch(x, @"^\d{1,6}[a-z]?$"));
         var indiceVia = Array.FindIndex(normalizadas, x => TiposVia.Contains(x));
-        if (indiceNumero < 0) return null;
+        if (indiceNumero < 0)
+        {
+            // "Rua Conde de Bonfim, 1000, Tijuca" e "Av. Presidente
+            // Vargas, 1000 - Centro": o numero abre um segmento
+            // depois da rua, e o resto desse segmento e o bairro.
+            for (var i = 1; i < segmentos.Length; i++)
+            {
+                var casamento = Regex.Match(segmentos[i],
+                    @"^(\d{1,6}[a-zA-Z]?)\b\s*-?\s*(.*)$");
+                if (!casamento.Success) continue;
+                var partesBairro = new[] { casamento.Groups[2].Value }
+                    .Concat(segmentos.Skip(i + 1))
+                    .Where(x => !string.IsNullOrWhiteSpace(x));
+                return MontarEndereco(segmentos[0],
+                    casamento.Groups[1].Value,
+                    string.Join(", ", partesBairro));
+            }
+            return null;
+        }
         if (indiceVia < 0 && segmentos.Length < 2) return null;
 
         string rua;
@@ -232,14 +250,10 @@ public sealed class BuscaLugaresService(
         }
         else
         {
-            // "Conde de Bonfim, 1000, Tijuca": a rua e o primeiro
-            // segmento sem o numero, se o numero veio em outro.
-            var segmentoNumero = Array.FindIndex(segmentos,
-                x => Regex.IsMatch(Normalizar(x), @"^\d{1,6}[a-z]?$"));
-            if (segmentoNumero <= 0) return null;
-            rua = segmentos[0];
-            bairro = string.Join(", ", segmentos.Skip(segmentoNumero + 1));
-            return MontarEndereco(rua, Normalizar(segmentos[segmentoNumero]), bairro);
+            // "Conde de Bonfim 1000, Tijuca": sem tipo de via, a rua
+            // e o que vem antes do numero no primeiro segmento.
+            if (indiceNumero == 0) return null;
+            rua = string.Join(' ', palavras[..indiceNumero]);
         }
         return MontarEndereco(rua, normalizadas[indiceNumero], bairro);
     }
