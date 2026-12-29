@@ -506,4 +506,33 @@ public sealed class BuscaLugaresTests
         Assert.Single(resultado, x => x.Tipo == "rua");
         Assert.True(resultado.Count <= BuscaLugaresService.LimiteResultados);
     }
+
+    [Theory]
+    [InlineData("Ônibus", "onibus")]
+    [InlineData("BRT", "brt")]
+    [InlineData("VLT", "vlt")]
+    [InlineData("Metrô", "metro")]
+    [InlineData("Trem", "trem")]
+    [InlineData("Barcas", "barca")]
+    public void ModalChaveReconheceOsSeisModais(string nome, string chave)
+        => Assert.Equal(chave, RotaDiretaService.ModalChave(nome));
+
+    [Fact]
+    public void EsperaEVelocidadePorModalSaoHonestas()
+    {
+        Assert.True(RotaDiretaService.EsperaModal("barca")
+            > RotaDiretaService.EsperaModal("metro"));
+        Assert.True(RotaDiretaService.VelocidadeModal("metro")
+            > RotaDiretaService.VelocidadeModal("onibus"));
+    }
+
+    [Fact]
+    public void RecorteSimplificaPontosQuaseRetos()
+    {
+        var coordenadas = Enumerable.Range(0, 101)
+            .Select(i => (-22.9 + i * 0.0001, -43.2)).ToArray();
+        var recorte = RotaDiretaService.RecortarGeometria(coordenadas, 0, 1);
+        Assert.NotNull(recorte);
+        Assert.True(recorte!.Length <= 3);
+    }
 }
