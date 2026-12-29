@@ -56,10 +56,18 @@ internal static partial class DeployMigrationsCommand
                 CommandTimeout = 30
             }.ConnectionString;
 
+            // Teto interno do verificar: conectar e ler o historico nao
+            // pode pendurar ate o timeout do executor. Aplicar nao usa o
+            // token, porque o Migrate legitimo pode passar disso.
+            using var limiteVerificar = new CancellationTokenSource(
+                TimeSpan.FromSeconds(90));
+            var token = modo == "verificar"
+                ? limiteVerificar.Token
+                : CancellationToken.None;
             await using var connection = new NpgsqlConnection(connectionString);
-            Console.WriteLine("Migrations: conectando.");
-            await connection.OpenAsync();
-            Console.WriteLine("Migrations: conectado.");
+            Etapa("Migrations: conectando.");
+            await connection.OpenAsync(token);
+            Etapa("Migrations: conectado.");
 
             if (modo == "verificar")
             {
@@ -68,9 +76,13 @@ internal static partial class DeployMigrationsCommand
                 // timeout do deploy em 2026-12-29 mesmo sem migration nova.
                 // Ids vem dos atributos da assembly e aplicadas da tabela
                 // de historico, por SQL direto.
+                Etapa("Migrations: listando declaradas na assembly.");
+                var declaradas = IdsDeMigrationsDaAssembly();
+                Etapa($"Migrations: {declaradas.Count} declaradas; " +
+                      "lendo historico.");
                 var pendentesLeves = CalcularPendentes(
-                    IdsDeMigrationsDaAssembly(),
-                    await LerAplicadasAsync(connection));
+                    declaradas,
+                    await LerAplicadasAsync(connection, token));
                 Console.WriteLine($"PENDENTES {pendentesLeves.Count}");
                 foreach (var id in pendentesLeves)
                     Console.WriteLine($"PENDENTE {id}");
@@ -150,15 +162,24 @@ internal static partial class DeployMigrationsCommand
             .OrderBy(id => id, StringComparer.Ordinal)
             .ToList();
 
-    private static async Task<HashSet<string>> LerAplicadasAsync(NpgsqlConnection connection)
+    // Etapa com flush imediato: com a saida em pipe, sem flush o log do
+    // deploy fica mudo e um passo lento parece travamento sem pista.
+    private static void Etapa(string mensagem)
+    {
+        Console.WriteLine(mensagem);
+        Console.Out.Flush();
+    }
+
+    private static async Task<HashSet<string>> LerAplicadasAsync(
+        NpgsqlConnection connection, CancellationToken token)
     {
         var aplicadas = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             await using var command = new NpgsqlCommand(
                 "SELECT \"MigrationId\" FROM \"__EFMigrationsHistory\"", connection);
-            await using var reader = await command.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
+            await using var reader = await command.ExecuteReaderAsync(token);
+            while (await reader.ReadAsync(token))
                 aplicadas.Add(reader.GetString(0));
         }
         catch (PostgresException ex) when (ex.SqlState == "42P01")
