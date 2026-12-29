@@ -93,10 +93,11 @@ public sealed class RotaDiretaTests
             { (-22.90, -43.20), (-22.90, -43.21), (-22.90, -43.22) };
         var recorte = RotaDiretaService.RecortarGeometria(coordenadas, 0.25, 0.75);
         Assert.NotNull(recorte);
-        Assert.Equal(3, recorte!.Length);
+        // O ponto do meio e colinear e sai na simplificacao de 12 m;
+        // restam as pontas interpoladas do recorte.
+        Assert.Equal(2, recorte!.Length);
         Assert.Equal(-43.205, recorte[0][1], 3);
-        Assert.Equal(-43.21, recorte[1][1], 6);
-        Assert.Equal(-43.215, recorte[2][1], 3);
+        Assert.Equal(-43.215, recorte[1][1], 3);
         Assert.Null(RotaDiretaService.RecortarGeometria(coordenadas, 0.8, 0.2));
         Assert.Null(RotaDiretaService.RecortarGeometria(coordenadas, -0.1, 0.5));
         Assert.Null(RotaDiretaService.RecortarGeometria([coordenadas[0]], 0, 1));
@@ -505,5 +506,34 @@ public sealed class BuscaLugaresTests
         // Trechos da mesma rua no mesmo bairro sao um resultado so.
         Assert.Single(resultado, x => x.Tipo == "rua");
         Assert.True(resultado.Count <= BuscaLugaresService.LimiteResultados);
+    }
+
+    [Theory]
+    [InlineData("Ônibus", "onibus")]
+    [InlineData("BRT", "brt")]
+    [InlineData("VLT", "vlt")]
+    [InlineData("Metrô", "metro")]
+    [InlineData("Trem", "trem")]
+    [InlineData("Barcas", "barca")]
+    public void ModalChaveReconheceOsSeisModais(string nome, string chave)
+        => Assert.Equal(chave, RotaDiretaService.ModalChave(nome));
+
+    [Fact]
+    public void EsperaEVelocidadePorModalSaoHonestas()
+    {
+        Assert.True(RotaDiretaService.EsperaModal("barca")
+            > RotaDiretaService.EsperaModal("metro"));
+        Assert.True(RotaDiretaService.VelocidadeModal("metro")
+            > RotaDiretaService.VelocidadeModal("onibus"));
+    }
+
+    [Fact]
+    public void RecorteSimplificaPontosQuaseRetos()
+    {
+        var coordenadas = Enumerable.Range(0, 101)
+            .Select(i => (-22.9 + i * 0.0001, -43.2)).ToArray();
+        var recorte = RotaDiretaService.RecortarGeometria(coordenadas, 0, 1);
+        Assert.NotNull(recorte);
+        Assert.True(recorte!.Length <= 3);
     }
 }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Microsoft.EntityFrameworkCore;
 using NoPonto.Application.DTOs.Rotas;
 
@@ -37,6 +38,41 @@ public sealed class RotaDiretaService(TransporteDbContext db)
     internal const double EsperaAssumidaMinutos = 7.5;
     internal const double PenalidadeTrocaMinutos = 5;
 
+    // Caches limitados: padrao/versao muda raramente e a rota e
+    // estimativa, entao poucos minutos nao mudam a qualidade; o teto
+    // protege a memoria do servidor fraco.
+    private static readonly ConcurrentDictionary<string, (DateTimeOffset Expira, RotasDiretaResposta Resposta)> CacheRotas = new();
+    private static readonly ConcurrentDictionary<Guid, (DateTimeOffset Expira, List<OcorrenciaTroca> Itens)> CacheOcorrencias = new();
+    private static readonly ConcurrentDictionary<Guid, (DateTimeOffset Expira, (double Latitude, double Longitude)[] Pontos)> CacheGeometrias = new();
+
+    internal static string ModalChave(string? nome)
+    {
+        var n = (nome ?? "").ToLowerInvariant();
+        if (n.Contains("brt")) return "brt";
+        if (n.Contains("vlt")) return "vlt";
+        if (n.Contains("metr")) return "metro";
+        if (n.Contains("trem")) return "trem";
+        if (n.Contains("barca")) return "barca";
+        return "onibus";
+    }
+    internal static string ModalRotulo(string chave) => chave switch
+    {
+        "brt" => "BRT", "vlt" => "VLT", "metro" => "Metrô",
+        "trem" => "Trem", "barca" => "Barca", _ => "Ônibus"
+    };
+    // Velocidade tipica e espera assumida por modal, rotuladas como
+    // estimativa: metro/trem/barca nao tem tempo real nesta medicao.
+    internal static double VelocidadeModal(string chave) => chave switch
+    {
+        "brt" => 420, "vlt" => 330, "metro" => 580,
+        "trem" => 650, "barca" => 420, _ => OnibusMetrosPorMinuto
+    };
+    internal static double EsperaModal(string chave) => chave switch
+    {
+        "brt" => 5, "vlt" => 6, "metro" => 5,
+        "trem" => 12, "barca" => 25, _ => EsperaAssumidaMinutos
+    };
+
     internal sealed class ParadaProxima
     {
         public Guid ParadaId { get; set; }
@@ -49,7 +85,8 @@ public sealed class RotaDiretaService(TransporteDbContext db)
     internal sealed record OcorrenciaCandidata(
         Guid PadraoVersaoId, Guid LinhaId, Guid ModalId, string LinhaCodigo,
         string LinhaNome, string SentidoNome, Guid SentidoId, Guid ParadaId,
-        int Ordem, double PosicaoTracado, double DistanciaAcumuladaMetros);
+        int Ordem, double PosicaoTracado, double DistanciaAcumuladaMetros,
+        string ModalNome = "Ônibus");
 
     internal sealed record Candidata(
         OcorrenciaCandidata Embarque, OcorrenciaCandidata Desembarque,
@@ -79,19 +116,33 @@ public sealed class RotaDiretaService(TransporteDbContext db)
         RotaDiretaRequest? pedido, CancellationToken ct)
     {
         var (origem, destino, raio) = Validar(pedido);
+        var chaveCache = $"{origem.Latitude:F4},{origem.Longitude:F4}>{destino.Latitude:F4},{destino.Longitude:F4}@{raio:0}";
+        if (CacheRotas.TryGetValue(chaveCache, out var emCache)
+            && emCache.Expira > DateTimeOffset.UtcNow)
+            return emCache.Resposta;
+        var resposta = await CalcularSemCacheAsync(origem, destino, raio, ct);
+        if (CacheRotas.Count > 256) CacheRotas.Clear();
+        CacheRotas[chaveCache] = (DateTimeOffset.UtcNow.AddMinutes(5), resposta);
+        return resposta;
+    }
+
+    private async Task<RotasDiretaResposta> CalcularSemCacheAsync(
+        (double Latitude, double Longitude, string Nome) origem,
+        (double Latitude, double Longitude, string Nome) destino,
+        double raio, CancellationToken ct)
+    {
         var paradasOrigem = await ParadasProximasAsync(origem, raio, ct);
         if (paradasOrigem.Count == 0)
-            return new([], "Nenhuma parada de ônibus perto da origem dentro do raio de caminhada.");
+            return new([], "Nenhuma parada perto da origem dentro do raio de caminhada.");
         var paradasDestino = await ParadasProximasAsync(destino, raio, ct);
         if (paradasDestino.Count == 0)
-            return new([], "Nenhuma parada de ônibus perto do destino dentro do raio de caminhada.");
+            return new([], "Nenhuma parada perto do destino dentro do raio de caminhada.");
 
         var ids = paradasOrigem.Select(x => x.ParadaId)
             .Concat(paradasDestino.Select(x => x.ParadaId)).Distinct().ToArray();
         var ocorrencias = await db.OcorrenciasParadasPadroes.AsNoTracking()
             .Where(x => ids.Contains(x.ParadaId)
-                && x.PadraoVersao.PadraoOperacional.VersaoAtualId == x.PadraoVersaoId
-                && x.PadraoVersao.PadraoOperacional.Sentido.Linha.Modal.Nome == "Ônibus")
+                && x.PadraoVersao.PadraoOperacional.VersaoAtualId == x.PadraoVersaoId)
             .Select(x => new OcorrenciaCandidata(
                 x.PadraoVersaoId,
                 x.PadraoVersao.PadraoOperacional.Sentido.LinhaId,
@@ -101,14 +152,25 @@ public sealed class RotaDiretaService(TransporteDbContext db)
                 x.PadraoVersao.PadraoOperacional.Sentido.Nome,
                 x.PadraoVersao.PadraoOperacional.SentidoId,
                 x.ParadaId, x.Ordem, x.PosicaoTracado,
-                x.DistanciaAcumuladaMetros))
+                x.DistanciaAcumuladaMetros,
+                x.PadraoVersao.PadraoOperacional.Sentido.Linha.Modal.Nome))
             .ToListAsync(ct);
 
         var diretas = Combinar(paradasOrigem, paradasDestino, ocorrencias);
-        var baldeacoes = await BaldeacoesAsync(origem, destino,
+        // Poda exata: com 5 diretas, se a pior ja bate o piso teorico
+        // de qualquer baldeacao, ela nao entra no top 5.
+        var pisoBaldeacao = TempoCaminhada(paradasOrigem.Min(x => x.DistanciaMetros))
+            + TempoCaminhada(paradasDestino.Min(x => x.DistanciaMetros))
+            + 2 * 5 + PenalidadeTrocaMinutos
+            + DistanciaMetros(origem.Latitude, origem.Longitude,
+                destino.Latitude, destino.Longitude) * 0.7 / 650;
+        var baldeacoes = diretas.Count >= LimiteRotas
+                && diretas[^1].TempoTotalMinutos <= pisoBaldeacao
+            ? (IReadOnlyList<CandidataBaldeacao>)[]
+            : await BaldeacoesAsync(origem, destino,
             paradasOrigem, paradasDestino, ocorrencias, ct);
         if (diretas.Count == 0 && baldeacoes.Count == 0)
-            return new([], "Nenhuma linha de ônibus direta nem combinação com uma baldeação liga as paradas próximas da origem às do destino neste sentido.");
+            return new([], "Nenhuma linha direta nem combinação com uma baldeação liga as paradas próximas da origem às do destino neste sentido.");
 
         // Direta e baldeacao disputam as mesmas vagas pelo tempo
         // total; a penalidade e a segunda espera ja estao no tempo
@@ -195,8 +257,8 @@ public sealed class RotaDiretaService(TransporteDbContext db)
                 var distanciaViagem = DistanciaViagem(embarque, desembarque,
                     paradaEmbarque, paradaDesembarque);
                 var tempo = TempoCaminhada(paradaEmbarque.DistanciaMetros)
-                    + EsperaAssumidaMinutos
-                    + distanciaViagem / OnibusMetrosPorMinuto
+                    + EsperaModal(ModalChave(embarque.ModalNome))
+                    + distanciaViagem / VelocidadeModal(ModalChave(embarque.ModalNome))
                     + TempoCaminhada(paradaDesembarque.DistanciaMetros);
                 candidatas.Add(new(embarque, desembarque, paradaEmbarque,
                     paradaDesembarque, distanciaViagem, tempo));
@@ -263,6 +325,26 @@ public sealed class RotaDiretaService(TransporteDbContext db)
     }
 
     private async Task<List<OcorrenciaTroca>> OcorrenciasDosPadroesAsync(
+        Guid[] padraoVersaoIds, CancellationToken ct)
+    {
+        var faltantes = padraoVersaoIds.Where(id =>
+            !CacheOcorrencias.TryGetValue(id, out var c)
+            || c.Expira <= DateTimeOffset.UtcNow).ToArray();
+        if (faltantes.Length > 0)
+        {
+            var lidas = await LerOcorrenciasDosPadroesAsync(faltantes, ct);
+            if (CacheOcorrencias.Count > 512) CacheOcorrencias.Clear();
+            foreach (var grupo in lidas.GroupBy(x => x.Ocorrencia.PadraoVersaoId))
+                CacheOcorrencias[grupo.Key] =
+                    (DateTimeOffset.UtcNow.AddMinutes(10), grupo.ToList());
+            foreach (var id in faltantes.Where(id => !CacheOcorrencias.ContainsKey(id)))
+                CacheOcorrencias[id] = (DateTimeOffset.UtcNow.AddMinutes(10), []);
+        }
+        return padraoVersaoIds
+            .SelectMany(id => CacheOcorrencias[id].Itens).ToList();
+    }
+
+    private async Task<List<OcorrenciaTroca>> LerOcorrenciasDosPadroesAsync(
         Guid[] padraoVersaoIds, CancellationToken ct) =>
         await db.OcorrenciasParadasPadroes.AsNoTracking()
             .Where(x => padraoVersaoIds.Contains(x.PadraoVersaoId))
@@ -278,7 +360,8 @@ public sealed class RotaDiretaService(TransporteDbContext db)
                     x.PadraoVersao.PadraoOperacional.Sentido.Nome,
                     x.PadraoVersao.PadraoOperacional.SentidoId,
                     x.ParadaId, x.Ordem, x.PosicaoTracado,
-                    x.DistanciaAcumuladaMetros),
+                    x.DistanciaAcumuladaMetros,
+                    x.PadraoVersao.PadraoOperacional.Sentido.Linha.Modal.Nome),
                 x.Parada.Nome, x.Parada.Localizacao.Y, x.Parada.Localizacao.X))
             .ToListAsync(ct);
 
@@ -320,8 +403,8 @@ public sealed class RotaDiretaService(TransporteDbContext db)
             entradasA.Add(new(new(embarque.Ocorrencia, troca.Ocorrencia,
                     embarque.Parada, paradaTroca, distancia),
                 TempoCaminhada(embarque.Parada.DistanciaMetros)
-                    + EsperaAssumidaMinutos
-                    + distancia / OnibusMetrosPorMinuto));
+                    + EsperaModal(ModalChave(embarque.Ocorrencia.ModalNome))
+                    + distancia / VelocidadeModal(ModalChave(embarque.Ocorrencia.ModalNome))));
         }
         var entradasB = new List<EntradaTroca>();
         foreach (var troca in ocorrenciasB
@@ -338,15 +421,24 @@ public sealed class RotaDiretaService(TransporteDbContext db)
             if (distancia < DistanciaMinimaPernaMetros) continue;
             entradasB.Add(new(new(troca.Ocorrencia, desembarque.Ocorrencia,
                     paradaTroca, desembarque.Parada, distancia),
-                EsperaAssumidaMinutos
-                    + distancia / OnibusMetrosPorMinuto
+                EsperaModal(ModalChave(troca.Ocorrencia.ModalNome))
+                    + distancia / VelocidadeModal(ModalChave(troca.Ocorrencia.ModalNome))
                     + TempoCaminhada(desembarque.Parada.DistanciaMetros)));
         }
         if (entradasA.Count == 0 || entradasB.Count == 0) return [];
-        entradasA = entradasA.OrderBy(x => x.TempoParcial)
-            .Take(LimiteEntradasTroca).ToList();
-        entradasB = entradasB.OrderBy(x => x.TempoParcial)
-            .Take(LimiteEntradasTroca).ToList();
+        // Dominancia: mesma parada de troca + linha + sentido, so a
+        // entrada de menor tempo parcial pode vencer; as outras sao
+        // variantes piores e so explodem o pareamento.
+        entradasA = entradasA
+            .GroupBy(x => (x.Perna.ParadaDesembarque.ParadaId,
+                x.Perna.Embarque.LinhaId, x.Perna.Embarque.SentidoId))
+            .Select(g => g.OrderBy(x => x.TempoParcial).First())
+            .OrderBy(x => x.TempoParcial).Take(LimiteEntradasTroca).ToList();
+        entradasB = entradasB
+            .GroupBy(x => (x.Perna.ParadaEmbarque.ParadaId,
+                x.Perna.Embarque.LinhaId, x.Perna.Embarque.SentidoId))
+            .Select(g => g.OrderBy(x => x.TempoParcial).First())
+            .OrderBy(x => x.TempoParcial).Take(LimiteEntradasTroca).ToList();
 
         // Pareia paradas, nao entradas: grade de celulas do tamanho
         // do raio de troca, olhando a celula e as vizinhas. So
@@ -454,10 +546,10 @@ public sealed class RotaDiretaService(TransporteDbContext db)
             : [[embarque.Latitude, embarque.Longitude],
                [desembarque.Latitude, desembarque.Longitude]];
         return new(perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome,
-            perna.Embarque.SentidoNome, "onibus",
+            perna.Embarque.SentidoNome, ModalChave(perna.Embarque.ModalNome),
             RespostaParada(embarque, perna.Embarque),
             RespostaParada(desembarque, perna.Desembarque),
-            Arredondar(perna.DistanciaViagemMetros / OnibusMetrosPorMinuto),
+            Arredondar(perna.DistanciaViagemMetros / VelocidadeModal(ModalChave(perna.Embarque.ModalNome))),
             Arredondar(perna.DistanciaViagemMetros), tarifa,
             paradas ?? [], viagem);
     }
@@ -470,15 +562,15 @@ public sealed class RotaDiretaService(TransporteDbContext db)
         Arredondar(distanciaLinhaRetaMetros * FatorCaminhadaLinhaReta),
         [[de.Latitude, de.Longitude], [para.Latitude, para.Longitude]]);
 
-    private static EtapaRotaResposta EtapaEspera(ParadaProxima parada) => new(
+    private static EtapaRotaResposta EtapaEspera(ParadaProxima parada, string modalChave = "onibus") => new(
         "espera",
-        $"Espera assumida de {EsperaAssumidaMinutos:0.#} min em {parada.Nome} (sem frequência nem tempo real nesta medição).",
-        Arredondar(EsperaAssumidaMinutos), 0,
+        $"Espera assumida de {EsperaModal(modalChave):0.#} min em {parada.Nome} (estimativa por modal, sem tempo real nesta medição).",
+        Arredondar(EsperaModal(modalChave)), 0,
         [[parada.Latitude, parada.Longitude]]);
 
     private static EtapaRotaResposta EtapaViagem(PernaRotaResposta perna) => new(
         "viagem",
-        $"Ônibus {perna.LinhaCodigo} sentido {perna.SentidoNome}, de {perna.Embarque.Nome} até {perna.Desembarque.Nome}. Tempo estimado pela velocidade típica de 18 km/h.",
+        $"{ModalRotulo(perna.Modal)} {perna.LinhaCodigo} sentido {perna.SentidoNome}, de {perna.Embarque.Nome} até {perna.Desembarque.Nome}. Tempo estimado pela velocidade típica do modal.",
         perna.TempoViagemMinutos, perna.DistanciaViagemMetros, perna.Geometria);
 
     internal static RotaDiretaResposta MontarRota(
@@ -505,7 +597,7 @@ public sealed class RotaDiretaService(TransporteDbContext db)
                 $"Caminhada estimada de {origem.Nome} até {candidata.ParadaEmbarque.Nome} (linha reta, sem caminho real).",
                 origemParada, candidata.ParadaEmbarque,
                 candidata.ParadaEmbarque.DistanciaMetros),
-            EtapaEspera(candidata.ParadaEmbarque),
+            EtapaEspera(candidata.ParadaEmbarque, perna.Modal),
             EtapaViagem(perna),
             EtapaCaminhada(
                 $"Caminhada estimada de {candidata.ParadaDesembarque.Nome} até {destino.Nome} (linha reta, sem caminho real).",
@@ -516,11 +608,11 @@ public sealed class RotaDiretaService(TransporteDbContext db)
             + candidata.ParadaDesembarque.DistanciaMetros) * FatorCaminhadaLinhaReta;
         return new RotaDiretaResposta(
             candidata.Embarque.LinhaCodigo, candidata.Embarque.LinhaNome,
-            candidata.Embarque.SentidoNome, "onibus",
+            candidata.Embarque.SentidoNome, perna.Modal,
             Arredondar(candidata.TempoTotalMinutos),
             Arredondar(TempoCaminhada(candidata.ParadaEmbarque.DistanciaMetros)
                 + TempoCaminhada(candidata.ParadaDesembarque.DistanciaMetros)),
-            Arredondar(EsperaAssumidaMinutos), perna.TempoViagemMinutos,
+            Arredondar(EsperaModal(perna.Modal)), perna.TempoViagemMinutos,
             Arredondar(caminhadaMetros), tarifa,
             perna.Embarque, perna.Desembarque,
             etapas,
@@ -551,7 +643,7 @@ public sealed class RotaDiretaService(TransporteDbContext db)
         var troca = new TrocaRotaResposta(
             primeira.Desembarque, segunda.Embarque, mesmaParada,
             Arredondar(caminhadaTrocaMetros), Arredondar(tempoCaminhadaTroca),
-            Arredondar(EsperaAssumidaMinutos), Arredondar(PenalidadeTrocaMinutos));
+            Arredondar(EsperaModal(segunda.Modal)), Arredondar(PenalidadeTrocaMinutos));
         var etapaTroca = new EtapaRotaResposta("baldeacao",
             mesmaParada
                 ? $"Baldeação em {paradaTrocaA.Nome}: desça do ônibus {primeira.LinhaCodigo} e embarque no {segunda.LinhaCodigo} na mesma parada. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida."
@@ -576,10 +668,10 @@ public sealed class RotaDiretaService(TransporteDbContext db)
                 $"Caminhada estimada de {origem.Nome} até {candidata.Primeira.ParadaEmbarque.Nome} (linha reta, sem caminho real).",
                 origemParada, candidata.Primeira.ParadaEmbarque,
                 candidata.Primeira.ParadaEmbarque.DistanciaMetros),
-            EtapaEspera(candidata.Primeira.ParadaEmbarque),
+            EtapaEspera(candidata.Primeira.ParadaEmbarque, primeira.Modal),
             EtapaViagem(primeira),
             etapaTroca,
-            EtapaEspera(paradaTrocaB),
+            EtapaEspera(paradaTrocaB, segunda.Modal),
             EtapaViagem(segunda),
             EtapaCaminhada(
                 $"Caminhada estimada de {candidata.Segunda.ParadaDesembarque.Nome} até {destino.Nome} (linha reta, sem caminho real).",
@@ -599,12 +691,12 @@ public sealed class RotaDiretaService(TransporteDbContext db)
         return new RotaDiretaResposta(
             $"{primeira.LinhaCodigo} + {segunda.LinhaCodigo}",
             $"{primeira.LinhaNome} + {segunda.LinhaNome}",
-            $"{primeira.SentidoNome} + {segunda.SentidoNome}", "onibus",
+            $"{primeira.SentidoNome} + {segunda.SentidoNome}", primeira.Modal,
             Arredondar(candidata.TempoTotalMinutos),
             Arredondar(TempoCaminhada(candidata.Primeira.ParadaEmbarque.DistanciaMetros)
                 + tempoCaminhadaTroca
                 + TempoCaminhada(candidata.Segunda.ParadaDesembarque.DistanciaMetros)),
-            Arredondar(EsperaAssumidaMinutos * 2),
+            Arredondar(EsperaModal(primeira.Modal) + EsperaModal(segunda.Modal)),
             Arredondar(primeira.TempoViagemMinutos + segunda.TempoViagemMinutos),
             Arredondar(caminhadaMetros),
             tarifaPrimeira is not null && tarifaSegunda is not null
@@ -640,7 +732,39 @@ public sealed class RotaDiretaService(TransporteDbContext db)
             if (acumuladas[i] > inicio && acumuladas[i] < fim)
                 pontos.Add([coordenadas[i].Latitude, coordenadas[i].Longitude]);
         pontos.Add(Interpolar(coordenadas, acumuladas, fim));
-        return pontos.Count >= 2 ? pontos.ToArray() : null;
+        if (pontos.Count < 2) return null;
+        // Douglas-Peucker 12 m: corta o payload sem mudar o desenho
+        // visivel no mapa (a rota vinha com 200+ KB de geometria).
+        var manter = new bool[pontos.Count];
+        manter[0] = manter[^1] = true;
+        void Simplificar(int ini, int fim)
+        {
+            var maior = 0.0; var indice = -1;
+            for (var i = ini + 1; i < fim; i++)
+            {
+                var d = DistanciaPontoSegmento(pontos[i], pontos[ini], pontos[fim]);
+                if (d > maior) { maior = d; indice = i; }
+            }
+            if (indice < 0 || maior <= 12) return;
+            manter[indice] = true;
+            Simplificar(ini, indice); Simplificar(indice, fim);
+        }
+        Simplificar(0, pontos.Count - 1);
+        return pontos.Where((_, i) => manter[i]).ToArray();
+    }
+
+    private static double DistanciaPontoSegmento(
+        double[] ponto, double[] a, double[] b)
+    {
+        const double metrosPorGrau = 111_320;
+        var px = ponto[1] * metrosPorGrau; var py = ponto[0] * metrosPorGrau;
+        var ax = a[1] * metrosPorGrau; var ay = a[0] * metrosPorGrau;
+        var bx = b[1] * metrosPorGrau; var by = b[0] * metrosPorGrau;
+        var dx = bx - ax; var dy = by - ay;
+        var t = dx * dx + dy * dy <= 0 ? 0
+            : Math.Clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0, 1);
+        var ex = px - (ax + t * dx); var ey = py - (ay + t * dy);
+        return Math.Sqrt(ex * ex + ey * ey);
     }
 
     private static double[] Interpolar(
@@ -699,8 +823,7 @@ WHERE ST_DWithin(p.""Localizacao""::geography,
           AND po.""VersaoAtualId"" = v.""Id""
       JOIN ""Sentidos"" s ON s.""Id"" = po.""SentidoId""
       JOIN ""Linhas"" l ON l.""Id"" = s.""LinhaId""
-      JOIN ""Modais"" m ON m.""Id"" = l.""ModalId""
-      WHERE o.""ParadaId"" = p.""Id"" AND m.""Nome"" = 'Ônibus')
+      WHERE o.""ParadaId"" = p.""Id"")
 ORDER BY ""DistanciaMetros""
 LIMIT {LimiteParadasCandidatas};";
         return await db.Database.SqlQuery<ParadaProxima>(sql).ToListAsync(ct);
@@ -724,12 +847,21 @@ LIMIT {LimiteParadasCandidatas};";
         IReadOnlyList<Trecho> trechos, CancellationToken ct)
     {
         var ids = trechos.Select(x => x.PadraoVersaoId).Distinct().ToArray();
-        var versoes = await db.PadroesVersoes.AsNoTracking()
-            .Where(x => ids.Contains(x.Id))
-            .Select(x => new { x.Id, x.Geometria }).ToListAsync(ct);
-        var coordenadas = versoes.ToDictionary(x => x.Id,
-            x => x.Geometria.Coordinates
-                .Select(c => (Latitude: c.Y, Longitude: c.X)).ToArray());
+        var faltantes = ids.Where(id => !CacheGeometrias.TryGetValue(id, out var c)
+            || c.Expira <= DateTimeOffset.UtcNow).ToArray();
+        if (faltantes.Length > 0)
+        {
+            var versoes = await db.PadroesVersoes.AsNoTracking()
+                .Where(x => faltantes.Contains(x.Id))
+                .Select(x => new { x.Id, x.Geometria }).ToListAsync(ct);
+            if (CacheGeometrias.Count > 256) CacheGeometrias.Clear();
+            foreach (var versao in versoes)
+                CacheGeometrias[versao.Id] = (DateTimeOffset.UtcNow.AddMinutes(30),
+                    versao.Geometria.Coordinates
+                        .Select(c => (Latitude: c.Y, Longitude: c.X)).ToArray());
+        }
+        var coordenadas = ids.Where(CacheGeometrias.ContainsKey)
+            .ToDictionary(id => id, id => CacheGeometrias[id].Pontos);
         var resultado = new Dictionary<Trecho, double[][]>();
         foreach (var trecho in trechos)
         {

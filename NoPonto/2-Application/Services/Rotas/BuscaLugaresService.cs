@@ -36,6 +36,7 @@ public sealed class BuscaLugaresService(
     internal const int LimiteOsm = 15;
     private static readonly TimeSpan CacheValidade = TimeSpan.FromHours(24);
     private static readonly ConcurrentDictionary<string, (DateTimeOffset Expira, LugarBuscaResposta[] Lugares)> CacheOsm = new();
+    private static readonly ConcurrentDictionary<string, (DateTimeOffset Expira, LugaresBuscaResposta Resposta)> CacheBusca = new();
     // Nominatim pede no maximo 1 requisicao por segundo.
     private static readonly SemaphoreSlim PortaOsm = new(1, 1);
     private static DateTimeOffset _ultimaChamadaOsm = DateTimeOffset.MinValue;
@@ -92,6 +93,10 @@ public sealed class BuscaLugaresService(
         if (termo.Length < 3)
             return new([], "Digite pelo menos 3 letras para buscar o lugar.");
         if (termo.Length > 120) termo = termo[..120];
+        var chaveBusca = Normalizar(termo);
+        if (CacheBusca.TryGetValue(chaveBusca, out var emCache)
+            && emCache.Expira > DateTimeOffset.UtcNow)
+            return emCache.Resposta;
 
         // Cadeia de Replace igual a da busca de POIs do adm: a coluna
         // perde os acentos na consulta, o token no PadraoBusca.
@@ -130,7 +135,15 @@ public sealed class BuscaLugaresService(
         }
 
         var (osm, aviso) = await BuscarOsmAsync(termo, ct);
-        return new(Combinar(termo, Deduplicar(pois), Deduplicar(paradas), osm), aviso);
+        LugaresBuscaResposta resposta = new(
+            Combinar(termo, Deduplicar(pois), Deduplicar(paradas), osm), aviso);
+        if (aviso is null)
+        {
+            if (CacheBusca.Count > 512) CacheBusca.Clear();
+            CacheBusca[chaveBusca] =
+                (DateTimeOffset.UtcNow.AddMinutes(10), resposta);
+        }
+        return resposta;
     }
 
     internal static string RotuloCategoria(string categoria) => categoria switch
