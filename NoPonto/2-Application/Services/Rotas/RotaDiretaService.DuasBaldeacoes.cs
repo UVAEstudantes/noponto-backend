@@ -452,7 +452,9 @@ public sealed partial class RotaDiretaService
             .ThenBy(x => x.Primeira.Embarque.LinhaCodigo, StringComparer.Ordinal)
             .ThenBy(x => x.Segunda.Embarque.LinhaCodigo, StringComparer.Ordinal)
             .ThenBy(x => x.Terceira.Embarque.LinhaCodigo, StringComparer.Ordinal)
-            .Take(PoolDuasBaldeacoes).ToArray();
+            .LimitarPoolEquivalentes(PoolDuasBaldeacoes, x =>
+                ChaveEstrutura([x.Primeira, x.Segunda, x.Terceira]))
+            .ToArray();
     }
 
     internal static double CriterioDuasBaldeacoes(

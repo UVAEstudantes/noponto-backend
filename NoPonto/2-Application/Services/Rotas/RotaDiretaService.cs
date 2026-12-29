@@ -14,7 +14,13 @@ namespace NoPonto.Application.Rotas;
 // em linha reta com fator de correcao, espera assumida por embarque,
 // penalidade fixa de troca e viagem pela distancia acumulada do
 // padrao dividida pela velocidade tipica. Sem tempo real, sem
-// frequencia e sem grafo em memoria: a baldeacao parte dos padroes
+// frequencia e sem grafo em memoria. Opcoes equivalentes (mesma estrutura/paradas/tarifa por perna,
+// mudando so a linha) ocupam uma vaga so: a representante carrega
+// as outras linhas em pernas[].alternativas, e os pools tem teto
+// por estrutura para equivalentes nao expulsarem estruturas
+// diferentes antes da selecao. linhaNomeExibicao traz o nome para
+// a tela ("Trem Santa Cruz", "Metrô Linha 1") sem mudar o
+// linhaCodigo guardado. A baldeacao parte dos padroes
 // que servem origem e destino (com teto), le as ocorrencias desses
 // padroes uma vez de cada lado e pareia paradas de troca iguais ou
 // proximas por grade geografica, sem combinatoria aberta. A perna
@@ -22,7 +28,8 @@ namespace NoPonto.Application.Rotas;
 // (ate o raio de troca) dos pontos de troca dos dois lados: padrao
 // que serve vizinha dos dois lados, na ordem, vira candidato com
 // teto e cota por modal. Geometria,
-// paradas e tarifa so sao lidas para as rotas devolvidas.
+// paradas e tarifa so sao lidas para as rotas devolvidas e suas
+// alternativas, dentro dos tetos de payload.
 public sealed partial class RotaDiretaService(TransporteDbContext db)
 {
     internal const double RaioPadraoMetros = 800;
@@ -36,6 +43,16 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     internal const int PoolDiretas = 30;
     internal const int PoolBaldeacoes = 100;
     internal const int PoolDuasBaldeacoes = 100;
+    // Equivalentes (mesma estrutura e paradas, mudando so a linha
+    // de uma perna) nao podem encher o pool nem as vagas da
+    // resposta: no pool entram no maximo 12 por estrutura e na
+    // resposta uma representante carrega as outras linhas em
+    // pernas[].alternativas (no maximo 6 por perna e 24 no total
+    // da resposta, para geometria/paradas nao explodirem o
+    // payload no servidor fraco).
+    internal const int LimiteEquivalentesPorEstruturaPool = 12;
+    internal const int LimiteAlternativasPorPerna = 6;
+    internal const int LimiteAlternativasResposta = 24;
     internal const int MaximoBaldeacoesTeto = 2;
     // Bonus de ordenacao/selecao por perna em linha preferida ou
     // forcada: empurra a rota pedida para a lista sem mudar o
@@ -91,6 +108,55 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         "brt" => "BRT", "vlt" => "VLT", "metro" => "Metrô",
         "trem" => "Trem", "barca" => "Barca", _ => "Ônibus"
     };
+    // Nome da linha para mostrar na tela. O codigo guardado de
+    // trem/metro e interno (TREM-SANTA-CRUZ, METRO-1) e continua
+    // indo em linhaCodigo para quem casa linha por codigo; o nome
+    // de exibicao junta o modal ao nome da linha ("Trem Santa
+    // Cruz", "Metrô Linha 1"). Sem nome guardado, deriva do
+    // codigo. Nos outros modais e modal + codigo ("Ônibus 884",
+    // "BRT 10"), salvo VLT/barca com nome proprio guardado.
+    internal static string NomeExibicaoLinha(
+        string modalChave, string? codigo, string? nome)
+    {
+        var cod = (codigo ?? "").Trim();
+        var nom = (nome ?? "").Trim();
+        var rotulo = ModalRotulo(modalChave);
+        if (nom.StartsWith(rotulo, StringComparison.OrdinalIgnoreCase)
+            && nom.Length > rotulo.Length)
+            return rotulo + nom[rotulo.Length..];
+        switch (modalChave)
+        {
+            case "trem":
+                return "Trem " + (nom.Length > 0 ? nom
+                    : TituloDoCodigo(cod, "TREM"));
+            case "metro":
+                if (nom.Length > 0)
+                    return "Metrô " + (nom.Length > 0 && nom.All(char.IsDigit)
+                        ? "Linha " + nom : nom);
+                var resto = TituloDoCodigo(cod, "METRO");
+                return "Metrô " + (resto.Length > 0 && resto.All(char.IsDigit)
+                    ? "Linha " + resto : resto);
+            case "vlt":
+            case "barca":
+                return rotulo + " " + (nom.Length > 0 ? nom : cod);
+            default:
+                return rotulo + " " + cod;
+        }
+    }
+
+    // "TREM-SANTA-CRUZ" sem o prefixo vira "Santa Cruz";
+    // "METRO-LINHA-1" vira "Linha 1"; "METRO-1" vira "1".
+    private static string TituloDoCodigo(string codigo, string prefixo)
+    {
+        var partes = codigo.Split('-', StringSplitOptions.RemoveEmptyEntries)
+            .Where(x => !x.Equals(prefixo, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.All(char.IsDigit) ? x
+                : char.ToUpperInvariant(x[0])
+                    + x[1..].ToLowerInvariant());
+        var titulo = string.Join(" ", partes);
+        return titulo.Length > 0 ? titulo : codigo;
+    }
+
     // Velocidade tipica e espera assumida por modal, rotuladas como
     // estimativa: metro/trem/barca nao tem tempo real nesta medicao.
     internal static double VelocidadeModal(string chave) => chave switch
@@ -188,6 +254,16 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         // atende: entram no criterio, nao no tempo exibido.
         public int PernasPreferidas { get; init; }
         public IReadOnlyList<string> LinhasPreferidasAtendidas { get; init; } = [];
+        // Tarifa de cada perna, na ordem: entra na chave de
+        // equivalencia (mesma estrutura com tarifa diferente nao
+        // e a mesma opcao para a tela agrupar).
+        public IReadOnlyList<decimal?> TarifasPernas { get; init; } = [];
+        // Opcoes equivalentes a esta (mesma estrutura, paradas,
+        // modal e tarifa por perna, mudando so a linha de alguma
+        // perna), ordenadas pelo criterio: a representante ocupa
+        // uma vaga na resposta e as outras viram alternativas por
+        // perna. Preenchido na selecao diversa.
+        public IReadOnlyList<OpcaoRota> Equivalentes { get; init; } = [];
         public double TempoCriterio => TempoTotalMinutos
             - BonusLinhaPreferidaMinutos * PernasPreferidas;
     }
@@ -367,28 +443,49 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         }
         var escolhidas = SelecionarDiversas(pool, opcoes.Ordenacao, opcoes.Limite);
 
-        var trechos = escolhidas.SelectMany(x => PernasDaOpcao(x)
-            .Select(perna => TrechoDe(perna.Embarque, perna.Desembarque)))
+        // Alternativas por perna de cada representante, com teto
+        // total na resposta: geometria e paradas so sao lidas
+        // para representante + alternativas que vao sair.
+        var orcamentoAlternativas = LimiteAlternativasResposta;
+        var alternativasPorRota = escolhidas.Select(escolhida =>
+        {
+            var alternativas = AlternativasPorPerna(escolhida,
+                orcamentoAlternativas);
+            orcamentoAlternativas -= alternativas.Sum(x => x.Count);
+            return alternativas;
+        }).ToArray();
+        var trechos = escolhidas
+            .SelectMany((escolhida, i) => PernasDaOpcao(escolhida)
+                .Concat(alternativasPorRota[i].SelectMany(x => x)))
+            .Select(perna => TrechoDe(perna.Embarque, perna.Desembarque))
             .Distinct().ToArray();
         var geometrias = await GeometriasAsync(trechos, ct);
+        var paradasPorTrecho = await ParadasDosTrechosAsync(trechos, ct);
+        IReadOnlyList<ParadaRotaResposta> ParadasDe(PernaCandidata perna) =>
+            paradasPorTrecho.GetValueOrDefault(
+                TrechoDe(perna.Embarque, perna.Desembarque)) ?? [];
+        double[][]? GeometriaDe(PernaCandidata perna) =>
+            geometrias.GetValueOrDefault(
+                TrechoDe(perna.Embarque, perna.Desembarque));
 
         var rotas = new List<RotaDiretaResposta>();
-        foreach (var escolhida in escolhidas)
+        for (var i = 0; i < escolhidas.Count; i++)
         {
+            var escolhida = escolhidas[i];
             var pernas = PernasDaOpcao(escolhida);
-            var geometriasPernas = pernas.Select(perna =>
-                geometrias.GetValueOrDefault(
-                    TrechoDe(perna.Embarque, perna.Desembarque))).ToArray();
-            var paradasPernas = new List<IReadOnlyList<ParadaRotaResposta>>();
-            foreach (var perna in pernas)
-                paradasPernas.Add(await ParadasDoTrechoAsync(
-                    perna.Embarque.PadraoVersaoId, perna.Embarque.Ordem,
-                    perna.Desembarque.Ordem, ct));
+            var alternativas = alternativasPorRota[i]
+                .Select(daPerna => (IReadOnlyList<AlternativaPernaRotaResposta>)
+                    daPerna.Select(perna => MontarAlternativa(perna,
+                        GeometriaDe(perna), TarifaDe(perna),
+                        ParadasDe(perna))).ToArray())
+                .ToArray();
             rotas.Add(MontarRotaPernas(origem, destino, pernas,
                 DistanciasTrocaDaOpcao(escolhida),
-                escolhida.TempoTotalMinutos, geometriasPernas,
-                pernas.Select(TarifaDe).ToArray(), paradasPernas,
-                escolhida.LinhasPreferidasAtendidas));
+                escolhida.TempoTotalMinutos,
+                pernas.Select(GeometriaDe).ToArray(),
+                pernas.Select(TarifaDe).ToArray(),
+                pernas.Select(ParadasDe).ToArray(),
+                escolhida.LinhasPreferidasAtendidas, alternativas));
         }
         return Resposta(rotas, null, opcoes);
     }
@@ -485,7 +582,11 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             .OrderBy(Criterio)
             .ThenBy(x => x.TempoTotalMinutos)
             .ThenBy(x => x.Embarque.LinhaCodigo, StringComparer.Ordinal)
-            .Take(PoolDiretas).ToArray();
+            .LimitarPoolEquivalentes(PoolDiretas, x =>
+                ChaveEstrutura([new(x.Embarque, x.Desembarque,
+                    x.ParadaEmbarque, x.ParadaDesembarque,
+                    x.DistanciaViagemMetros)]))
+            .ToArray();
     }
 
     // Padroes que podem ser a primeira ou a ultima perna: melhor
@@ -826,7 +927,9 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             .ThenBy(x => x.TempoTotalMinutos)
             .ThenBy(x => x.Primeira.Embarque.LinhaCodigo, StringComparer.Ordinal)
             .ThenBy(x => x.Segunda.Embarque.LinhaCodigo, StringComparer.Ordinal)
-            .Take(PoolBaldeacoes).ToArray();
+            .LimitarPoolEquivalentes(PoolBaldeacoes, x =>
+                ChaveEstrutura([x.Primeira, x.Segunda]))
+            .ToArray();
     }
 
     internal static double CriterioBaldeacao(
@@ -864,7 +967,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             0, tarifa, direta.Embarque.LinhaCodigo)
         {
             PernasPreferidas = pernasPreferidas,
-            LinhasPreferidasAtendidas = atendidas
+            LinhasPreferidasAtendidas = atendidas,
+            TarifasPernas = [tarifa]
         };
     }
 
@@ -890,7 +994,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 + baldeacao.Segunda.Embarque.LinhaCodigo)
         {
             PernasPreferidas = pernasPreferidas,
-            LinhasPreferidasAtendidas = atendidas
+            LinhasPreferidasAtendidas = atendidas,
+            TarifasPernas = [tarifaPrimeira, tarifaSegunda]
         };
     }
 
@@ -918,7 +1023,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         {
             DuasBaldeacoes = duas,
             PernasPreferidas = pernasPreferidas,
-            LinhasPreferidasAtendidas = atendidas
+            LinhasPreferidasAtendidas = atendidas,
+            TarifasPernas = [tarifaPrimeira, tarifaSegunda, tarifaTerceira]
         };
     }
 
@@ -948,6 +1054,68 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             : string.CompareOrdinal(a.LinhaCodigo, b.LinhaCodigo);
     }
 
+    // Estrutura da opcao sem a linha: modal, embarque e
+    // desembarque de cada perna, na ordem. Duas opcoes com a
+    // mesma estrutura sao a mesma viagem mudando so a linha de
+    // alguma perna (ex.: 838/866/SV866/884 entre as mesmas
+    // paradas); sentido e tempo de viagem podem diferir e vao
+    // na alternativa de cada perna.
+    internal static string ChaveEstrutura(
+        IReadOnlyList<PernaCandidata> pernas) =>
+        string.Join(";", pernas.Select(perna =>
+            ModalChave(perna.Embarque.ModalNome)
+            + "|" + perna.ParadaEmbarque.ParadaId
+            + "|" + perna.ParadaDesembarque.ParadaId));
+
+    // Equivalencia para agrupar na resposta: estrutura igual e
+    // tarifa igual em cada perna (tarifa desconhecida so agrupa
+    // com desconhecida). Sem pernas (opcao montada a mao em
+    // teste), cada codigo e o proprio grupo.
+    internal static string ChaveEquivalencia(OpcaoRota opcao)
+    {
+        if (opcao.Direta is null && opcao.Baldeacao is null
+            && opcao.DuasBaldeacoes is null)
+            return "sem-pernas|" + opcao.Assinatura + "|" + opcao.LinhaCodigo;
+        var tarifas = opcao.TarifasPernas.Count > 0
+            ? string.Join(";", opcao.TarifasPernas.Select(x =>
+                x?.ToString("0.00",
+                    System.Globalization.CultureInfo.InvariantCulture)
+                ?? "sem-tarifa"))
+            : opcao.Tarifa?.ToString("0.00",
+                    System.Globalization.CultureInfo.InvariantCulture)
+                ?? "sem-tarifa";
+        return ChaveEstrutura(PernasDaOpcao(opcao)) + "#" + tarifas;
+    }
+
+    // Linhas alternativas de cada perna da representante, tiradas
+    // das opcoes equivalentes: melhor opcao de cada outra linha
+    // naquela perna, no maximo LimiteAlternativasPorPerna por
+    // perna e dentro do orcamento total da resposta. A ordem e a
+    // do criterio da busca (equivalentes ja vem ordenadas).
+    internal static IReadOnlyList<IReadOnlyList<PernaCandidata>>
+        AlternativasPorPerna(OpcaoRota representante, int orcamento)
+    {
+        var pernas = PernasDaOpcao(representante);
+        var resultado = new List<IReadOnlyList<PernaCandidata>>();
+        var restante = orcamento;
+        for (var i = 0; i < pernas.Length; i++)
+        {
+            var vistas = new HashSet<Guid> { pernas[i].Embarque.LinhaId };
+            var daPerna = new List<PernaCandidata>();
+            foreach (var equivalente in representante.Equivalentes)
+            {
+                if (daPerna.Count >= LimiteAlternativasPorPerna
+                    || restante <= 0) break;
+                var perna = PernasDaOpcao(equivalente)[i];
+                if (!vistas.Add(perna.Embarque.LinhaId)) continue;
+                daPerna.Add(perna);
+                restante--;
+            }
+            resultado.Add(daPerna);
+        }
+        return resultado;
+    }
+
     // Selecao diversa: rodizio entre assinaturas modais (grupos
     // ordenados pela melhor opcao de cada um, criterio escolhido
     // dentro do grupo) ate o limite; a lista final sai ordenada
@@ -955,6 +1123,23 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     internal static IReadOnlyList<OpcaoRota> SelecionarDiversas(
         IReadOnlyList<OpcaoRota> pool, string ordenacao, int limite)
     {
+        // Equivalentes viram uma representante so antes do
+        // rodizio: 838/866/SV866/884 na mesma estrutura ocupam
+        // uma vaga e as outras linhas vao em alternativas por
+        // perna, em vez de expulsar estruturas diferentes das
+        // vagas ou sumirem cortadas pelo limite.
+        var comparador = Comparer<OpcaoRota>.Create((a, b) =>
+            CompararOpcoes(a, b, ordenacao));
+        pool = pool.GroupBy(ChaveEquivalencia)
+            .Select(grupo =>
+            {
+                var ordenadas = grupo.OrderBy(x => x, comparador).ToArray();
+                return ordenadas[0] with
+                {
+                    Equivalentes = ordenadas.Skip(1)
+                        .Take(LimiteEquivalentesPorEstruturaPool).ToArray()
+                };
+            }).ToArray();
         var grupos = pool
             .GroupBy(x => x.Assinatura)
             .Select(g => g.OrderBy(x => x,
@@ -1009,23 +1194,54 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         parada.ParadaId, parada.Nome, parada.Latitude, parada.Longitude,
         ocorrencia.Ordem);
 
+    private static double[][] GeometriaDaPerna(
+        PernaCandidata perna, double[][]? geometria) =>
+        geometria is { Length: >= 2 } ? geometria
+            : [[perna.ParadaEmbarque.Latitude,
+                perna.ParadaEmbarque.Longitude],
+               [perna.ParadaDesembarque.Latitude,
+                perna.ParadaDesembarque.Longitude]];
+
     private static PernaRotaResposta MontarPerna(
+        PernaCandidata perna, double[][]? geometria, decimal? tarifa,
+        IReadOnlyList<ParadaRotaResposta>? paradas,
+        IReadOnlyList<AlternativaPernaRotaResposta>? alternativas = null)
+    {
+        var modal = ModalChave(perna.Embarque.ModalNome);
+        return new(perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome,
+            perna.Embarque.SentidoNome, modal,
+            RespostaParada(perna.ParadaEmbarque, perna.Embarque),
+            RespostaParada(perna.ParadaDesembarque, perna.Desembarque),
+            Arredondar(perna.DistanciaViagemMetros
+                / VelocidadeModal(modal)),
+            Arredondar(perna.DistanciaViagemMetros), tarifa,
+            paradas ?? [], GeometriaDaPerna(perna, geometria))
+        {
+            LinhaNomeExibicao = NomeExibicaoLinha(modal,
+                perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome),
+            TempoEsperaMinutos = Arredondar(EsperaModal(modal)),
+            Alternativas = alternativas ?? []
+        };
+    }
+
+    // Alternativa equivalente da perna: mesmo desenho da perna
+    // principal, sem alternativas dentro dela.
+    internal static AlternativaPernaRotaResposta MontarAlternativa(
         PernaCandidata perna, double[][]? geometria, decimal? tarifa,
         IReadOnlyList<ParadaRotaResposta>? paradas)
     {
-        var embarque = perna.ParadaEmbarque;
-        var desembarque = perna.ParadaDesembarque;
-        var viagem = geometria is { Length: >= 2 }
-            ? geometria
-            : [[embarque.Latitude, embarque.Longitude],
-               [desembarque.Latitude, desembarque.Longitude]];
+        var modal = ModalChave(perna.Embarque.ModalNome);
         return new(perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome,
-            perna.Embarque.SentidoNome, ModalChave(perna.Embarque.ModalNome),
-            RespostaParada(embarque, perna.Embarque),
-            RespostaParada(desembarque, perna.Desembarque),
-            Arredondar(perna.DistanciaViagemMetros / VelocidadeModal(ModalChave(perna.Embarque.ModalNome))),
+            NomeExibicaoLinha(modal, perna.Embarque.LinhaCodigo,
+                perna.Embarque.LinhaNome),
+            perna.Embarque.SentidoNome, modal,
+            RespostaParada(perna.ParadaEmbarque, perna.Embarque),
+            RespostaParada(perna.ParadaDesembarque, perna.Desembarque),
+            Arredondar(perna.DistanciaViagemMetros
+                / VelocidadeModal(modal)),
+            Arredondar(EsperaModal(modal)),
             Arredondar(perna.DistanciaViagemMetros), tarifa,
-            paradas ?? [], viagem);
+            paradas ?? [], GeometriaDaPerna(perna, geometria));
     }
 
     private static EtapaRotaResposta EtapaCaminhada(
@@ -1044,7 +1260,7 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
 
     private static EtapaRotaResposta EtapaViagem(PernaRotaResposta perna) => new(
         "viagem",
-        $"{ModalRotulo(perna.Modal)} {perna.LinhaCodigo} sentido {perna.SentidoNome}, de {perna.Embarque.Nome} até {perna.Desembarque.Nome}. Tempo estimado pela velocidade típica do modal.",
+        $"{perna.LinhaNomeExibicao} sentido {perna.SentidoNome}, de {perna.Embarque.Nome} até {perna.Desembarque.Nome}. Tempo estimado pela velocidade típica do modal.",
         perna.TempoViagemMinutos, perna.DistanciaViagemMetros, perna.Geometria);
 
     internal static RotaDiretaResposta MontarRota(
@@ -1087,10 +1303,15 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         IReadOnlyList<double[][]?> geometrias,
         IReadOnlyList<decimal?> tarifas,
         IReadOnlyList<IReadOnlyList<ParadaRotaResposta>> paradasPorPerna,
-        IReadOnlyList<string>? linhasPreferidasAtendidas = null)
+        IReadOnlyList<string>? linhasPreferidasAtendidas = null,
+        IReadOnlyList<IReadOnlyList<AlternativaPernaRotaResposta>>?
+            alternativasPorPerna = null)
     {
         var pernas = pernasCandidatas.Select((perna, i) => MontarPerna(
-            perna, geometrias[i], tarifas[i], paradasPorPerna[i])).ToArray();
+            perna, geometrias[i], tarifas[i], paradasPorPerna[i],
+            alternativasPorPerna is not null
+                && i < alternativasPorPerna.Count
+                ? alternativasPorPerna[i] : null)).ToArray();
         var trocas = new List<TrocaRotaResposta>();
         var etapas = new List<EtapaRotaResposta>();
         var origemParada = new ParadaProxima
@@ -1125,8 +1346,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                     Arredondar(PenalidadeTrocaMinutos)));
                 etapas.Add(new EtapaRotaResposta("baldeacao",
                     mesmaParada
-                        ? $"Baldeação em {paradaTrocaA.Nome}: desça de {ModalRotulo(anterior.Modal)} {anterior.LinhaCodigo} e embarque em {ModalRotulo(atual.Modal)} {atual.LinhaCodigo} na mesma parada. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida."
-                        : $"Baldeação com caminhada estimada de {caminhadaTrocaMetros:0} m (linha reta, sem caminho real) de {paradaTrocaA.Nome} até {paradaTrocaB.Nome}: desça de {ModalRotulo(anterior.Modal)} {anterior.LinhaCodigo} e embarque em {ModalRotulo(atual.Modal)} {atual.LinhaCodigo}. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida.",
+                        ? $"Baldeação em {paradaTrocaA.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao} na mesma parada. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida."
+                        : $"Baldeação com caminhada estimada de {caminhadaTrocaMetros:0} m (linha reta, sem caminho real) de {paradaTrocaA.Nome} até {paradaTrocaB.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao}. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida.",
                     Arredondar(PenalidadeTrocaMinutos + tempoCaminhadaTroca),
                     Arredondar(caminhadaTrocaMetros),
                     mesmaParada
@@ -1176,7 +1397,9 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         {
             Trocas = trocas,
             NumeroBaldeacoes = trocas.Count,
-            LinhasPreferidasAtendidas = linhasPreferidasAtendidas ?? []
+            LinhasPreferidasAtendidas = linhasPreferidasAtendidas ?? [],
+            LinhaNomeExibicao = string.Join(" + ",
+                pernas.Select(x => x.LinhaNomeExibicao))
         };
     }
 
@@ -1300,19 +1523,42 @@ LIMIT {LimiteParadasCandidatas};";
         return await db.Database.SqlQuery<ParadaProxima>(sql).ToListAsync(ct);
     }
 
-    // Paradas do trecho escolhido, na ordem: bolinhas no mapa e
-    // contagem honesta de quantas paradas a viagem passa.
-    private async Task<IReadOnlyList<ParadaRotaResposta>> ParadasDoTrechoAsync(
-        Guid padraoVersaoId, int ordemInicio, int ordemFim, CancellationToken ct) =>
-        await db.OcorrenciasParadasPadroes.AsNoTracking()
-            .Where(x => x.PadraoVersaoId == padraoVersaoId
-                && x.Ordem >= ordemInicio && x.Ordem <= ordemFim)
-            .OrderBy(x => x.Ordem)
-            .Select(x => new ParadaRotaResposta(
-                x.ParadaId, x.Parada.Nome,
-                x.Parada.Localizacao.Y, x.Parada.Localizacao.X, x.Ordem))
-            .Take(300)
+    // Paradas dos trechos escolhidos (representantes e
+    // alternativas), na ordem: bolinhas no mapa e contagem
+    // honesta de quantas paradas a viagem passa. Uma leitura so
+    // para todos os trechos, recorte por ordem em memoria com o
+    // mesmo teto de 300 paradas por trecho.
+    private async Task<Dictionary<Trecho, IReadOnlyList<ParadaRotaResposta>>>
+        ParadasDosTrechosAsync(
+            IReadOnlyList<Trecho> trechos, CancellationToken ct)
+    {
+        var resultado = new Dictionary<Trecho,
+            IReadOnlyList<ParadaRotaResposta>>();
+        if (trechos.Count == 0) return resultado;
+        var ids = trechos.Select(x => x.PadraoVersaoId).Distinct().ToArray();
+        var ocorrencias = await db.OcorrenciasParadasPadroes.AsNoTracking()
+            .Where(x => ids.Contains(x.PadraoVersaoId))
+            .OrderBy(x => x.PadraoVersaoId).ThenBy(x => x.Ordem)
+            .Select(x => new
+            {
+                x.PadraoVersaoId, x.Ordem,
+                Parada = new ParadaRotaResposta(
+                    x.ParadaId, x.Parada.Nome,
+                    x.Parada.Localizacao.Y, x.Parada.Localizacao.X, x.Ordem)
+            })
             .ToListAsync(ct);
+        var porPadrao = ocorrencias.GroupBy(x => x.PadraoVersaoId)
+            .ToDictionary(g => g.Key, g => g.ToArray());
+        foreach (var trecho in trechos)
+            resultado[trecho] = porPadrao.TryGetValue(
+                    trecho.PadraoVersaoId, out var doPadrao)
+                ? doPadrao
+                    .Where(x => x.Ordem >= trecho.OrdemInicio
+                        && x.Ordem <= trecho.OrdemFim)
+                    .Take(300).Select(x => x.Parada).ToArray()
+                : [];
+        return resultado;
+    }
 
     private async Task<Dictionary<Trecho, double[][]>> GeometriasAsync(
         IReadOnlyList<Trecho> trechos, CancellationToken ct)
@@ -1518,4 +1764,31 @@ LIMIT {LimiteParadasCandidatas};";
     }
 
     private static double Arredondar(double valor) => Math.Round(valor, 1);
+}
+
+// Extensao dos pools de rotas (metodo de extensao precisa de
+// classe estatica; o servico e parcial com estado).
+internal static class RotasPoolExtensions
+{
+    // Corta o pool ja ordenado pelo criterio sem deixar uma
+    // estrutura equivalente encher as vagas e expulsar estruturas
+    // diferentes antes da selecao; as equivalentes que ficam
+    // (ate o teto por estrutura) viram alternativas depois.
+    internal static IEnumerable<T> LimitarPoolEquivalentes<T>(
+        this IEnumerable<T> ordenado, int limite,
+        Func<T, string> chaveEstrutura)
+    {
+        var porEstrutura = new Dictionary<string, int>();
+        var total = 0;
+        foreach (var item in ordenado)
+        {
+            if (total >= limite) yield break;
+            var chave = chaveEstrutura(item);
+            porEstrutura.TryGetValue(chave, out var quantas);
+            if (quantas >= RotaDiretaService.LimiteEquivalentesPorEstruturaPool) continue;
+            porEstrutura[chave] = quantas + 1;
+            total++;
+            yield return item;
+        }
+    }
 }

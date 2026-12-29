@@ -11,6 +11,17 @@ namespace NoPonto.Application.DTOs.Rotas;
 // da ultima, tarifa e a soma das pernas (null se alguma nao tiver
 // tarifa) e paradas junta as bolinhas de todas as pernas. O
 // detalhe por perna fica em pernas (1 a 3), o de cada troca em
+// Opcoes equivalentes (mesma estrutura, mesmos embarque e
+// desembarque em cada perna, mesmo modal e mesma tarifa por
+// perna, mudando so a linha de alguma perna) nao ocupam vagas
+// separadas na lista: entra uma representante e as outras linhas
+// vao em pernas[].alternativas, com paradas, geometria, tempo de
+// viagem, espera e tarifa proprios para a tela trocar a linha da
+// perna sem recalcular a rota. linhaCodigo continua sendo o
+// codigo guardado (ex.: "TREM-SANTA-CRUZ", "METRO-1", "884") e
+// linhaNomeExibicao e o nome para mostrar (ex.: "Trem Santa
+// Cruz", "Metrô Linha 1", "Ônibus 884"), na rota e em cada
+// perna/alternativa; quem ja consome linhaCodigo nao muda.
 // trocas (0 a 2, na ordem) e troca continua sendo a primeira
 // troca ou null, para quem ja consome o formato antigo. Tempo
 // total fecha com caminhada + espera + viagem + penalidades.
@@ -71,11 +82,41 @@ public sealed record EtapaRotaResposta(
 // tres, na ordem da viagem. Geometria e o traçado recortado entre
 // embarque e desembarque da perna; paradas sao as bolinhas dela,
 // inclusive as pontas, na ordem do sentido.
+// Outra linha que faz a mesma perna da representante: mesmo
+// modal, mesmo embarque, mesmo desembarque e mesma tarifa da
+// perna principal, com sentido, paradas, geometria, tempo de
+// viagem e espera proprios. Trocar a linha da perna na tela e
+// trocar estes campos e ajustar o tempo total pela diferenca de
+// tempoViagemMinutos + tempoEsperaMinutos; tarifa e caminhada
+// nao mudam. No maximo 6 por perna, as melhores pelo criterio
+// da busca, e teto total por resposta para o payload nao explodir.
+public sealed record AlternativaPernaRotaResposta(
+    string LinhaCodigo, string LinhaNome, string LinhaNomeExibicao,
+    string SentidoNome, string Modal,
+    ParadaRotaResposta Embarque, ParadaRotaResposta Desembarque,
+    double TempoViagemMinutos, double TempoEsperaMinutos,
+    double DistanciaViagemMetros, decimal? Tarifa,
+    IReadOnlyList<ParadaRotaResposta> Paradas, double[][] Geometria);
+
 public sealed record PernaRotaResposta(
     string LinhaCodigo, string LinhaNome, string SentidoNome, string Modal,
     ParadaRotaResposta Embarque, ParadaRotaResposta Desembarque,
     double TempoViagemMinutos, double DistanciaViagemMetros, decimal? Tarifa,
-    IReadOnlyList<ParadaRotaResposta> Paradas, double[][] Geometria);
+    IReadOnlyList<ParadaRotaResposta> Paradas, double[][] Geometria)
+{
+    // Nome para mostrar na tela, com o modal por extenso quando o
+    // codigo guardado e interno (TREM-SANTA-CRUZ vira "Trem Santa
+    // Cruz", METRO-1 vira "Metrô Linha 1"). linhaCodigo nao muda.
+    public string LinhaNomeExibicao { get; init; } = "";
+    // Espera assumida desta perna (estimativa por modal, mesma
+    // conta do tempoEsperaMinutos da rota somado por perna).
+    public double TempoEsperaMinutos { get; init; }
+    // Linhas equivalentes desta perna (ver
+    // AlternativaPernaRotaResposta); vazio quando so esta linha
+    // faz a perna entre as opcoes encontradas.
+    public IReadOnlyList<AlternativaPernaRotaResposta> Alternativas
+        { get; init; } = [];
+}
 
 // Uma troca entre pernas vizinhas. MesmaParada true quando desce e
 // embarca no mesmo ponto; senao e caminhada curta entre paradas
@@ -110,6 +151,9 @@ public sealed record RotaDiretaResposta(
     // Das linhasPreferidas pedidas, as que esta rota usa, no
     // formato em que foram pedidas.
     public IReadOnlyList<string> LinhasPreferidasAtendidas { get; init; } = [];
+    // linhaNomeExibicao das pernas juntas com " + ", para o titulo
+    // da opcao sem mostrar codigo interno de trem/metro.
+    public string LinhaNomeExibicao { get; init; } = "";
 }
 
 public sealed record RotasDiretaResposta(

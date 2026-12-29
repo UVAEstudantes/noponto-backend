@@ -720,6 +720,164 @@ public sealed class RotaDiretaTests
         Assert.Equal(0, emitidos);
     }
 
+    [Fact]
+    public void NomeExibicaoTremEMetroSemMudarCodigoGuardado()
+    {
+        Assert.Equal("Trem Santa Cruz", RotaDiretaService
+            .NomeExibicaoLinha("trem", "TREM-SANTA-CRUZ", "Santa Cruz"));
+        Assert.Equal("Trem Santa Cruz", RotaDiretaService
+            .NomeExibicaoLinha("trem", "TREM-SANTA-CRUZ", ""));
+        Assert.Equal("Metrô Linha 1", RotaDiretaService
+            .NomeExibicaoLinha("metro", "METRO-1", "Linha 1"));
+        Assert.Equal("Metrô Linha 1", RotaDiretaService
+            .NomeExibicaoLinha("metro", "METRO-LINHA-1", ""));
+        Assert.Equal("Metrô Linha 1", RotaDiretaService
+            .NomeExibicaoLinha("metro", "METRO-1", ""));
+        Assert.Equal("Ônibus 884", RotaDiretaService
+            .NomeExibicaoLinha("onibus", "884", "Sepetiba - Campo Grande"));
+        Assert.Equal("BRT 10", RotaDiretaService
+            .NomeExibicaoLinha("brt", "10", "Santa Cruz - Alvorada"));
+    }
+
+    private static RotaDiretaService.OpcaoRota DiretaOpcao(
+        string codigo, double tempo, decimal? tarifa = 4.70m,
+        Guid? embarque = null, Guid? desembarque = null)
+    {
+        var paradaEmbarque = Parada(embarque ?? ParadaA, "A",
+            -22.90, -43.20, 100);
+        var paradaDesembarque = Parada(desembarque ?? ParadaB, "B",
+            -22.91, -43.21, 100);
+        var candidata = new RotaDiretaService.Candidata(
+            Ocorrencia(paradaEmbarque.ParadaId, 1, 0, 0,
+                padrao: Guid.NewGuid(), linha: Guid.NewGuid(),
+                codigo: codigo),
+            Ocorrencia(paradaDesembarque.ParadaId, 5, 1, 6000,
+                padrao: Guid.NewGuid(), linha: Guid.NewGuid(),
+                codigo: codigo),
+            paradaEmbarque, paradaDesembarque, 6000, tempo);
+        return RotaDiretaService.OpcaoDe(candidata, tarifa);
+    }
+
+    [Fact]
+    public void EquivalentesOcupamUmaVagaEViramAlternativasDaPerna()
+    {
+        // 838/866/SV866/884 entre as mesmas paradas e tarifa sao a
+        // mesma opcao mudando so a linha: uma vaga, nao quatro, e
+        // as estruturas diferentes atras nao sao expulsas.
+        var pool = new[]
+        {
+            DiretaOpcao("838", 30), DiretaOpcao("866", 31),
+            DiretaOpcao("SV866", 32), DiretaOpcao("884", 33),
+            DiretaOpcao("397", 34, desembarque: Guid.NewGuid()),
+            DiretaOpcao("398", 35, embarque: Guid.NewGuid())
+        };
+        var escolhidas = RotaDiretaService
+            .SelecionarDiversas(pool, "tempo", 3);
+        Assert.Equal(3, escolhidas.Count);
+        Assert.Equal("838", escolhidas[0].LinhaCodigo);
+        Assert.Equal(["866", "SV866", "884"],
+            escolhidas[0].Equivalentes.Select(x => x.LinhaCodigo)
+                .ToArray());
+        Assert.Contains(escolhidas, x => x.LinhaCodigo == "397");
+        Assert.Contains(escolhidas, x => x.LinhaCodigo == "398");
+
+        var alternativas = RotaDiretaService
+            .AlternativasPorPerna(escolhidas[0],
+                RotaDiretaService.LimiteAlternativasResposta);
+        Assert.Single(alternativas);
+        Assert.Equal(["866", "SV866", "884"],
+            alternativas[0].Select(x => x.Embarque.LinhaCodigo)
+                .ToArray());
+        // Orcamento total da resposta corta sem quebrar a perna.
+        Assert.Equal(2, RotaDiretaService
+            .AlternativasPorPerna(escolhidas[0], 2)[0].Count);
+    }
+
+    [Fact]
+    public void TarifaOuParadaDiferenteNaoAgrupaComoEquivalente()
+    {
+        var pool = new[]
+        {
+            DiretaOpcao("838", 30),
+            DiretaOpcao("866", 31, tarifa: 5.00m),
+            DiretaOpcao("884", 32, desembarque: Guid.NewGuid()),
+            DiretaOpcao("397", 33, embarque: Guid.NewGuid())
+        };
+        var escolhidas = RotaDiretaService
+            .SelecionarDiversas(pool, "tempo", 10);
+        Assert.Equal(4, escolhidas.Count);
+        Assert.All(escolhidas, x => Assert.Empty(x.Equivalentes));
+    }
+
+    [Fact]
+    public void PoolNaoEncheDeEquivalentesExpulsandoEstruturas()
+    {
+        var pool = Enumerable.Range(0, 20).Select(i => ("a", i))
+            .Concat(Enumerable.Range(0, 20).Select(i => ($"b{i}", i)))
+            .ToArray();
+        var limitado = pool
+            .LimitarPoolEquivalentes(30, x => x.Item1).ToArray();
+        Assert.Equal(30, limitado.Length);
+        Assert.Equal(
+            RotaDiretaService.LimiteEquivalentesPorEstruturaPool,
+            limitado.Count(x => x.Item1 == "a"));
+        Assert.Equal(18, limitado.Count(x => x.Item1 != "a"));
+    }
+
+    [Fact]
+    public void RotaComAlternativaTrazNomeExibicaoEsperaECodigoOriginal()
+    {
+        var linhaTrem = Guid.NewGuid();
+        var sentido = Guid.NewGuid();
+        RotaDiretaService.OcorrenciaCandidata OcorrenciaTrem(
+            Guid parada, int ordem, double acumulada) => new(
+            Padrao, linhaTrem, Modal, "TREM-SANTA-CRUZ", "Santa Cruz",
+            "Sentido Central", sentido, parada, ordem, 0, acumulada,
+            "Trem");
+        var perna = new RotaDiretaService.PernaCandidata(
+            OcorrenciaTrem(ParadaA, 1, 0), OcorrenciaTrem(ParadaB, 9, 12000),
+            Parada(ParadaA, "A", -22.90, -43.20, 100),
+            Parada(ParadaB, "B", -22.91, -43.21, 100), 12000);
+        var alternativa = RotaDiretaService.MontarAlternativa(
+            new RotaDiretaService.PernaCandidata(
+                Ocorrencia(ParadaA, 1, 0, 0, codigo: "884"),
+                Ocorrencia(ParadaB, 9, 1, 12000, codigo: "884"),
+                perna.ParadaEmbarque, perna.ParadaDesembarque, 12000),
+            null, 7.10m, []);
+        var rota = RotaDiretaService.MontarRotaPernas(
+            (-22.899, -43.199, "Casa"), (-22.911, -43.211, "Trabalho"),
+            [perna], [], 40, [null], [7.10m], [[]], null,
+            [[alternativa]]);
+
+        // Codigo guardado continua o mesmo para quem casa por ele;
+        // o nome de exibicao e o que a tela mostra.
+        Assert.Equal("TREM-SANTA-CRUZ", rota.LinhaCodigo);
+        Assert.Equal("Trem Santa Cruz", rota.LinhaNomeExibicao);
+        Assert.Equal("Trem Santa Cruz", rota.Pernas[0].LinhaNomeExibicao);
+        Assert.Equal(12, rota.Pernas[0].TempoEsperaMinutos);
+        var alt = Assert.Single(rota.Pernas[0].Alternativas);
+        Assert.Equal("884", alt.LinhaCodigo);
+        Assert.Equal("Ônibus 884", alt.LinhaNomeExibicao);
+        Assert.Equal(7.5, alt.TempoEsperaMinutos);
+        Assert.Equal(7.10m, alt.Tarifa);
+        Assert.Equal(ParadaA, alt.Embarque.ParadaId);
+        Assert.Equal(ParadaB, alt.Desembarque.ParadaId);
+        Assert.Contains("Trem Santa Cruz sentido",
+            rota.Etapas.First(x => x.Tipo == "viagem").Descricao);
+
+        var json = JsonSerializer.Serialize(
+            new RotasDiretaResposta([rota], null),
+            new JsonSerializerOptions
+                { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        foreach (var campo in new[]
+        {
+            "\"linhaNomeExibicao\":\"Trem Santa Cruz\"",
+            "\"alternativas\"", "\"tempoEsperaMinutos\"",
+            "\"linhaCodigo\":\"TREM-SANTA-CRUZ\""
+        })
+            Assert.Contains(campo, json);
+    }
+
 }
 
 public sealed class BuscaLugaresTests
