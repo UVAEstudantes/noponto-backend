@@ -123,6 +123,10 @@ public sealed class RotaDiretaTests
         Assert.Contains("estimada", rota.Etapas[0].Descricao);
         Assert.Contains("assumida", rota.Etapas[1].Descricao);
         Assert.Contains("velocidade típica", rota.Etapas[2].Descricao);
+        Assert.Equal("direta", rota.Tipo);
+        Assert.Single(rota.Pernas);
+        Assert.Equal("884", rota.Pernas[0].LinhaCodigo);
+        Assert.Null(rota.Troca);
         Assert.Equal(7.5, rota.TempoEsperaMinutos);
         Assert.Equal(10, rota.TempoViagemMinutos);
         Assert.Equal(300, rota.DistanciaCaminhadaMetros);
@@ -139,7 +143,8 @@ public sealed class RotaDiretaTests
             "\"distanciaCaminhadaMetros\"", "\"tarifa\"", "\"embarque\"",
             "\"desembarque\"", "\"paradaId\"", "\"ordem\"", "\"etapas\"",
             "\"tipo\"", "\"descricao\"", "\"tempoMinutos\"", "\"distanciaMetros\"",
-            "\"geometria\"", "\"motivoSemRota\":null"
+            "\"geometria\"", "\"motivoSemRota\":null", "\"tipo\":\"direta\"",
+            "\"pernas\"", "\"troca\":null", "\"distanciaViagemMetros\""
         })
             Assert.Contains(campo, json);
     }
@@ -164,13 +169,182 @@ public sealed class RotaDiretaTests
                 RaioCaminhadaMetros = 5000
             }, default));
     }
+    private static (Dictionary<Guid, (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)> Embarques,
+        Dictionary<Guid, (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)> Desembarques,
+        Guid PadraoA, Guid PadraoB, Guid LinhaB, Guid ParadaTroca, Guid ParadaDestino)
+        CenarioBaldeacao()
+    {
+        var padraoB = Guid.NewGuid();
+        var linhaB = Guid.NewGuid();
+        var paradaTroca = Guid.NewGuid();
+        var paradaDestino = Guid.NewGuid();
+        var embarques = new Dictionary<Guid,
+            (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)>
+        {
+            [Padrao] = (Ocorrencia(ParadaA, 1, 0, 0),
+                Parada(ParadaA, "Origem", -22.90, -43.20, 100))
+        };
+        var desembarques = new Dictionary<Guid,
+            (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)>
+        {
+            [padraoB] = (Ocorrencia(paradaDestino, 8, 0.9, 4000,
+                    padrao: padraoB, linha: linhaB, codigo: "838"),
+                Parada(paradaDestino, "Destino", -22.92, -43.22, 100))
+        };
+        return (embarques, desembarques, Padrao, padraoB, linhaB,
+            paradaTroca, paradaDestino);
+    }
+
+    [Fact]
+    public void BaldeacaoNaMesmaParadaSomaEsperasEPenalidade()
+    {
+        var (embarques, desembarques, padraoA, padraoB, linhaB, paradaTroca, _) =
+            CenarioBaldeacao();
+        var ocorrenciasA = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(paradaTroca, 5, 0.5, 3000), "Troca", -22.91, -43.21)
+        };
+        var ocorrenciasB = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(paradaTroca, 2, 0.2, 1000,
+                    padrao: padraoB, linha: linhaB, codigo: "838"),
+                "Troca", -22.91, -43.21)
+        };
+        var candidata = Assert.Single(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"),
+            embarques, desembarques, ocorrenciasA, ocorrenciasB));
+        Assert.Equal(0, candidata.DistanciaTrocaMetros);
+        // Caminhadas de 100 m nas pontas, duas esperas assumidas,
+        // penalidade de troca e duas viagens de 3000 m.
+        Assert.Equal(1.5625 + 7.5 + 10 + 5 + 7.5 + 10 + 1.5625,
+            candidata.TempoTotalMinutos, 6);
+
+        var rota = RotaDiretaService.MontarRotaBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"), candidata,
+            [[-22.90, -43.20], [-22.91, -43.21]],
+            [[-22.91, -43.21], [-22.92, -43.22]],
+            4.70m, 4.70m,
+            [new(ParadaA, "Origem", -22.90, -43.20, 1),
+             new(paradaTroca, "Troca", -22.91, -43.21, 5)],
+            [new(paradaTroca, "Troca", -22.91, -43.21, 2),
+             new(Guid.NewGuid(), "Destino", -22.92, -43.22, 8)]);
+        Assert.Equal("baldeacao", rota.Tipo);
+        Assert.Equal("884 + 838", rota.LinhaCodigo);
+        Assert.Equal(2, rota.Pernas.Count);
+        Assert.Equal("884", rota.Pernas[0].LinhaCodigo);
+        Assert.Equal("838", rota.Pernas[1].LinhaCodigo);
+        Assert.NotNull(rota.Troca);
+        Assert.True(rota.Troca!.MesmaParada);
+        Assert.Equal(5, rota.Troca.PenalidadeMinutos);
+        Assert.Equal(15, rota.TempoEsperaMinutos);
+        Assert.Equal(9.40m, rota.Tarifa);
+        Assert.Equal(
+            ["caminhada", "espera", "viagem", "baldeacao", "espera", "viagem", "caminhada"],
+            rota.Etapas.Select(x => x.Tipo).ToArray());
+        Assert.Contains("mesma parada", rota.Etapas[3].Descricao);
+        // Bolinha da troca nao duplica na lista geral.
+        Assert.Equal(3, rota.Paradas.Count);
+        Assert.Equal(2, rota.Pernas[0].Paradas.Count);
+        Assert.Equal(2, rota.Pernas[1].Paradas.Count);
+
+        var json = JsonSerializer.Serialize(new RotasDiretaResposta([rota], null),
+            new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        foreach (var campo in new[]
+        {
+            "\"tipo\":\"baldeacao\"", "\"pernas\"", "\"troca\"",
+            "\"mesmaParada\":true", "\"paradaDesembarque\"",
+            "\"paradaEmbarque\"", "\"penalidadeMinutos\"",
+            "\"tempoCaminhadaMinutos\""
+        })
+            Assert.Contains(campo, json);
+    }
+
+    [Fact]
+    public void BaldeacaoComCaminhadaCurtaEntreParadasProximas()
+    {
+        var (embarques, desembarques, _, padraoB, linhaB, paradaTroca, _) =
+            CenarioBaldeacao();
+        var paradaVizinha = Guid.NewGuid();
+        var ocorrenciasA = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(paradaTroca, 5, 0.5, 3000), "Troca A", -22.91, -43.21)
+        };
+        var ocorrenciasB = new[]
+        {
+            // Cerca de 75 m da parada de desembarque da primeira perna.
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(paradaVizinha, 2, 0.2, 1000,
+                    padrao: padraoB, linha: linhaB, codigo: "838"),
+                "Troca B", -22.9105, -43.2105)
+        };
+        var candidata = Assert.Single(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"),
+            embarques, desembarques, ocorrenciasA, ocorrenciasB));
+        Assert.InRange(candidata.DistanciaTrocaMetros, 50, 100);
+        var rota = RotaDiretaService.MontarRotaBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"), candidata,
+            null, null, 4.70m, null);
+        Assert.False(rota.Troca!.MesmaParada);
+        Assert.True(rota.Troca.DistanciaCaminhadaMetros > 0);
+        Assert.Contains("caminhada estimada", rota.Etapas[3].Descricao);
+        // Tarifa de uma perna desconhecida nao vira soma parcial.
+        Assert.Null(rota.Tarifa);
+    }
+
+    [Fact]
+    public void BaldeacaoRecusaMesmaLinhaTrocaLongeEOrdemInvertida()
+    {
+        var (embarques, desembarques, _, padraoB, linhaB, paradaTroca, _) =
+            CenarioBaldeacao();
+        RotaDiretaService.OcorrenciaTroca[] LadoA() =>
+        [
+            new(Ocorrencia(paradaTroca, 5, 0.5, 3000), "Troca", -22.91, -43.21)
+        ];
+        // Mesma linha dos dois lados: e direta disfarcada.
+        var mesmaLinha = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(paradaTroca, 2, 0.2, 1000, padrao: padraoB),
+                "Troca", -22.91, -43.21)
+        };
+        Assert.Empty(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"),
+            embarques, desembarques, LadoA(), mesmaLinha));
+        // Parada da segunda perna longe demais para trocar a pe.
+        var longe = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(Guid.NewGuid(), 2, 0.2, 1000,
+                    padrao: padraoB, linha: linhaB, codigo: "838"),
+                "Longe", -22.93, -43.23)
+        };
+        Assert.Empty(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"),
+            embarques, desembarques, LadoA(), longe));
+        // Troca depois do desembarque na ordem do sentido da segunda.
+        var invertida = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(paradaTroca, 9, 0.95, 4500,
+                    padrao: padraoB, linha: linhaB, codigo: "838"),
+                "Troca", -22.91, -43.21)
+        };
+        Assert.Empty(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"),
+            embarques, desembarques, LadoA(), invertida));
+    }
+
 }
 
 public sealed class BuscaLugaresTests
 {
     private static LugarBuscaResposta Lugar(
-        string nome, string tipo, string fonte, double lat = -22.90, double lng = -43.20) =>
-        new(nome, null, tipo, fonte, lat, lng);
+        string nome, string tipo, string fonte, double lat = -22.90,
+        double lng = -43.20, string? detalhe = null) =>
+        new(nome, detalhe, tipo, fonte, lat, lng);
 
     [Fact]
     public void CombinarPriorizaBaseEDeduplicaMesmoLugarDoOsm()
@@ -189,5 +363,147 @@ public sealed class BuscaLugaresTests
     public void NormalizarRemoveAcentoECaixa()
     {
         Assert.Equal("sao cristovao", BuscaLugaresService.Normalizar(" São Cristóvão "));
+    }
+
+    [Fact]
+    public void SiglaExpandeParaNomeInteiroComRestoDoTermo()
+    {
+        var sigla = BuscaLugaresService.ExpandirSigla("UVA Tijuca");
+        Assert.NotNull(sigla);
+        Assert.Equal("Universidade Veiga de Almeida", sigla!.Value.Expandido);
+        Assert.Equal("tijuca", sigla.Value.Resto);
+        Assert.Null(BuscaLugaresService.ExpandirSigla("Copacabana"));
+
+        var tokens = BuscaLugaresService.TokensBase("UVA Tijuca");
+        Assert.Contains("veiga", tokens);
+        Assert.Contains("almeida", tokens);
+        Assert.Contains("tijuca", tokens);
+        Assert.DoesNotContain("uva", tokens);
+    }
+
+    [Fact]
+    public void EnderecoComNumeroEhDetectadoNosFormatosComuns()
+    {
+        var comVirgula = BuscaLugaresService.DetectarEndereco(
+            "Rua Conde de Bonfim, 1000, Tijuca");
+        Assert.NotNull(comVirgula);
+        Assert.Equal("Rua Conde de Bonfim", comVirgula!.Rua);
+        Assert.Equal("1000", comVirgula.Numero);
+        Assert.Equal("Tijuca", comVirgula.Bairro);
+
+        var semVirgula = BuscaLugaresService.DetectarEndereco(
+            "Rua Ibituruna 108 Tijuca");
+        Assert.Equal("Rua Ibituruna", semVirgula!.Rua);
+        Assert.Equal("108", semVirgula.Numero);
+
+        var numeroAntes = BuscaLugaresService.DetectarEndereco(
+            "108 Rua Ibituruna, Maracanã");
+        Assert.Equal("Rua Ibituruna", numeroAntes!.Rua);
+        Assert.Equal("108", numeroAntes.Numero);
+
+        var abreviada = BuscaLugaresService.DetectarEndereco(
+            "Av. Presidente Vargas, 1000 - Centro");
+        Assert.Equal("Avenida Presidente Vargas", abreviada!.Rua);
+
+        Assert.Null(BuscaLugaresService.DetectarEndereco("Shopping Tijuca"));
+        Assert.Null(BuscaLugaresService.DetectarEndereco("UVA Tijuca"));
+    }
+
+    [Fact]
+    public void PlanoOsmUsaEstruturadaParaEnderecoEDuasConsultasParaSigla()
+    {
+        var endereco = BuscaLugaresService.PlanejarOsm("Rua Ibituruna, 108, Tijuca");
+        Assert.Equal("108", endereco.NumeroBuscado);
+        Assert.Contains("street=108%20Rua%20Ibituruna", endereco.Urls[0]);
+        Assert.Contains("city=Rio%20de%20Janeiro", endereco.Urls[0]);
+        Assert.False(endereco.ExecutarTodas);
+
+        var sigla = BuscaLugaresService.PlanejarOsm("UVA Tijuca");
+        Assert.True(sigla.ExecutarTodas);
+        Assert.Equal(2, sigla.Urls.Count);
+        Assert.Contains("Universidade%20Veiga%20de%20Almeida%2C%20Rio",
+            sigla.Urls[0]);
+        Assert.Contains("tijuca", sigla.Urls[1]);
+    }
+
+    [Fact]
+    public void ConverterMarcaRuaComoEnderecoComNumeroAproximado()
+    {
+        var item = new BuscaLugaresService.ItemNominatim
+        {
+            Name = "Rua Ibituruna", Category = "highway", Type = "tertiary",
+            Lat = "-22.9123", Lon = "-43.2323",
+            Address = new()
+            {
+                Road = "Rua Ibituruna", Suburb = "Maracanã",
+                City = "Rio de Janeiro"
+            }
+        };
+        var lugar = BuscaLugaresService.Converter(item, "108");
+        Assert.Equal("endereco", lugar.Tipo);
+        Assert.Equal("Rua Ibituruna, 108", lugar.Nome);
+        Assert.Contains("número aproximado", lugar.Detalhe);
+        Assert.Contains("Maracanã", lugar.Detalhe);
+
+        var universidade = BuscaLugaresService.Converter(
+            new BuscaLugaresService.ItemNominatim
+            {
+                Name = "Universidade Veiga de Almeida",
+                Category = "amenity", Type = "university",
+                Lat = "-22.9123", Lon = "-43.2323",
+                Address = new()
+                {
+                    Road = "Rua Jiquibá", Suburb = "Maracanã",
+                    City = "Rio de Janeiro"
+                }
+            }, null);
+        Assert.Equal("lugar", universidade.Tipo);
+        Assert.Contains("Universidade", universidade.Detalhe);
+        Assert.Contains("Rua Jiquibá", universidade.Detalhe);
+    }
+
+    [Fact]
+    public void CombinarUvaTijucaAchaCampusCertoAntesDoDaBarra()
+    {
+        var resultado = BuscaLugaresService.Combinar("UVA Tijuca",
+            [Lugar("Universidade Veiga de Almeida - Campus Tijuca",
+                "poi", "base", detalhe: "Universidade")],
+            [Lugar("Rua Conde de Bonfim - Tijuca", "parada", "base",
+                -22.924, -43.228, "Parada")],
+            [Lugar("Universidade Veiga de Almeida", "lugar", "osm",
+                 -22.912, -43.232,
+                 "Universidade · Rua Jiquibá · Maracanã · Rio de Janeiro"),
+             Lugar("Universidade Veiga de Almeida - Campus Marapendi",
+                 "lugar", "osm", -23.004, -43.352,
+                 "Universidade · Avenida General Felicíssimo Cardoso · Barra da Tijuca · Rio de Janeiro"),
+             Lugar("Beco Uva da Formiga", "rua", "osm",
+                 -22.941, -43.242, "Tijuca · Rio de Janeiro")]);
+        Assert.Equal("Universidade Veiga de Almeida - Campus Tijuca",
+            resultado[0].Nome);
+        var nomes = resultado.Select(x => x.Nome).ToArray();
+        Assert.True(Array.IndexOf(nomes, "Universidade Veiga de Almeida")
+            < Array.IndexOf(nomes,
+                "Universidade Veiga de Almeida - Campus Marapendi"));
+    }
+
+    [Fact]
+    public void CombinarEnderecoNaoFicaEscondidoAtrasDeParadas()
+    {
+        var paradas = Enumerable.Range(0, 12)
+            .Select(i => Lugar($"Rua Conde de Bonfim - Tijuca {i}",
+                "parada", "base", -22.92 - i * 0.001, -43.22, "Parada"))
+            .ToArray();
+        var resultado = BuscaLugaresService.Combinar(
+            "Rua Conde de Bonfim, 1000, Tijuca", [], paradas,
+            [Lugar("Rua Conde de Bonfim, 1000", "endereco", "osm",
+                -22.924, -43.228, "número aproximado · Tijuca · Rio de Janeiro"),
+             Lugar("Rua Conde de Bonfim", "rua", "osm",
+                -22.927, -43.235, "Tijuca · Rio de Janeiro"),
+             Lugar("Rua Conde de Bonfim", "rua", "osm",
+                -22.938, -43.246, "Tijuca · Rio de Janeiro")]);
+        Assert.Equal("endereco", resultado[0].Tipo);
+        // Trechos da mesma rua no mesmo bairro sao um resultado so.
+        Assert.Single(resultado, x => x.Tipo == "rua");
+        Assert.True(resultado.Count <= BuscaLugaresService.LimiteResultados);
     }
 }
