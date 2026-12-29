@@ -33,8 +33,6 @@ using NoPonto.Application.TremRealtime.Correlation;
 using NoPonto.Application.TremRealtime.RailRuntime;
 using NoPonto.Application.TremSchedule;
 
-Env.NoClobber().Load();
-
 if (args is ["--canonical-redis-self-test"])
 {
     var host = Environment.GetEnvironmentVariable("REDIS_HOST") ?? throw new InvalidOperationException("Redis host required.");
@@ -61,12 +59,15 @@ if (args.Contains("--hash-senha-admin"))
 }
 
 // Deploy: verificar/aplicar migrations pendentes na imagem candidata,
-// antes da troca da API. Nao sobe servidor nem hosted service.
+// antes da troca da API. Nao sobe servidor nem hosted service e roda
+// antes do Env.Load: o ambiente vem do docker run, sem procurar .env.
 if (NoPonto.API.Configuration.DeployMigrationsCommand.IsRequested(args))
 {
     Environment.ExitCode = await NoPonto.API.Configuration.DeployMigrationsCommand.ExecuteAsync(args);
     return;
 }
+
+Env.NoClobber().Load();
 
 if (NoPonto.Application.Tarifas.TarifasImportCommand.IsRequested(args))
 {

@@ -235,6 +235,8 @@ class DeployMigrationsTests(unittest.TestCase):
                     (pasta / ('pre-migration-2026010%d-000000-aaaaaaaaaaaa.dump' % i)).write_bytes(b'x')
             chamadas = []
             def command(cmd, *a):
+                if cmd[:2] == ['docker', 'ps']:
+                    return ''
                 chamadas.append(cmd[-1])
                 if cmd[-1] == 'verificar':
                     if isinstance(verificar, Exception): raise verificar
@@ -255,6 +257,8 @@ class DeployMigrationsTests(unittest.TestCase):
                     return self.codigo
             with (patch.object(release, 'STATE', root),
                  patch.object(release, 'run', side_effect=command),
+                 patch.object(release, '_run_streaming',
+                              side_effect=lambda cmd, *a: command(cmd)),
                  patch.dict(release.os.environ,
                             {'NOPONTO_DEPLOY_BACKUP_DIR': str(root / 'backups')}),
                  patch.object(release.subprocess, 'Popen', DumpFake)):
@@ -327,7 +331,9 @@ class DeployMigrationsTests(unittest.TestCase):
             if len([c for c in chamadas if c[-1] == 'verificar']) == 1:
                 raise sp.TimeoutExpired(cmd, 240)
             return 'PENDENTES 0\n'
-        with patch.object(release, 'run', side_effect=command):
+        with (patch.object(release, 'run', side_effect=command),
+              patch.object(release, '_run_streaming',
+                           side_effect=lambda cmd, *a: command(cmd))):
             output = release._migration_command('img', 'env', 'verificar', 240)
         self.assertEqual('PENDENTES 0\n', output)
         # Container nomeado nas duas tentativas e orfao removido pelo nome.
@@ -345,7 +351,9 @@ class DeployMigrationsTests(unittest.TestCase):
                 if cmd[:3] == ['docker', 'rm', '-f']:
                     return ''
                 raise sp.TimeoutExpired(cmd, 240)
-            with patch.object(release, 'run', side_effect=command):
+            with (patch.object(release, 'run', side_effect=command),
+                  patch.object(release, '_run_streaming',
+                               side_effect=lambda cmd, *a: command(cmd))):
                 with self.assertRaises(RuntimeError) as raised:
                     release._migration_command('img', 'env', mode, 240)
             self.assertIn(mode, str(raised.exception))
@@ -356,6 +364,62 @@ class DeployMigrationsTests(unittest.TestCase):
             self.assertEqual(tentativas,
                              len([c for c in chamadas
                                   if c[:3] == ['docker', 'rm', '-f']]))
+
+
+    def test_verificar_sql_sem_container_candidato(self):
+        chamadas = []
+        def command(cmd, *a):
+            chamadas.append(cmd)
+            sql = cmd[-1]
+            if 'to_regclass' in sql:
+                return 't\n'
+            return '20260101000000_Uma\n20260102000000_Duas\n'
+        with patch.object(release, 'run', side_effect=command):
+            pendentes = release._verificar_pendentes_sql(
+                ['20260101000000_Uma', '20260103000000_Tres'])
+        self.assertEqual(['20260103000000_Tres'], pendentes)
+        self.assertTrue(all(c[:2] == ['docker', 'exec'] for c in chamadas))
+        self.assertTrue(all('transporte_postgres' in c for c in chamadas))
+
+    def test_verificar_sql_sem_historico_tudo_pendente(self):
+        with patch.object(release, 'run', return_value='f\n'):
+            pendentes = release._verificar_pendentes_sql(
+                ['20260101000000_Uma'])
+        self.assertEqual(['20260101000000_Uma'], pendentes)
+
+    def test_limpar_orfaos_remove_sem_nome_e_preserva_api(self):
+        removidos = []
+        def command(cmd, *a):
+            if cmd[:2] == ['docker', 'ps']:
+                return 'aaa111\nbbb222\nccc333\n'
+            if cmd[:2] == ['docker', 'inspect']:
+                return ('aaa111 /noponto_api ["dotnet","NoPonto.dll"] null\n'
+                        'bbb222 /quirky_name ["--deploy-migrations","verificar"] '
+                        '["dotnet","NoPonto.dll"]\n'
+                        'ccc333 /noponto-deploy-migrations-abc123 '
+                        '["--deploy-migrations","aplicar"] null\n')
+            if cmd[:3] == ['docker', 'rm', '-f']:
+                removidos.append(cmd[3])
+                return ''
+            raise AssertionError(cmd)
+        with patch.object(release, 'run', side_effect=command):
+            nomes = release._limpar_orfaos_migrations()
+        self.assertEqual(['bbb222', 'ccc333'], removidos)
+        self.assertEqual(['quirky_name', 'noponto-deploy-migrations-abc123'],
+                         nomes)
+
+    def test_streaming_entrega_saida_e_timeout_mata_cliente(self):
+        import subprocess as sp
+        import sys as _sys
+        saida = release._run_streaming(
+            [_sys.executable, '-c', "print('PENDENTES 0', flush=True)"],
+            10, 'teste')
+        self.assertEqual('PENDENTES 0\n', saida)
+        with self.assertRaises(sp.TimeoutExpired):
+            release._run_streaming(
+                [_sys.executable, '-c',
+                 "import time; print('conectando', flush=True); time.sleep(30)"],
+                1, 'teste')
 
     def test_migration_antes_da_troca_e_falha_nao_troca_api(self):
         ci = CiReleaseTests('test_success_changes_only_api_image_and_persists_digest_sequence_and_live_rollback')

@@ -236,7 +236,11 @@ class UrlPromotionTests(unittest.TestCase):
         def ci_up(path):
             self.current = json.loads(path.read_bytes())
         with patch.object(promotion.release, 'ROOT', self.root), patch.object(promotion.release, 'STATE', self.root), \
-             patch.object(promotion.release, 'run', return_value='sha256:' + 'b' * 64), \
+             patch.object(promotion.release, 'run',
+                          side_effect=lambda cmd, *a: '' if cmd[:2] == ['docker', 'ps']
+                          else 'sha256:' + 'b' * 64), \
+             patch.object(promotion.release, '_run_streaming',
+                          return_value='PENDENTES 0\n'), \
              patch.object(promotion.signal, 'SIGHUP', 1, create=True), \
              patch.object(promotion.release, 'up', side_effect=ci_up):
             promotion.release.ci_release(args)

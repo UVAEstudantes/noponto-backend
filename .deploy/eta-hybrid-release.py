@@ -5,7 +5,7 @@ Run on the server from a private release directory containing NoPonto.dll/pdb.
 No rendered Compose/env/credentials are printed. Rollback toggles the flag on the
 same image; failed activation restores the frozen pre-release configuration.
 """
-import argparse, contextlib, copy, hashlib, json, os, pathlib, re, shutil, stat, subprocess, time, uuid
+import argparse, contextlib, copy, hashlib, json, os, pathlib, re, select, shutil, stat, subprocess, time, uuid
 
 ROOT = pathlib.Path(__file__).resolve().parent
 STATE = pathlib.Path('/home/guilherme/.noponto-deploy')
@@ -44,6 +44,54 @@ def deploy_lock(path, check=False):
 
 def run(args, timeout=120):
     return subprocess.check_output(args, stderr=subprocess.STDOUT, timeout=timeout, text=True)
+
+def _run_streaming(args, timeout, rotulo):
+    # check_output segura a saida ate o fim: um container lento parecia
+    # travado sem dizer a etapa. Aqui cada linha vai ao log na hora e um
+    # sinal de vida sai a cada 30 s; a saida completa volta para o chamador
+    # analisar (so ids de migration e status, sem segredo).
+    processo = subprocess.Popen(args, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+    linhas = []
+    inicio = time.monotonic()
+    ultimo_sinal = inicio
+    try:
+        while True:
+            if processo.poll() is not None:
+                resto = processo.stdout.read() if processo.stdout else ''
+                if resto:
+                    linhas.append(resto)
+                    for linha in resto.splitlines():
+                        if linha.strip():
+                            log(linha.rstrip())
+                break
+            prontos, _, _ = select.select([processo.stdout], [], [], 1)
+            if prontos:
+                linha = processo.stdout.readline()
+                if linha:
+                    linhas.append(linha)
+                    if linha.strip():
+                        log(linha.rstrip())
+                    ultimo_sinal = time.monotonic()
+            agora = time.monotonic()
+            if agora - inicio >= timeout:
+                raise subprocess.TimeoutExpired(args, timeout,
+                                                output=''.join(linhas))
+            if agora - ultimo_sinal >= 30:
+                log('%s: aguardando ha %d s.' % (rotulo, int(agora - inicio)))
+                ultimo_sinal = agora
+    except BaseException:
+        if processo.poll() is None:
+            processo.kill()
+            processo.wait()
+        raise
+    finally:
+        if processo.stdout:
+            processo.stdout.close()
+    if processo.returncode != 0:
+        raise subprocess.CalledProcessError(processo.returncode, args,
+                                            output=''.join(linhas))
+    return ''.join(linhas)
 
 def inspect():
     return json.loads(run(['docker', 'inspect', 'noponto_api']))[0]
@@ -298,6 +346,77 @@ def read_server_env_updates(current):
 # que por desenho nao quebra a API anterior.
 MIGRATION_BACKUPS_KEPT = 3
 
+def _limpar_orfaos_migrations():
+    # Deploy interrompido por timeout pode deixar o container candidato
+    # vivo (antes de 2026-12-29 ele nem tinha nome): ele segue consumindo
+    # CPU/memoria no servidor fraco e cada nova tentativa compete com o
+    # orfao, ate estourar o timeout de novo. Sob o lock do deploy, nenhum
+    # container com --deploy-migrations deveria existir: remove todos,
+    # nomeados ou nao, antes de verificar qualquer coisa.
+    try:
+        ids = run(['docker', 'ps', '-aq'], 30).split()
+        if not ids:
+            return []
+        detalhes = run(['docker', 'inspect', '--format',
+                        '{{.Id}} {{.Name}} {{json .Config.Cmd}} '
+                        '{{json .Config.Entrypoint}}'] + ids, 30)
+    except Exception as error:
+        raise RuntimeError('Nao foi possivel listar containers para limpar '
+                           'orfaos de migrations (%s); deploy abortado antes '
+                           'da troca, API antiga intacta.'
+                           % type(error).__name__) from None
+    removidos = []
+    for linha in detalhes.splitlines():
+        partes = linha.split(' ', 2)
+        if len(partes) < 2:
+            continue
+        container_id, nome = partes[0], partes[1].lstrip('/')
+        comando = partes[2] if len(partes) > 2 else ''
+        if ('--deploy-migrations' not in comando
+                and not nome.startswith('noponto-deploy-migrations-')):
+            continue
+        try:
+            run(['docker', 'rm', '-f', container_id], 60)
+        except Exception:
+            continue
+        removidos.append(nome)
+        log('Migrations: container orfao removido: ' + nome)
+    return removidos
+
+def _verificar_pendentes_sql(migration_ids):
+    # Verificar nao precisa subir container candidato: os ids declarados
+    # vem do checkout do commit sendo deployado (ssh-deploy.sh) e as
+    # aplicadas saem por SQL no Postgres que ja esta no ar. Subir um .NET
+    # novo so para listar pendentes estourou 240 s duas vezes seguidas em
+    # 2026-12-29 (run 478), competindo com API, Postgres e orfaos no
+    # servidor fraco. O container candidato so entra para aplicar.
+    ids = sorted(set(migration_ids))
+    assert ids and all(re.fullmatch(r'[0-9]{14}_[A-Za-z0-9_]+', i) for i in ids), \
+        'Ids de migration invalidos vindos do CI.'
+    def consultar(sql):
+        try:
+            return run(['docker', 'exec', 'transporte_postgres', 'sh', '-c',
+                        'PGOPTIONS="-c statement_timeout=30000 '
+                        '-c lock_timeout=5000" psql -U "$POSTGRES_USER" '
+                        '-d "$POSTGRES_DB" -Atc "$1"', 'sh', sql], 60)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError('Migrations do deploy: verificar via SQL '
+                               'estourou 60 s; deploy abortado antes da '
+                               'troca, API antiga intacta.') from None
+        except subprocess.CalledProcessError:
+            raise RuntimeError('Migrations do deploy: verificar via SQL '
+                               'falhou no Postgres; deploy abortado antes '
+                               'da troca, API antiga intacta.') from None
+    log('Migrations: verificando pendentes via SQL no Postgres, '
+        'sem container candidato.')
+    existe = consultar(
+        "SELECT to_regclass('\"__EFMigrationsHistory\"') IS NOT NULL").strip()
+    if existe != 't':
+        return ids
+    aplicadas = set(consultar(
+        'SELECT "MigrationId" FROM "__EFMigrationsHistory"').split())
+    return [i for i in ids if i not in aplicadas]
+
 def _migration_command(image, env_file, mode, timeout=240):
     # Container com nome unico: no timeout, matar o cliente docker nao mata
     # o container, que seguiria consumindo CPU/memoria e segurando conexao
@@ -311,10 +430,15 @@ def _migration_command(image, env_file, mode, timeout=240):
     for tentativa in range(1, tentativas + 1):
         nome = 'noponto-deploy-migrations-' + uuid.uuid4().hex[:12]
         try:
-            return run(['docker', 'run', '--rm', '--name', nome,
-                        '--network', 'container:noponto_api',
-                        '--env-file', str(env_file), image,
-                        '--deploy-migrations', mode], timeout)
+            return _run_streaming(
+                ['docker', 'run', '--rm', '--name', nome,
+                 '--network', 'container:noponto_api',
+                 '--env-file', str(env_file),
+                 # GC de servidor num container descartavel so disputa
+                 # CPU/memoria com a API; workstation basta aqui.
+                 '--env', 'DOTNET_gcServer=0', image,
+                 '--deploy-migrations', mode], timeout,
+                'Migrations (' + mode + ')')
         except subprocess.TimeoutExpired:
             try:
                 run(['docker', 'rm', '-f', nome], 60)
@@ -451,7 +575,7 @@ def _backup_banco(commit):
         old.unlink(missing_ok=True)
     return target
 
-def aplicar_migrations_deploy(image, environment, commit):
+def aplicar_migrations_deploy(image, environment, commit, migration_ids=None):
     env_file = STATE / 'migration.env'
     lines = []
     for key, value in environment.items():
@@ -460,11 +584,16 @@ def aplicar_migrations_deploy(image, environment, commit):
         lines.append(key + '=' + value)
     env_file.write_text('\n'.join(lines) + '\n'); env_file.chmod(0o600)
     try:
-        log('Migrations: verificando pendentes na imagem candidata.')
-        # 240 s por tentativa (2 no verificar) cabem no teto do job.
-        output = _migration_command(image, env_file, 'verificar', 240)
-        pending = [line.split(' ', 1)[1] for line in output.splitlines()
-                   if line.startswith('PENDENTE ')]
+        _limpar_orfaos_migrations()
+        if migration_ids:
+            pending = _verificar_pendentes_sql(migration_ids)
+        else:
+            # Sem ids do CI (chamada antiga/manual), volta ao verificar
+            # na imagem candidata. 240 s por tentativa (2 no verificar).
+            log('Migrations: verificando pendentes na imagem candidata.')
+            output = _migration_command(image, env_file, 'verificar', 240)
+            pending = [line.split(' ', 1)[1] for line in output.splitlines()
+                       if line.startswith('PENDENTE ')]
         if not pending:
             print('Migrations: nenhuma pendente.')
             return []
@@ -550,9 +679,11 @@ def ci_release(args):
         assert candidate['services']['api']['environment'].get('ASPNETCORE_ENVIRONMENT') == 'Production'
         # Backup e migrations antes de gravar estado ou trocar a API:
         # falha aqui aborta com a API antiga e o metadata intactos.
+        ids = [i for i in (getattr(args, 'migration_ids', '') or '').split(',')
+               if i]
         aplicar_migrations_deploy(args.image,
                                   candidate['services']['api']['environment'],
-                                  args.commit)
+                                  args.commit, ids or None)
         radar_save('ci-previous.json', original)
         path = radar_save('ci-active.json', candidate)
         import signal
@@ -581,7 +712,7 @@ def main():
     parser = argparse.ArgumentParser(); parser.add_argument('mode', choices=['activate', 'rollback-flag', 'restore-base',
         'radar-activate', 'radar-disable', 'radar-restore', 'ci'])
     parser.add_argument('--commit'); parser.add_argument('--config'); parser.add_argument('--image')
-    parser.add_argument('--state'); parser.add_argument('--sequence'); parser.add_argument('--radar-overlay'); parser.add_argument('--check', action='store_true'); args = parser.parse_args()
+    parser.add_argument('--state'); parser.add_argument('--sequence'); parser.add_argument('--migration-ids'); parser.add_argument('--radar-overlay'); parser.add_argument('--check', action='store_true'); args = parser.parse_args()
     if args.mode == 'ci': return ci_release(args)
     if args.mode.startswith('radar-'): return radar_release(args)
     assert not (args.config or args.image or args.radar_overlay or args.check), 'Radar arguments require a Radar mode'
