@@ -49,7 +49,15 @@ public abstract class RotasControllerBase(
     /// embarque antes do desembarque na ordem do sentido em cada
     /// perna. Tempos estimados e rotulados nas etapas: caminhada
     /// em linha reta, espera assumida por embarque, penalidade de
-    /// troca e viagem pela velocidade típica. Cada rota traz tipo
+    /// troca e viagem pela velocidade típica. Opções equivalentes
+    /// (mesma estrutura, embarque, desembarque, modal e tarifa em
+    /// cada perna, mudando só a linha) ocupam uma vaga só: as
+    /// outras linhas vão em pernas[].alternativas com paradas,
+    /// geometria, tempo de viagem, espera e tarifa próprios.
+    /// linhaCodigo é o código guardado (ex.: TREM-SANTA-CRUZ,
+    /// METRO-1) e linhaNomeExibicao, na rota, na perna e na
+    /// alternativa, é o nome para mostrar (ex.: Trem Santa Cruz,
+    /// Metrô Linha 1). Cada rota traz tipo
     /// (direta/baldeacao), numeroBaldeacoes, pernas com geometria
     /// recortada e paradas, trocas com todas as trocas e troca com
     /// a primeira (formato antigo). Sem rota, rotas vem vazia e
