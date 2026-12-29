@@ -85,7 +85,8 @@ public sealed class RotaDiretaService(TransporteDbContext db)
     internal sealed record OcorrenciaCandidata(
         Guid PadraoVersaoId, Guid LinhaId, Guid ModalId, string LinhaCodigo,
         string LinhaNome, string SentidoNome, Guid SentidoId, Guid ParadaId,
-        int Ordem, double PosicaoTracado, double DistanciaAcumuladaMetros);
+        int Ordem, double PosicaoTracado, double DistanciaAcumuladaMetros,
+        string ModalNome = "Ônibus");
 
     internal sealed record Candidata(
         OcorrenciaCandidata Embarque, OcorrenciaCandidata Desembarque,
@@ -690,7 +691,7 @@ public sealed class RotaDiretaService(TransporteDbContext db)
         return new RotaDiretaResposta(
             $"{primeira.LinhaCodigo} + {segunda.LinhaCodigo}",
             $"{primeira.LinhaNome} + {segunda.LinhaNome}",
-            $"{primeira.SentidoNome} + {segunda.SentidoNome}", perna.Modal,
+            $"{primeira.SentidoNome} + {segunda.SentidoNome}", primeira.Modal,
             Arredondar(candidata.TempoTotalMinutos),
             Arredondar(TempoCaminhada(candidata.Primeira.ParadaEmbarque.DistanciaMetros)
                 + tempoCaminhadaTroca
