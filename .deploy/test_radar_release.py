@@ -103,7 +103,7 @@ class RadarReleaseTests(unittest.TestCase):
             (root/'overlay.json').write_text(json.dumps(overlay()))
             fcntl = types.SimpleNamespace(flock=lambda *a: None, LOCK_EX=1, LOCK_NB=2)
             with patch.object(release, 'ROOT', root), patch.object(release, 'STATE', root), \
-                 patch.object(release, 'radar_private'), patch.object(release, 'inspect', side_effect=[running(original), running(original)]), \
+                 patch.object(release, 'radar_private'), patch.object(release, 'inspect', side_effect=[running(original), running(original), running(original)]), \
                  patch.object(release, 'run', return_value=IMAGE), patch.object(release, 'up') as up, \
                  patch.object(release, 'healthy', side_effect=[RuntimeError('synthetic'), None]), \
                  patch.dict(sys.modules, {'fcntl': fcntl}):

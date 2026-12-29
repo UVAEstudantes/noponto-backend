@@ -94,29 +94,228 @@ def _run_streaming(args, timeout, rotulo):
     return ''.join(linhas)
 
 def inspect():
-    return json.loads(run(['docker', 'inspect', 'noponto_api']))[0]
+    return json.loads(run(['docker', 'inspect', 'noponto_api'], 15))[0]
 
 def save(name, value):
     path = ROOT / name
     path.write_text(json.dumps(value)); path.chmod(0o600)
     return path
 
-def up(path):
-    run(['docker', 'compose', '-p', 'noponto', '--project-directory', '/opt/stacks/noponto',
-         '--env-file', '/dev/null', '-f', str(path), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', 'api'])
+def _sanitizar_diagnostico(texto, maximo_linhas=60):
+    # Log do candidato e indispensavel para distinguir startup lento de
+    # crash, mas nunca pode vazar segredo para o CI. Redige valores de
+    # chaves sensiveis e query strings, limita linhas/tamanho e mantem a
+    # etapa final do startup, que e onde a causa costuma estar.
+    linhas = []
+    for linha in (texto or '').splitlines()[-maximo_linhas:]:
+        linha = re.sub(
+            r'(?i)\b(password|passwd|pwd|token|secret|api[-_ ]?key|'
+            r'authorization|connectionstring|connection string)\b'
+            r'(\s*[:=]\s*|\s+)([^\s,;]+)',
+            r'\1\2[redigido]', linha)
+        linha = re.sub(r'(https?://[^\s?]+)\?[^\s]*', r'\1?[redigido]', linha)
+        linhas.append(linha[:500])
+    return '\n'.join(linhas)[-12000:]
 
-def healthy(image):
-    good = 0
-    for _ in range(60):
-        c = inspect()
+def _log_container(rotulo, linhas=60):
+    try:
+        saida = run(['docker', 'logs', '--tail', str(linhas),
+                     '--timestamps', 'noponto_api'], 20)
+    except Exception as error:
+        log('Diagnostico %s: nao foi possivel ler logs do container (%s).'
+            % (rotulo, type(error).__name__))
+        return ''
+    limpo = _sanitizar_diagnostico(saida, linhas)
+    if limpo:
+        log('Ultimas linhas do container (%s):\n%s' % (rotulo, limpo))
+    else:
+        log('Diagnostico %s: container sem logs.' % rotulo)
+    return saida
+
+def _pressao_io():
+    try:
+        texto = pathlib.Path('/proc/pressure/io').read_text()
+        match = re.search(r'^some .*avg60=([0-9.]+)', texto, re.M)
+        return float(match.group(1)) if match else None
+    except Exception:
+        return None
+
+def up(path):
+    try:
+        run(['docker', 'compose', '-p', 'noponto', '--project-directory', '/opt/stacks/noponto',
+             '--env-file', '/dev/null', '-f', str(path), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never', 'api'], 300)
+    except subprocess.TimeoutExpired:
+        _log_container('troca da API')
+        raise AssertionError(
+            'Troca da API estourou 300 s no docker compose up; '
+            'rollback sera tentado.') from None
+    except subprocess.CalledProcessError as error:
+        detalhe = _sanitizar_diagnostico(error.output or '', 20)
+        _log_container('troca da API')
+        raise AssertionError(
+            'Troca da API falhou no docker compose up (codigo %s)%s; '
+            'rollback sera tentado.' % (
+                error.returncode,
+                ': ' + detalhe.splitlines()[-1] if detalhe else '')) from None
+
+def healthy(image, rotulo='API candidata', timeout_base=None,
+            timeout_maximo=None):
+    # O health antigo fazia 60 voltas fixas e inspect() fora do try:
+    # durante a recriacao, container ausente/lento gerava
+    # CalledProcessError imediato, rollback e nenhum log do candidato
+    # (runs 480/482, com I/O saturado). Startup bloqueia antes do
+    # app.Run (schema/Redis), entao sob pressao de I/O ele pode passar
+    # de 2 min sem estar quebrado.
+    #
+    # Prazo adaptativo sem mascarar falha: base de 240 s; so estende
+    # ate 420 s se o container exato estiver vivo, sem restart/OOM, e
+    # houver progresso de log ou pressao de I/O alta. Crash, OOM,
+    # restart, imagem errada persistente e silencio sem pressao falham
+    # nomeados, com estado/HTTP/logs sanitizados antes do rollback.
+    if timeout_base is None:
         try:
-            code = run(['curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', '--max-time', '5', 'http://127.0.0.1:8080/'])
-            good = good + 1 if c['Image'] == image and c['State']['Running'] and not c['State']['OOMKilled'] and c['RestartCount'] == 0 and code == '200' else 0
-        except Exception:
+            timeout_base = int(os.environ.get('NOPONTO_HEALTH_TIMEOUT', '240'))
+        except ValueError:
+            timeout_base = 240
+    timeout_base = max(30, min(timeout_base, 360))
+    if timeout_maximo is None:
+        timeout_maximo = min(480, timeout_base + 180)
+    timeout_maximo = max(timeout_base, min(timeout_maximo, 600))
+
+    inicio = time.monotonic()
+    prazo = inicio + timeout_base
+    estendeu = False
+    good = 0
+    # Progresso precisa ser mudanca observada, nao a mera existencia de
+    # log antigo: foto inicial da cauda e relogio de progresso vencido.
+    ultimo_log_progresso = inicio - 91
+    ultimo_sinal = inicio
+    try:
+        assinatura_log = hashlib.sha256(run(
+            ['docker', 'logs', '--tail', '5', '--timestamps',
+             'noponto_api'], 15).encode()).hexdigest()
+    except Exception:
+        assinatura_log = None
+    ultimo_estado = 'container ainda nao inspecionado'
+    ultimo_http = 'sem resposta'
+    imagem_errada_desde = None
+    morto_desde = None
+
+    def falhar(motivo):
+        decorrido = int(time.monotonic() - inicio)
+        _log_container(rotulo)
+        raise AssertionError(
+            'Health %s falhou apos %d s: %s. Estado: %s. HTTP: %s. '
+            'Pressao de I/O avg60: %s.' % (
+                rotulo, decorrido, motivo, ultimo_estado, ultimo_http,
+                ('%.1f%%' % _pressao_io()) if _pressao_io() is not None
+                else 'indisponivel'))
+
+    while True:
+        agora = time.monotonic()
+        container = None
+        try:
+            container = inspect()
+        except Exception as error:
+            # Ausencia transitoria e esperada enquanto o Compose recria.
+            ultimo_estado = 'inspect indisponivel (%s)' % type(error).__name__
             good = 0
-        if good >= 3: return
+        if container is not None:
+            estado = container.get('State') or {}
+            restart = container.get('RestartCount', 0)
+            ultimo_estado = (
+                'status=%s running=%s restart=%s oom=%s exit=%s imagem=%s'
+                % (estado.get('Status'), estado.get('Running'), restart,
+                   estado.get('OOMKilled'), estado.get('ExitCode'),
+                   'esperada' if container.get('Image') == image else 'outra'))
+            if container.get('Image') != image:
+                imagem_errada_desde = imagem_errada_desde or agora
+                good = 0
+                if agora - imagem_errada_desde >= 30:
+                    falhar('container seguiu em outra imagem por 30 s')
+            else:
+                imagem_errada_desde = None
+                if estado.get('OOMKilled') or restart:
+                    falhar('container sofreu OOM ou reiniciou')
+                if not estado.get('Running'):
+                    morto_desde = morto_desde or agora
+                    good = 0
+                    # Created/restarting pode ser so a recriacao; exited/
+                    # dead persistente e crash, nao espera maior.
+                    if (estado.get('Status') in ('exited', 'dead')
+                            and agora - morto_desde >= 6):
+                        falhar('container parou durante o startup')
+                else:
+                    morto_desde = None
+                    try:
+                        code = run(['curl', '-sS', '-o', '/dev/null', '-w',
+                                    '%{http_code}', '--connect-timeout', '2',
+                                    '--max-time', '5',
+                                    'http://127.0.0.1:8080/health/live'], 8).strip()
+                        ultimo_http = code or 'sem codigo'
+                        good = good + 1 if code == '200' else 0
+                    except Exception as error:
+                        ultimo_http = 'erro %s' % type(error).__name__
+                        good = 0
+                    if good >= 3:
+                        log('Health %s confirmado em %d s.'
+                            % (rotulo, int(time.monotonic() - inicio)))
+                        return
+
+        agora = time.monotonic()
+        if agora - ultimo_sinal >= 30:
+            # Progresso e a cauda do log mudar; nao imprime o log inteiro
+            # a cada sinal, so estado resumido para o CI nao ficar mudo.
+            try:
+                cauda = run(['docker', 'logs', '--tail', '5',
+                             '--timestamps', 'noponto_api'], 15)
+                assinatura = hashlib.sha256(cauda.encode()).hexdigest()
+                if assinatura != assinatura_log:
+                    ultimo_log_progresso = agora
+                assinatura_log = assinatura
+            except Exception:
+                pass
+            pressao = _pressao_io()
+            log('Health %s aguardando ha %d s: %s; HTTP %s; I/O avg60 %s.'
+                % (rotulo, int(agora - inicio), ultimo_estado, ultimo_http,
+                   ('%.1f%%' % pressao) if pressao is not None else 'n/d'))
+            ultimo_sinal = agora
+
+        if agora >= prazo:
+            vivo = bool(container and container.get('Image') == image
+                        and (container.get('State') or {}).get('Running')
+                        and not (container.get('State') or {}).get('OOMKilled')
+                        and not container.get('RestartCount', 0))
+            pressao = _pressao_io()
+            progredindo = agora - ultimo_log_progresso <= 90
+            if (not estendeu and vivo and timeout_maximo > timeout_base
+                    and ((pressao is not None and pressao >= 40)
+                         or progredindo)):
+                estendeu = True
+                prazo = inicio + timeout_maximo
+                log('Health %s: prazo estendido de %d s para %d s '
+                    '(container vivo, %s).' % (
+                        rotulo, timeout_base, timeout_maximo,
+                        ('pressao de I/O %.1f%%' % pressao)
+                        if pressao is not None and pressao >= 40
+                        else 'logs progredindo'))
+            else:
+                falhar('timeout de startup sem health confirmado')
         time.sleep(2)
-    raise RuntimeError('API health validation failed')
+
+def _rollback_api(restored, before_image, original, candidate_error):
+    """Rollback nomeado: falha dele nao apaga a causa da candidata."""
+    try:
+        up(restored)
+        healthy(before_image, 'API anterior (rollback)',
+                timeout_base=180, timeout_maximo=300)
+        radar_assert_running(original, inspect())
+    except BaseException as rollback_error:
+        raise AssertionError(
+            'Candidata falhou (%s: %s) e rollback tambem falhou '
+            '(%s: %s); conferir container noponto_api no servidor.' % (
+                type(candidate_error).__name__, candidate_error,
+                type(rollback_error).__name__, rollback_error)) from None
 
 # Radar extends the existing frozen/API-only release path, using the same lock,
 # health checks and no-build/no-pull up(). Existing ETA modes remain unchanged.
@@ -264,9 +463,9 @@ def radar_release(args):
             temporary = STATE / 'active.manual.radar.tmp'
             temporary.write_text(json.dumps(metadata)); temporary.chmod(0o600)
             temporary.replace(STATE / 'active.manual.json')
-        except Exception:
+        except Exception as candidate_error:
             restored = radar_save('radar-failed-previous.json', original)
-            up(restored); healthy(before['Image']); radar_assert_running(original, inspect())
+            _rollback_api(restored, before['Image'], original, candidate_error)
             radar_save('radar-active.json', original)
             if previous_result is not None: radar_save('radar-result.json', json.loads(previous_result))
             else: (ROOT / 'radar-result.json').unlink(missing_ok=True)
@@ -696,9 +895,9 @@ def ci_release(args):
                 'configuration': str(path), 'digest': args.image, 'at': time.time()})
             temporary = STATE / 'active.run.tmp'
             temporary.write_text(args.sequence + '\n'); temporary.chmod(0o600); temporary.replace(marker)
-        except BaseException:
+        except BaseException as candidate_error:
             restored = STATE / 'ci-previous.json'
-            up(restored); healthy(before['Image']); radar_assert_running(original, inspect())
+            _rollback_api(restored, before['Image'], original, candidate_error)
             radar_save('ci-active.json', original)
             radar_save('active.manual.json', metadata)
             if previous_sequence is not None:
