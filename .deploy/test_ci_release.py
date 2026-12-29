@@ -57,7 +57,7 @@ class CiReleaseTests(unittest.TestCase):
             def sobe(path):
                 ordem.append('up')
             with (patch.object(release, 'radar_private'), patch.object(release, 'ENV_FILE', env_file),
-                 patch.object(release, 'inspect', side_effect=[before, before] if failure else [before, after]),
+                 patch.object(release, 'inspect', side_effect=[before, before, before] if failure else [before, after]),
                  patch.object(release, 'aplicar_migrations_deploy', side_effect=migrations) as aplicar,
                  patch.object(release, 'run', side_effect=command) as run,
                  patch.object(release, 'up', side_effect=sobe) as up,
