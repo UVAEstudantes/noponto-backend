@@ -263,7 +263,8 @@ public sealed class BuscaLugaresService(
     {
         var palavras = rua.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (palavras.Length == 0) return null;
-        if (AbreviaturasVia.TryGetValue(Normalizar(palavras[0]), out var via))
+        if (AbreviaturasVia.TryGetValue(
+                Normalizar(palavras[0]).TrimEnd('.'), out var via))
             palavras[0] = char.ToUpperInvariant(via[0]) + via[1..];
         rua = string.Join(' ', palavras).Trim(' ', '-', '.');
         if (rua.Length < 4) return null;
