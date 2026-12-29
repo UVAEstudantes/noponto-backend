@@ -1,17 +1,23 @@
 namespace NoPonto.Application.DTOs.Rotas;
 
-// Contrato das rotas de onibus em sombra no painel admin
-// (POST /admin/rotas/direta): direta e com uma baldeacao, misturadas
-// e ordenadas pelo tempo total estimado. Tempos sao estimados:
-// caminhada em linha reta com fator de correcao, espera assumida e
-// viagem por velocidade tipica. Nada aqui e tempo real nem promessa
-// de chegada. Os campos antigos da rota direta continuam valendo:
-// numa baldeacao, linhaCodigo junta as duas linhas ("884 + 838"),
-// embarque e o da primeira perna, desembarque o da segunda, tarifa e
-// a soma das duas (null se alguma nao tiver tarifa) e paradas junta
-// as bolinhas das duas pernas. O detalhe por perna fica em pernas e
-// o da troca em troca (null na direta). Tempo total fecha com
-// caminhada + espera + viagem + penalidade da troca.
+// Contrato das rotas multimodais em sombra no painel admin
+// (POST /admin/rotas/direta): direta, com uma ou com duas
+// baldeacoes, misturadas e ordenadas pelo criterio pedido. Tempos
+// sao estimados: caminhada em linha reta com fator de correcao,
+// espera assumida e viagem por velocidade tipica. Nada aqui e
+// tempo real nem promessa de chegada. Os campos antigos continuam
+// valendo: numa baldeacao, linhaCodigo junta as linhas das pernas
+// ("10 + 22 + 1"), embarque e o da primeira perna, desembarque o
+// da ultima, tarifa e a soma das pernas (null se alguma nao tiver
+// tarifa) e paradas junta as bolinhas de todas as pernas. O
+// detalhe por perna fica em pernas (1 a 3), o de cada troca em
+// trocas (0 a 2, na ordem) e troca continua sendo a primeira
+// troca ou null, para quem ja consome o formato antigo. Tempo
+// total fecha com caminhada + espera + viagem + penalidades.
+// POST /admin/rotas/direta/progressivo devolve o mesmo resultado
+// em NDJSON: primeiro um evento parcial (direta e uma baldeacao,
+// completa=false) e depois o final com ate duas baldeacoes, para
+// a tela mostrar o que ja tem sem esperar a busca maior.
 public sealed class LugarRotaRequest
 {
     public double? Latitude { get; set; }
@@ -27,7 +33,7 @@ public sealed class RotaDiretaRequest
     // Modais aceitos nas pernas: onibus, brt, vlt, metro, trem,
     // barca. Null aceita todos; lista vazia ou chave desconhecida
     // e erro. A selecao e diversa por assinatura modal, entao
-    // combo como onibus+trem aparece mesmo perdendo no tempo.
+    // combo como brt+brt+metro aparece mesmo perdendo no tempo.
     public string[]? ModaisPermitidos { get; set; }
     // tempo (padrao), caminhada, valor ou trocas. Valor usa a
     // tarifa total, com tarifa desconhecida por ultimo; trocas
@@ -35,6 +41,23 @@ public sealed class RotaDiretaRequest
     public string? Ordenacao { get; set; }
     // Quantas rotas devolver: padrao 10, teto 12.
     public int? Limite { get; set; }
+    // Teto de trocas da busca: 0 (so direta), 1 ou 2 (padrao).
+    public int? MaximoBaldeacoes { get; set; }
+    // Linhas que a pessoa prefere, ex.: ["brt:10", "brt:12"].
+    // Prefixo de modal e opcional ("884" casa qualquer modal);
+    // sem prefixo o codigo precisa ser igual, com prefixo ele
+    // tambem casa codigo guardado como "Linha 1" para "metro:1".
+    // Rota com perna preferida ganha bonus na ordenacao e na
+    // selecao (o tempo exibido nao muda) e devolve as atendidas
+    // em linhasPreferidasAtendidas. No maximo 6.
+    public string[]? LinhasPreferidas { get; set; }
+    // Linhas que a rota precisa usar, na ordem, ex.:
+    // ["brt:22", "metro:1"] exige uma perna BRT 22 antes de uma
+    // perna de metro linha 1 (pode haver perna antes, entre ou
+    // depois). Sem rota que cumpra, rotas vem vazia e o motivo
+    // diz isso, em vez de ignorar o pedido. No maximo 3, e nao
+    // pode pedir mais linhas do que maximoBaldeacoes + 1 pernas.
+    public string[]? LinhasForcadas { get; set; }
 }
 
 public sealed record ParadaRotaResposta(
@@ -44,21 +67,21 @@ public sealed record EtapaRotaResposta(
     string Tipo, string Descricao, double TempoMinutos,
     double DistanciaMetros, double[][] Geometria);
 
-// Uma perna de onibus da rota: na direta e a unica, na baldeacao
-// sao duas, na ordem da viagem. Geometria e o traçado recortado
-// entre embarque e desembarque da perna; paradas sao as bolinhas
-// dela, inclusive as pontas, na ordem do sentido.
+// Uma perna da rota: na direta e a unica, com duas baldeacoes sao
+// tres, na ordem da viagem. Geometria e o traçado recortado entre
+// embarque e desembarque da perna; paradas sao as bolinhas dela,
+// inclusive as pontas, na ordem do sentido.
 public sealed record PernaRotaResposta(
     string LinhaCodigo, string LinhaNome, string SentidoNome, string Modal,
     ParadaRotaResposta Embarque, ParadaRotaResposta Desembarque,
     double TempoViagemMinutos, double DistanciaViagemMetros, decimal? Tarifa,
     IReadOnlyList<ParadaRotaResposta> Paradas, double[][] Geometria);
 
-// A troca entre as duas pernas. MesmaParada true quando desce e
+// Uma troca entre pernas vizinhas. MesmaParada true quando desce e
 // embarca no mesmo ponto; senao e caminhada curta entre paradas
 // proximas, com distancia e tempo estimados. PenalidadeMinutos e o
-// custo fixo assumido de trocar de onibus, alem da caminhada e da
-// espera assumida da segunda perna.
+// custo fixo assumido de trocar, alem da caminhada e da espera
+// assumida da perna seguinte.
 public sealed record TrocaRotaResposta(
     ParadaRotaResposta ParadaDesembarque, ParadaRotaResposta ParadaEmbarque,
     bool MesmaParada, double DistanciaCaminhadaMetros,
@@ -75,12 +98,39 @@ public sealed record RotaDiretaResposta(
     // Paradas entre embarque e desembarque, inclusive, na ordem do
     // sentido: sao as bolinhas da rota no mapa.
     IReadOnlyList<ParadaRotaResposta> Paradas,
-    // "direta" ou "baldeacao".
+    // "direta" ou "baldeacao" (uma ou duas trocas).
     string Tipo,
     IReadOnlyList<PernaRotaResposta> Pernas,
-    TrocaRotaResposta? Troca);
+    // Primeira troca ou null: formato antigo, mantido.
+    TrocaRotaResposta? Troca)
+{
+    // Todas as trocas, na ordem: 0 na direta, 1 ou 2 na baldeacao.
+    public IReadOnlyList<TrocaRotaResposta> Trocas { get; init; } = [];
+    public int NumeroBaldeacoes { get; init; }
+    // Das linhasPreferidas pedidas, as que esta rota usa, no
+    // formato em que foram pedidas.
+    public IReadOnlyList<string> LinhasPreferidasAtendidas { get; init; } = [];
+}
 
 public sealed record RotasDiretaResposta(
+    IReadOnlyList<RotaDiretaResposta> Rotas, string? MotivoSemRota)
+{
+    // false so no evento parcial do endpoint progressivo: ainda
+    // falta a busca com duas baldeacoes e a lista pode mudar.
+    public bool Completa { get; init; } = true;
+    // "direta_e_uma_baldeacao" no parcial, "final" no resultado
+    // fechado (inclusive quando o teto pedido e menor que 2).
+    public string EtapaCalculo { get; init; } = "final";
+    public int MaximoBaldeacoesConsiderado { get; init; } = 2;
+}
+
+// Uma linha do NDJSON do endpoint progressivo. Rotas e
+// motivoSemRota tem o mesmo formato da resposta comum, entao a
+// tela reaproveita o mesmo adaptador para parcial e final e so
+// troca a lista quando o evento seguinte chega.
+public sealed record RotasProgressoResposta(
+    string Tipo, string Etapa, bool Completa,
+    int MaximoBaldeacoesConsiderado,
     IReadOnlyList<RotaDiretaResposta> Rotas, string? MotivoSemRota);
 
 // Busca de lugares para origem/destino (GET /admin/rotas/lugares):
