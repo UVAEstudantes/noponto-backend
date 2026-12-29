@@ -130,12 +130,17 @@ class CiReleaseTests(unittest.TestCase):
         self.assertEqual('167', files['active.run'].decode().strip())
         self.assertEqual(1, up.call_count)
         self.assertTrue(any(c.args[0][:2] == ['docker', 'pull'] for c in run.call_args_list))
+        # Retencao de imagens roda depois do health confirmado.
+        self.assertTrue(any(c.args[0][:2] == ['docker', 'images'] for c in run.call_args_list))
 
     def test_failed_health_or_interruption_restores_live_image_configuration_and_metadata(self):
         for failure in (RuntimeError('health'), KeyboardInterrupt()):
             with self.subTest(failure=type(failure).__name__):
-                original, metadata, before, files, _, up, error = self.execute(failure=failure)
+                original, metadata, before, files, run, up, error = self.execute(failure=failure)
                 self.assertIsInstance(error, type(failure))
+                # Sem health, sem poda: rollback precisa das imagens intactas.
+                self.assertFalse(any(c.args[0][:2] == ['docker', 'images']
+                                     for c in run.call_args_list))
                 restored = json.loads(files['ci-active.json'])
                 self.assertEqual(before['Image'], restored['services']['api']['image'])
                 restored['services']['api']['image'] = original['services']['api']['image']
@@ -220,6 +225,65 @@ class CiReleaseTests(unittest.TestCase):
         self.assertEqual({}, release.server_env_updates(
             {'Radar__Push__BaseUrl': 'https://exp.host/'},
             {'Radar__Push__BaseUrl': 'https://exp.host/'}))
+
+
+class RetencaoImagensTests(unittest.TestCase):
+    """Poda pos-health com docker fake: atual + rollback ficam, resto sai."""
+
+    ATUAL = 'sha256:' + 'b' * 64
+    ROLLBACK = 'sha256:' + 'd' * 64
+    ANTIGA = 'sha256:' + 'e' * 64
+    EM_USO = 'sha256:' + 'f' * 64
+    REPOS = {'ghcr.io/guilhermedesales/noponto-api', 'noponto-api'}
+
+    def podar(self, manter, falha_rmi=False):
+        linhas = [
+            # Atual e rollback: tag e digest, nunca removidos.
+            '%s\tghcr.io/guilhermedesales/noponto-api\t<none>\t%s' % (self.ATUAL, self.ATUAL),
+            '%s\tnoponto-api\trollback-%s\t<none>' % (self.ROLLBACK, 'd' * 64),
+            '%s\tghcr.io/guilhermedesales/noponto-api\t<none>\t%s' % (self.ROLLBACK, self.ROLLBACK),
+            # Antiga com tag rollback e digest: os dois precisam sair.
+            '%s\tnoponto-api\trollback-%s\t<none>' % (self.ANTIGA, 'e' * 64),
+            '%s\tghcr.io/guilhermedesales/noponto-api\t<none>\t%s' % (self.ANTIGA, self.ANTIGA),
+            # Antiga mas em uso por container parado: fica.
+            '%s\tghcr.io/guilhermedesales/noponto-api\t<none>\t%s' % (self.EM_USO, self.EM_USO),
+            # Outro servico: fora do escopo.
+            'sha256:%s\tredis\t7\t<none>' % ('1' * 64),
+        ]
+        removidas = []
+        def command(args, *resto):
+            if args[:2] == ['docker', 'ps']:
+                return 'container1\n'
+            if args[:2] == ['docker', 'inspect']:
+                return self.EM_USO + '\n'
+            if args[:2] == ['docker', 'images']:
+                return '\n'.join(linhas) + '\n'
+            if args[:2] == ['docker', 'rmi']:
+                if falha_rmi:
+                    raise RuntimeError('em uso')
+                removidas.append(args[2])
+                return ''
+            if args[:3] == ['docker', 'image', 'inspect']:
+                raise RuntimeError('sumiu')
+            raise AssertionError(args)
+        with patch.object(release, 'run', side_effect=command):
+            total = release._podar_imagens_antigas(manter, self.REPOS)
+        return total, removidas
+
+    def test_mantem_atual_rollback_e_em_uso_apaga_antiga_tag_e_digest(self):
+        total, removidas = self.podar({self.ATUAL, self.ROLLBACK})
+        self.assertEqual(1, total)
+        self.assertEqual({'noponto-api:rollback-' + 'e' * 64,
+                          'ghcr.io/guilhermedesales/noponto-api@' + self.ANTIGA},
+                         set(removidas))
+
+    def test_rerun_mesma_imagem_nao_poda_para_nao_apagar_rollback(self):
+        total, removidas = self.podar({self.ATUAL})
+        self.assertEqual((0, []), (total, removidas))
+
+    def test_falha_na_poda_eh_fail_open(self):
+        total, _ = self.podar({self.ATUAL, self.ROLLBACK}, falha_rmi=True)
+        self.assertEqual(1, total)  # inspect confirma sumico; sem excecao
 
 
 class DeployMigrationsTests(unittest.TestCase):
