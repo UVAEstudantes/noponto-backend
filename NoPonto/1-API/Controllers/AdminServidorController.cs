@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using NoPonto.Application.Services.BackgroundServices;
 
 namespace NoPonto.API.Controllers;
 
@@ -13,7 +14,8 @@ namespace NoPonto.API.Controllers;
 [ApiExplorerSettings(GroupName = "admin")]
 [Route("admin/servidor")]
 [Produces("application/json")]
-public sealed class AdminServidorController(TransporteDbContext db) : ControllerBase
+public sealed class AdminServidorController(TransporteDbContext db,
+    MonitoramentoDiscoState? monitoramentoDisco = null) : ControllerBase
 {
     /// <summary>Processo, maquina, discos e tamanho do banco, so leitura.</summary>
     [HttpGet]
@@ -39,7 +41,8 @@ public sealed class AdminServidorController(TransporteDbContext db) : Controller
                 Environment.ProcessorCount,
                 RuntimeInformation.OSDescription.Trim()),
             Discos(),
-            await BancoMbAsync(ct)));
+            await BancoMbAsync(ct),
+            monitoramentoDisco?.Latest));
     }
 
     // Discos prontos com tamanho conhecido. Dentro do container, a raiz
@@ -91,7 +94,8 @@ public sealed record ServidorDto(
     ProcessoDto Processo,
     MaquinaDto Maquina,
     IReadOnlyList<DiscoDto> Discos,
-    double? BancoMb);
+    double? BancoMb,
+    MonitoramentoDiscoSnapshot? MonitoramentoDisco = null);
 
 public sealed record ProcessoDto(
     DateTimeOffset InicioEm,

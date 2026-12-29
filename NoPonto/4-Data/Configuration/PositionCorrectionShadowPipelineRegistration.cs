@@ -9,14 +9,19 @@ namespace NoPonto.Data.Configuration;
 public static class PositionCorrectionShadowPipelineRegistration
 {
     public static IServiceCollection AddPositionCorrectionShadowPipeline(
-        this IServiceCollection services, bool shadowEnabled, bool retentionEnabled = true)
+        this IServiceCollection services, bool shadowEnabled, bool retentionEnabled = true,
+        bool databasePersistenceEnabled = true, bool tableRetentionEnabled = false)
     {
         services.AddSingleton<PositionCorrectionShadowMetrics>();
         services.AddSingleton<ShadowPosicaoRetentionMetrics>();
         services.AddSingleton<ShadowPosicaoBacklogMetrics>();
         services.AddSingleton<IPositionCorrectionShadowRepository, PositionCorrectionShadowRepository>();
-        if (!shadowEnabled)
+        if (tableRetentionEnabled)
+            services.AddHostedService<ShadowPosicaoTableRetentionWorker>();
+        if (!shadowEnabled || !databasePersistenceEnabled)
         {
+            // Sem persistencia no banco nao sobe publisher/worker: nada entra
+            // no Redis nem no Postgres, mesmo com a coleta ligada no ambiente.
             services.AddSingleton<IPositionCorrectionShadowIngress, NoOpPositionCorrectionShadowIngress>();
             return services;
         }
