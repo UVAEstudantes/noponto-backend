@@ -58,6 +58,30 @@ public sealed class DeployMigrationsCommandTests
     }
 
     [Fact]
+    public void Pendentes_SaoDeclaradasForaDoHistorico()
+    {
+        var declaradas = new List<string> { "20260101_A", "20260102_B", "20260103_C" };
+        Assert.Equal(
+            new List<string> { "20260102_B", "20260103_C" },
+            DeployMigrationsCommand.CalcularPendentes(
+                declaradas, new HashSet<string> { "20260101_A" }));
+        Assert.Equal(
+            declaradas,
+            DeployMigrationsCommand.CalcularPendentes(declaradas, new HashSet<string>()));
+        Assert.Empty(DeployMigrationsCommand.CalcularPendentes(
+            declaradas, new HashSet<string>(declaradas)));
+    }
+
+    [Fact]
+    public void IdsDaAssembly_VemOrdenadosSemDuplicar()
+    {
+        var ids = DeployMigrationsCommand.IdsDeMigrationsDaAssembly();
+        Assert.NotEmpty(ids);
+        Assert.Equal(ids.OrderBy(id => id, StringComparer.Ordinal), ids);
+        Assert.Equal(ids.Count, ids.Distinct().Count());
+    }
+
+    [Fact]
     public void Liberadas_ArquivoAusente_EhVazio() =>
         Assert.Empty(DeployMigrationsCommand.LerLiberadas(
             Path.Combine(Path.GetTempPath(), Path.GetRandomFileName())));
