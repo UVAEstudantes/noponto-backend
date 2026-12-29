@@ -96,6 +96,76 @@ def _run_streaming(args, timeout, rotulo):
 def inspect():
     return json.loads(run(['docker', 'inspect', 'noponto_api'], 15))[0]
 
+def _podar_imagens_antigas(manter, repositorios):
+    """Retencao pos-health: atual + 1 rollback, resto das imagens do servico sai.
+
+    Cada deploy baixava uma imagem nova e criava uma tag rollback-*, sem
+    nunca apagar as anteriores: em 2026-12-29 eram ~27 rollbacks da API
+    ocupando ~5 GB do SSD de 109 GB. A poda roda so depois do health e do
+    estado gravados, mantem as imagens em `manter` e qualquer imagem em uso
+    por container (rodando ou parado), e apaga tags e digests antigos dos
+    repositorios do servico. Fail-open: erro aqui vira aviso no log, nunca
+    derruba um deploy ja confirmado. Com menos de duas imagens para manter
+    (rerun da mesma release, em que atual e anterior sao a mesma) nao poda:
+    sem isso o rerun apagaria o rollback de verdade.
+    """
+    manter = {imagem for imagem in manter if imagem}
+    if len(manter) < 2:
+        return 0
+    try:
+        containers = run(['docker', 'ps', '-aq'], 30).split()
+        if containers:
+            manter.update(run(['docker', 'inspect', '--format', '{{.Image}}']
+                              + containers, 30).split())
+        referencias = {}
+        for linha in run(['docker', 'images', '--digests', '--no-trunc',
+                          '--format', '{{.ID}}\t{{.Repository}}\t{{.Tag}}\t{{.Digest}}'],
+                         60).splitlines():
+            partes = linha.split('\t')
+            if len(partes) != 4:
+                continue
+            imagem_id, repositorio, tag, digest = partes
+            if repositorio not in repositorios:
+                continue
+            if digest.startswith('sha256:'):
+                referencia = repositorio + '@' + digest
+            elif tag != '<none>':
+                referencia = repositorio + ':' + tag
+            else:
+                continue
+            referencias.setdefault(imagem_id, set()).add(referencia)
+        removidas = falhas = 0
+        for imagem_id, refs in referencias.items():
+            if imagem_id in manter:
+                continue
+            # Apagar por referencia: a mesma imagem tem tag rollback-* e
+            # digest do registry; remover so um dos dois nao libera os bytes.
+            for referencia in sorted(refs):
+                try:
+                    run(['docker', 'rmi', referencia], 120)
+                except Exception:
+                    falhas += 1
+            try:
+                run(['docker', 'image', 'inspect', '--format', '{{.Id}}', imagem_id], 30)
+            except Exception:
+                removidas += 1
+            else:
+                # Sobrou referencia fora dos repositorios do servico ou uso
+                # nao listado: tenta pelo id e aceita a recusa do Docker.
+                try:
+                    run(['docker', 'rmi', imagem_id], 120)
+                    removidas += 1
+                except Exception:
+                    falhas += 1
+        if removidas or falhas:
+            log('Retencao de imagens: %d antiga(s) removida(s), %d falha(s) '
+                'ignorada(s); mantidas atual e rollback.' % (removidas, falhas))
+        return removidas
+    except Exception as erro:
+        log('Retencao de imagens nao rodou (%s); deploy confirmado nao e '
+            'afetado.' % type(erro).__name__)
+        return 0
+
 def save(name, value):
     path = ROOT / name
     path.write_text(json.dumps(value)); path.chmod(0o600)
@@ -904,6 +974,11 @@ def ci_release(args):
                 temporary = STATE / 'active.run.tmp'; temporary.write_text(previous_sequence); temporary.replace(marker)
             else: marker.unlink(missing_ok=True)
             raise
+        # Fora do try do rollback e so depois do health e do estado
+        # gravados: mantem a candidata e o rollback imediato, apaga
+        # tags/digests antigos da API. Falha aqui nao desfaz o deploy.
+        _podar_imagens_antigas({image_id, before['Image']},
+                               {'ghcr.io/guilhermedesales/noponto-api', 'noponto-api'})
         print('CI release confirmado; somente API atualizada.')
 
 
