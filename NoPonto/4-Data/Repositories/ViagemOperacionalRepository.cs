@@ -31,6 +31,12 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
     private long _nextRedisWarningAt;
     private int _suppressedRedisWarnings;
     private const long RedisWarningWindowMs = 60_000;
+    // Singleton: o teto vale para o processo inteiro, incluindo retry
+    // operacional. Só a seção da transação espera aqui; decisão, leitura e
+    // projeção Redis seguem no paralelismo normal do ciclo.
+    private readonly SemaphoreSlim _transacoesDuraveis = new(
+        GroupCommitViagemPolicy.MaxTransacoes(options.Value), GroupCommitViagemPolicy.MaxTransacoes(options.Value));
+    private int _groupCommitSemPrivilegioAvisado;
 
     public Task<ViagemObservadaResultado> TentarAtualizarAsync(string ordem, Guid padraoVersaoId,
         DateTimeOffset timestampGps, double posicaoNaRota, CancellationToken ct) =>
@@ -334,9 +340,15 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                 }
             }
 
+            EstadoDuravel? durable;
+            long nextVersion;
+            await _transacoesDuraveis.WaitAsync(ct);
+            try
+            {
             await using var transaction = await connection.BeginTransactionAsync(
                 System.Data.IsolationLevel.ReadCommitted, ct);
             GpsCommitPerformanceContext.Current?.RegistrarViagemTransacao();
+            await ConfigurarGroupCommitAsync(connection, transaction, ct);
             // Lock por veiculo cobre inclusive a primeira insercao, sem lock global.
             await using (var advisory = new NpgsqlCommand(
                 "SELECT pg_advisory_xact_lock(hashtextextended(@ordem, 0))", connection, transaction))
@@ -346,7 +358,7 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                 GpsCommitPerformanceContext.Current?.RegistrarViagemAdvisoryLock();
             }
 
-            var durable = await LerDuravelAsync(connection, transaction, gps.Ordem, true, ct);
+            durable = await LerDuravelAsync(connection, transaction, gps.Ordem, true, ct);
             GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
             if (snapshotFornecido && VersaoContexto(contexto) != (durable?.Versao ?? 0))
                 return durable?.Estado.Observada is { } atualDuravel
@@ -360,7 +372,7 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
             _ = ViagemOperacionalCodec.Decode(ViagemOperacionalCodec.Names.Zip(encoded)
                 .ToDictionary(x => x.First, x => x.Second), gps.Ordem);
             foreach (var evento in decision.Eventos) EventoViagemValidator.Validar(evento);
-            var nextVersion = (durable?.Versao ?? 0) + 1;
+            nextVersion = (durable?.Versao ?? 0) + 1;
             await GravarEstadoAsync(connection, transaction, gps.Ordem, encoded, nextVersion,
                 decision.Estado.Integridade, ct);
             if (AfterDurableStateWriteAsync is not null)
@@ -369,6 +381,11 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
             if (AfterDurableOutboxWriteAsync is not null)
                 await AfterDurableOutboxWriteAsync();
             await transaction.CommitAsync(ct);
+            }
+            finally
+            {
+                _transacoesDuraveis.Release();
+            }
             GpsCommitPerformanceContext.DiagnosticCurrent?.RegistrarEventosCommit(decision.Eventos);
             if (decision.Estado.Integridade?.Continuidade == ContinuidadeCircular.Ambigua
                 && previous?.Integridade?.Continuidade != ContinuidadeCircular.Ambigua)
@@ -495,6 +512,42 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
         }
     }
 
+    // Group commit só nesta transação: synchronous_commit continua on
+    // (durabilidade igual), o líder do flush espera alguns ms para outros
+    // COMMITs compartilharem o mesmo fsync. commit_delay exige privilégio
+    // SET/superuser; sem ele, savepoint desfaz só a tentativa e a transação
+    // segue normal, nunca falha por causa do ajuste.
+    private async Task ConfigurarGroupCommitAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, CancellationToken ct)
+    {
+        var delay = GroupCommitViagemPolicy.CommitDelayMicrossegundos(options.Value);
+        if (delay <= 0) return;
+        await using (var savepoint = new NpgsqlCommand(
+            "SAVEPOINT group_commit_viagem", connection, transaction))
+            await savepoint.ExecuteNonQueryAsync(ct);
+        try
+        {
+            await using var command = new NpgsqlCommand(
+                GroupCommitViagemPolicy.Sql, connection, transaction);
+            command.Parameters.AddWithValue("delay", delay.ToString(CultureInfo.InvariantCulture));
+            command.Parameters.AddWithValue("siblings",
+                GroupCommitViagemPolicy.CommitSiblings(options.Value).ToString(CultureInfo.InvariantCulture));
+            await command.ExecuteNonQueryAsync(ct);
+            await using var release = new NpgsqlCommand(
+                "RELEASE SAVEPOINT group_commit_viagem", connection, transaction);
+            await release.ExecuteNonQueryAsync(ct);
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege)
+        {
+            await using var rollback = new NpgsqlCommand(
+                "ROLLBACK TO SAVEPOINT group_commit_viagem", connection, transaction);
+            await rollback.ExecuteNonQueryAsync(ct);
+            if (Interlocked.Exchange(ref _groupCommitSemPrivilegioAvisado, 1) == 0)
+                logger.LogWarning(
+                    "Sem privilegio SET em commit_delay; group commit desligado, transacao duravel segue normal.");
+        }
+    }
+
     private async Task ProjetarRedisAsync(string ordem, ViagemOperacionalState state,
         IReadOnlyList<EventoViagem> events, long version, DateTimeOffset checkpointUtc, CancellationToken ct)
     {
@@ -613,4 +666,24 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
 
     private sealed record EstadoDuravel(ViagemOperacionalState Estado, long Versao,
         DateTimeOffset AtualizadoEmUtc);
+}
+
+internal static class GroupCommitViagemPolicy
+{
+    // set_config(..., true) = SET LOCAL: vale só nesta transação e não
+    // vaza para a conexão devolvida ao pool. synchronous_commit=on explícito
+    // para o ajuste nunca virar commit assíncrono por configuração herdada.
+    internal const string Sql =
+        "SELECT set_config('synchronous_commit', 'on', true), " +
+        "set_config('commit_siblings', @siblings, true), " +
+        "set_config('commit_delay', @delay, true)";
+
+    internal static int MaxTransacoes(GpsPollingOptions options) =>
+        Math.Clamp(options.MaxTransacoesDuraveisViagem, 1, 8);
+
+    internal static int CommitDelayMicrossegundos(GpsPollingOptions options) =>
+        Math.Clamp(options.CommitDelayViagemMicrossegundos, 0, 50_000);
+
+    internal static int CommitSiblings(GpsPollingOptions options) =>
+        Math.Clamp(options.CommitSiblingsViagem, 1, 20);
 }

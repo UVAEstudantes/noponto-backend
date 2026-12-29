@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NoPonto.Application.GPS;
 using NoPonto.Application.Services.BackgroundServices;
 using NoPonto.Data.Configuration;
+using NoPonto.Data.Repositories;
 using Npgsql;
 using Xunit;
 
@@ -25,6 +26,33 @@ public sealed class EmergenciaDiscoTests
         Assert.Equal(20, outbox.CleanupAdaptiveMaxBatchesPerRun);
         Assert.Equal(60, outbox.CleanupMaxDurationSeconds);
         Assert.Equal(300, config.GetValue<int>("SignalRTraffic:SummarySeconds"));
+    }
+
+    [Fact]
+    public void GroupCommitViagem_LimitsDurableTransactionsAndKeepsSynchronousCommit()
+    {
+        var options = new GpsPollingOptions();
+        Assert.Equal(20, options.GrauParalelismoViagemObservada);
+        Assert.Equal(4, GroupCommitViagemPolicy.MaxTransacoes(options));
+        Assert.Equal(10_000, GroupCommitViagemPolicy.CommitDelayMicrossegundos(options));
+        Assert.Equal(2, GroupCommitViagemPolicy.CommitSiblings(options));
+        Assert.Contains("set_config('synchronous_commit', 'on', true)",
+            GroupCommitViagemPolicy.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("'off'", GroupCommitViagemPolicy.Sql, StringComparison.Ordinal);
+
+        var exagerado = new GpsPollingOptions
+        {
+            MaxTransacoesDuraveisViagem = 100,
+            CommitDelayViagemMicrossegundos = 999_999,
+            CommitSiblingsViagem = 0
+        };
+        Assert.Equal(8, GroupCommitViagemPolicy.MaxTransacoes(exagerado));
+        Assert.Equal(50_000, GroupCommitViagemPolicy.CommitDelayMicrossegundos(exagerado));
+        Assert.Equal(1, GroupCommitViagemPolicy.CommitSiblings(exagerado));
+        Assert.Equal(1, GroupCommitViagemPolicy.MaxTransacoes(
+            new GpsPollingOptions { MaxTransacoesDuraveisViagem = 0 }));
+        Assert.Equal(0, GroupCommitViagemPolicy.CommitDelayMicrossegundos(
+            new GpsPollingOptions { CommitDelayViagemMicrossegundos = -1 }));
     }
 
     [Fact]

@@ -16,6 +16,16 @@ public sealed class GpsPollingOptions
     public double DistanciaMaximaRotaMetros       { get; set; } = 250;
     public int    GrauParalelismoEnriquecimento   { get; set; } = 20;
     public int    GrauParalelismoViagemObservada  { get; set; } = 20;
+    /// <summary>
+    /// Teto só da transação durável estado+outbox. Leitura/enriquecimento
+    /// continuam no grau acima; 20 COMMITs simultâneos só enfileiram fsync
+    /// no SSD fraco sem aumentar vazão.
+    /// </summary>
+    public int    MaxTransacoesDuraveisViagem     { get; set; } = 4;
+    /// <summary>Group commit local da transação durável, em microssegundos.</summary>
+    public int    CommitDelayViagemMicrossegundos { get; set; } = 10_000;
+    /// <summary>Transações ativas mínimas para o Postgres aplicar o delay.</summary>
+    public int    CommitSiblingsViagem            { get; set; } = 2;
     public int    MaxIdadeGpsSegundos             { get; set; } = 300;
     /// <summary>
     /// Intervalo máximo entre snapshots duráveis da viagem. Valor menor ou igual a zero
