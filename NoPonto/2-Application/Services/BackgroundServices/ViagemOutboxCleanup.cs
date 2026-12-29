@@ -57,19 +57,32 @@ internal static class ViagemOutboxCleanupPolicy
         var deleted = 0;
         var batches = 0;
         var lastBatch = 0;
+        var hardCap = options.CleanupAdaptiveEnabled
+            ? Math.Max(options.CleanupMaxBatchesPerRun, options.CleanupAdaptiveMaxBatchesPerRun)
+            : options.CleanupMaxBatchesPerRun;
 
-        for (var batch = 0; batch < options.CleanupMaxBatchesPerRun; batch++)
+        for (var batch = 0; batch < hardCap; batch++)
         {
             ct.ThrowIfCancellationRequested();
+            // Alem do teto base so continua se o disco esta respondendo:
+            // lote lento ou execucao longa param a extensao, sem delete a mais.
+            if (batch >= options.CleanupMaxBatchesPerRun
+                && Stopwatch.GetElapsedTime(started).TotalSeconds >= options.CleanupMaxDurationSeconds)
+                break;
+            var batchStarted = Stopwatch.GetTimestamp();
             lastBatch = await deleteBatch(cutoff, options.CleanupBatchSize, ct);
+            var batchMs = Stopwatch.GetElapsedTime(batchStarted).TotalMilliseconds;
             deleted += lastBatch;
             batches++;
             if (lastBatch < options.CleanupBatchSize) break;
-            if (batch + 1 < options.CleanupMaxBatchesPerRun && options.CleanupDelayBetweenBatchesMs > 0)
+            if (batch + 1 >= options.CleanupMaxBatchesPerRun
+                && batchMs > options.CleanupSlowBatchThresholdMs)
+                break;
+            if (batch + 1 < hardCap && options.CleanupDelayBetweenBatchesMs > 0)
                 await delay(TimeSpan.FromMilliseconds(options.CleanupDelayBetweenBatchesMs), ct);
         }
 
-        var saturated = batches == options.CleanupMaxBatchesPerRun
+        var saturated = batches >= options.CleanupMaxBatchesPerRun
             && lastBatch == options.CleanupBatchSize;
         var oldest = await findOldestProcessed(ct);
         return new(deleted, batches, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,

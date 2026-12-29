@@ -102,6 +102,36 @@ public sealed class ViagemOutboxCleanupPolicyTests
     }
 
     [Fact]
+    public async Task Adaptive_ContinuesPastBaseCapWhenBatchesAreFast()
+    {
+        var options = Options(); options.CleanupAdaptiveEnabled = true;
+        var remaining = 25_000;
+        var result = await Execute(options, (cutoff, size, ct) => {
+            var count = Math.Min(size, remaining); remaining -= count;
+            return Task.FromResult(count);
+        }, _ => Task.FromResult<DateTimeOffset?>(Now.AddDays(-6)), NoDelay);
+        Assert.Equal(25_000, result.Deleted);
+        Assert.Equal(25, result.Batches);
+        Assert.False(result.Saturated);
+    }
+
+    [Fact]
+    public async Task Adaptive_SlowBatchStopsExtension()
+    {
+        var options = Options();
+        options.CleanupAdaptiveEnabled = true;
+        options.CleanupSlowBatchThresholdMs = 1;
+        var result = await Execute(options, async (cutoff, size, ct) => {
+            await Task.Delay(20, ct);
+            return size;
+        }, _ => Task.FromResult<DateTimeOffset?>(Now.AddDays(-8)), NoDelay);
+        // Para no teto base: lote lento nao ganha extensao.
+        Assert.Equal(10, result.Batches);
+        Assert.True(result.Saturated);
+        Assert.True(result.RetentionBacklogPresent);
+    }
+
+    [Fact]
     public void Metrics_AggregateRunsDeletesBatchesFailuresAndSaturation()
     {
         var metrics = new OutboxCleanupMetrics();
@@ -141,7 +171,8 @@ public sealed class ViagemOutboxCleanupPolicyTests
 
     private static ViagemOutboxOptions Options() => new() {
         CleanupBatchSize = 1000, CleanupMaxBatchesPerRun = 10,
-        CleanupDelayBetweenBatchesMs = 100, RetentionDays = 7 };
+        CleanupDelayBetweenBatchesMs = 100, RetentionDays = 7,
+        CleanupAdaptiveEnabled = false };
 
     private static Task<OutboxCleanupResult> Execute(ViagemOutboxOptions options,
         Func<DateTimeOffset, int, CancellationToken, Task<int>> delete,
@@ -171,7 +202,11 @@ internal static class ViagemOutboxOptionsTestExtensions
             CleanupBatchSize = source.CleanupBatchSize, CleanupMaxBatchesPerRun = source.CleanupMaxBatchesPerRun,
             CleanupIntervalMinutes = source.CleanupIntervalMinutes,
             CleanupDelayBetweenBatchesMs = source.CleanupDelayBetweenBatchesMs,
-            RetentionDays = source.RetentionDays };
+            RetentionDays = source.RetentionDays,
+            CleanupAdaptiveEnabled = source.CleanupAdaptiveEnabled,
+            CleanupAdaptiveMaxBatchesPerRun = source.CleanupAdaptiveMaxBatchesPerRun,
+            CleanupMaxDurationSeconds = source.CleanupMaxDurationSeconds,
+            CleanupSlowBatchThresholdMs = source.CleanupSlowBatchThresholdMs };
         change(value);
         return value;
     }

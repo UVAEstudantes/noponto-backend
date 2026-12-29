@@ -29,7 +29,7 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
     private readonly ViagemOutboxOptions _options = configured?.Value ?? new();
     private readonly OutboxCleanupMetrics _cleanupMetrics = cleanupMetrics ?? new();
     private long _claimed, _processed, _batches, _batchFailures, _batchSizeTotal,
-        _batchSizeMax, _eventInserts, _historyInserts, _completed;
+        _batchSizeMax, _eventInserts, _historyInserts, _historyDuplicates, _completed;
 
     internal long BatchClaimed => Interlocked.Read(ref _claimed);
     internal long BatchProcessed => Interlocked.Read(ref _processed);
@@ -37,6 +37,7 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
     internal long BatchFailures => Interlocked.Read(ref _batchFailures);
     internal long EventosBatchInserts => Interlocked.Read(ref _eventInserts);
     internal long HistoricoBatchInserts => Interlocked.Read(ref _historyInserts);
+    internal long HistoricoBatchDuplicadas => Interlocked.Read(ref _historyDuplicates);
     internal long BatchCompleted => Interlocked.Read(ref _completed);
     internal OutboxCleanupMetricsSnapshot CleanupMetrics => _cleanupMetrics.Capture();
     internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
@@ -59,9 +60,14 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
                 }
                 if (DateTimeOffset.UtcNow >= _nextCleanupUtc)
                 {
-                    await ExecutarCleanupSeguroAsync(stoppingToken);
-                    _nextCleanupUtc = DateTimeOffset.UtcNow.AddMinutes(
-                        _options.CleanupIntervalMinutes);
+                    var cleanup = await ExecutarCleanupSeguroAsync(stoppingToken);
+                    // Saturado ou com backlog de retencao: volta em 1 min em
+                    // vez de esperar o intervalo cheio. Lote lento ja barrou
+                    // a extensao adaptativa dentro da execucao.
+                    var interval = cleanup is { Saturated: true } or { RetentionBacklogPresent: true }
+                        ? TimeSpan.FromMinutes(1)
+                        : TimeSpan.FromMinutes(_options.CleanupIntervalMinutes);
+                    _nextCleanupUtc = DateTimeOffset.UtcNow.Add(interval);
                 }
                 if (items.Count == 0) await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
                 LogMetricsIfDue();
@@ -140,6 +146,7 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
             Interlocked.Add(ref _processed, items.Count);
             Interlocked.Add(ref _eventInserts, result.EventosInseridos);
             Interlocked.Add(ref _historyInserts, result.PassagensInseridas);
+            Interlocked.Add(ref _historyDuplicates, result.PassagensDuplicadas);
             Interlocked.Add(ref _completed, items.Count);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
@@ -291,13 +298,13 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
             "Outbox batch: outbox_batch_claimed={Claimed} outbox_batch_processed={Processed} " +
             "outbox_batches={Batches} outbox_batch_size_avg={Average:F1} outbox_batch_size_max={Max} " +
             "outbox_batch_failures={Failures} eventos_viagem_batch_inserts={Events} " +
-            "historico_passagens_batch_inserts={History} outbox_batch_completed={Completed} " +
+            "historico_passagens_batch_inserts={History} historico_passagens_duplicadas={Duplicates} outbox_batch_completed={Completed} " +
             "outbox_cleanup_runs={CleanupRuns} outbox_cleanup_deleted={CleanupDeleted} " +
             "outbox_cleanup_batches={CleanupBatches} outbox_cleanup_duration_ms={CleanupDurationMs} " +
             "outbox_cleanup_failures={CleanupFailures} outbox_cleanup_saturated={CleanupSaturated}",
             BatchClaimed, BatchProcessed, batches, batches == 0 ? 0 : (double)total / batches,
             Interlocked.Read(ref _batchSizeMax), BatchFailures, EventosBatchInserts,
-            HistoricoBatchInserts, BatchCompleted, cleanup.Runs, cleanup.Deleted, cleanup.Batches,
+            HistoricoBatchInserts, HistoricoBatchDuplicadas, BatchCompleted, cleanup.Runs, cleanup.Deleted, cleanup.Batches,
             cleanup.DurationMilliseconds, cleanup.Failures, cleanup.Saturated);
     }
 
@@ -325,10 +332,22 @@ public sealed class ViagemOutboxOptions
     public int CleanupIntervalMinutes { get; set; } = 10;
     public int CleanupDelayBetweenBatchesMs { get; set; } = 100;
     public int RetentionDays { get; set; } = 7;
+    // Teto adaptativo: o teto base (10 lotes/10 min = 1,44 milhao/dia) perdia
+    // da entrada (~1,47 milhao/dia). Se os lotes saem rapidos, a execucao
+    // continua ate o teto adaptativo; lote lento para a extensao na hora,
+    // para nao piorar o I/O de um disco saturado.
+    public bool CleanupAdaptiveEnabled { get; set; } = true;
+    public int CleanupAdaptiveMaxBatchesPerRun { get; set; } = 60;
+    public int CleanupMaxDurationSeconds { get; set; } = 120;
+    public int CleanupSlowBatchThresholdMs { get; set; } = 2000;
 
     public bool Valid() => RetentionDays is > 0 and <= 365
         && CleanupIntervalMinutes is > 0 and <= 1440
         && CleanupBatchSize is > 0 and <= 10_000
         && CleanupMaxBatchesPerRun is > 0 and <= 100
-        && CleanupDelayBetweenBatchesMs is >= 0 and <= 60_000;
+        && CleanupDelayBetweenBatchesMs is >= 0 and <= 60_000
+        && CleanupAdaptiveMaxBatchesPerRun >= CleanupMaxBatchesPerRun
+        && CleanupAdaptiveMaxBatchesPerRun <= 600
+        && CleanupMaxDurationSeconds is > 0 and <= 3600
+        && CleanupSlowBatchThresholdMs is > 0 and <= 60_000;
 }

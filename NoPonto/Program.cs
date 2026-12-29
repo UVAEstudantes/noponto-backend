@@ -506,11 +506,15 @@ builder.Services
     .ValidateOnStart();
 builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<IOptions<PositionCorrectionShadowPipelineOptions>>().Value);
+var shadowPipelineOptions = builder.Configuration
+    .GetSection(PositionCorrectionShadowPipelineOptions.Section)
+    .Get<PositionCorrectionShadowPipelineOptions>() ?? new();
 builder.Services.AddPositionCorrectionShadowPipeline(
     (builder.Configuration.GetSection(CorrecaoTemporalPosicaoOptions.Secao)
         .Get<CorrecaoTemporalPosicaoOptions>() ?? new()).ShadowEnabled,
-    (builder.Configuration.GetSection(PositionCorrectionShadowPipelineOptions.Section)
-        .Get<PositionCorrectionShadowPipelineOptions>() ?? new()).RetentionEnabled);
+    shadowPipelineOptions.RetentionEnabled,
+    shadowPipelineOptions.DatabasePersistenceEnabled,
+    shadowPipelineOptions.TableRetentionEnabled);
 
 builder.Services.AddSingleton(Options.Create(
     GpsMatchingBatchOptions.FromConfiguration(
@@ -714,6 +718,12 @@ builder.Services.AddHostedService<FrequenciaWorker>();
 builder.Services.AddHostedService<EtaShadowWorker>();
 builder.Services.AddHostedService<EtaShadowColetaWorker>();
 builder.Services.AddHostedService<ViagemOutboxWorker>();
+// Emergencia de disco: foto periodica + alerta em log/admin, fail-open.
+var monitoramentoDiscoOptions = builder.Configuration
+    .GetSection(MonitoramentoDiscoOptions.Section).Get<MonitoramentoDiscoOptions>() ?? new();
+builder.Services.AddSingleton(monitoramentoDiscoOptions);
+builder.Services.AddSingleton<MonitoramentoDiscoState>();
+builder.Services.AddHostedService<MonitoramentoDiscoWorker>();
 
 builder.Services.AddTelemetriaMlCollection(builder.Configuration);
 

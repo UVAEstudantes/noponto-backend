@@ -1,0 +1,139 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
+using NoPonto.Application.GPS;
+using NoPonto.Application.Services.BackgroundServices;
+using NoPonto.Data.Configuration;
+using Npgsql;
+using Xunit;
+
+namespace NoPonto.Tests;
+
+public sealed class EmergenciaDiscoTests
+{
+    [Fact]
+    public void ShadowDatabasePersistence_DefaultOff_AndOptionsValid()
+    {
+        var options = new PositionCorrectionShadowPipelineOptions();
+        Assert.False(options.DatabasePersistenceEnabled);
+        Assert.False(options.TableRetentionEnabled);
+        Assert.True(options.Valid());
+        Assert.False(new PositionCorrectionShadowPipelineOptions
+            { TableRetentionBatchSize = 0 }.Valid());
+        Assert.False(new PositionCorrectionShadowPipelineOptions
+            { TableRetentionDays = 0 }.Valid());
+    }
+
+    [Fact]
+    public void ShadowPersistenceOff_RegistersNoOpIngressAndNoWorkers()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton(new PositionCorrectionShadowPipelineOptions());
+        services.AddPositionCorrectionShadowPipeline(
+            shadowEnabled: true, retentionEnabled: true,
+            databasePersistenceEnabled: false, tableRetentionEnabled: false);
+        using var provider = services.BuildServiceProvider();
+        Assert.IsType<NoOpPositionCorrectionShadowIngress>(
+            provider.GetRequiredService<IPositionCorrectionShadowIngress>());
+        Assert.Empty(provider.GetServices<IHostedService>());
+    }
+
+    [Fact]
+    public async Task ShadowTableRetention_DisabledByDefaultDeletesNothing()
+    {
+        await using var source = NpgsqlDataSource.Create(
+            "Host=127.0.0.1;Port=1;Database=not-used;Username=not-used;Password=not-used");
+        var deletes = 0;
+        var worker = new ShadowPosicaoTableRetentionWorker(
+            source, new PositionCorrectionShadowPipelineOptions(),
+            NullLogger<ShadowPosicaoTableRetentionWorker>.Instance)
+        {
+            DeleteBatchOverride = (_, _, _) => { deletes++; return Task.FromResult(500); }
+        };
+        Assert.Equal(0, await worker.RunOnceAsync(default));
+        Assert.Equal(0, deletes);
+    }
+
+    [Fact]
+    public async Task ShadowTableRetention_BoundedBatchesWithCutoff()
+    {
+        await using var source = NpgsqlDataSource.Create(
+            "Host=127.0.0.1;Port=1;Database=not-used;Username=not-used;Password=not-used");
+        var now = new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
+        DateTimeOffset? cutoff = null;
+        var worker = new ShadowPosicaoTableRetentionWorker(
+            source, new PositionCorrectionShadowPipelineOptions
+            {
+                TableRetentionEnabled = true, TableRetentionDays = 14,
+                TableRetentionBatchSize = 500, TableRetentionMaxBatchesPerRun = 2
+            },
+            NullLogger<ShadowPosicaoTableRetentionWorker>.Instance)
+        {
+            UtcNow = () => now,
+            DeleteBatchOverride = (value, size, _) =>
+            {
+                cutoff = value;
+                Assert.Equal(500, size);
+                return Task.FromResult(500);
+            },
+            DelayOverride = (_, _) => Task.CompletedTask
+        };
+        Assert.Equal(1000, await worker.RunOnceAsync(default));
+        Assert.Equal(now.AddDays(-14), cutoff);
+    }
+
+    [Fact]
+    public void MonitoramentoDisco_AlertsCoverDiskGrowthAndIo()
+    {
+        var options = new MonitoramentoDiscoOptions();
+        Assert.True(options.Valid());
+        var alerts = MonitoramentoDiscoPolicy.Alerts(
+            options, usedPercent: 87, freeGb: 15,
+            growthGbPerDay: 4.3, daysToFull: 3.5, ioPressurePercent: 77.6);
+        Assert.Contains(alerts, x => x.StartsWith("disco_alto", StringComparison.Ordinal));
+        Assert.Contains(alerts, x => x.StartsWith("crescimento_alto", StringComparison.Ordinal));
+        Assert.Contains(alerts, x => x.StartsWith("disco_enchendo", StringComparison.Ordinal));
+        Assert.Contains(alerts, x => x.StartsWith("pressao_io_alta", StringComparison.Ordinal));
+        Assert.Empty(MonitoramentoDiscoPolicy.Alerts(
+            options, 50, 50, 0.1, 100, 5));
+    }
+
+    [Fact]
+    public void MonitoramentoDisco_GrowthAndIoPressureParsing()
+    {
+        var previous = new MonitoramentoDiscoSnapshot(
+            new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero),
+            112, 19.3, 82.8, null, null, null, null,
+            new Dictionary<string, double>(), []);
+        var (growth, days) = MonitoramentoDiscoPolicy.Growth(
+            previous, previous.GeradoEmUtc.AddDays(1), freeGb: 15);
+        Assert.Equal(4.3, growth!.Value, precision: 1);
+        Assert.Equal(3.5, days!.Value, precision: 1);
+        Assert.Equal(77.60, MonitoramentoDiscoPolicy.ParseIoPressureSomeAvg60(
+            "some avg10=70.92 avg60=77.60 avg300=82.20 total=1\nfull avg60=64.05"));
+        Assert.Null(MonitoramentoDiscoPolicy.ParseIoPressureSomeAvg60("lixo"));
+        Assert.Null(MonitoramentoDiscoPolicy.ParseIoPressureSomeAvg60(null));
+    }
+
+    [Fact]
+    public async Task MonitoramentoDisco_RunOnceRecordsSnapshotAndAlerts()
+    {
+        await using var source = NpgsqlDataSource.Create(
+            "Host=127.0.0.1;Port=1;Database=not-used;Username=not-used;Password=not-used");
+        var state = new MonitoramentoDiscoState();
+        var worker = new MonitoramentoDiscoWorker(
+            source, new MonitoramentoDiscoOptions(), state,
+            NullLogger<MonitoramentoDiscoWorker>.Instance)
+        {
+            DiskOverride = () => (112, 15),
+            IoPressureOverride = () => 77.6,
+            DatabaseOverride = _ => Task.FromResult<(double?, IReadOnlyDictionary<string, double>)>(
+                (71, new Dictionary<string, double> { ["EventosViagem"] = 28 }))
+        };
+        var snapshot = await worker.RunOnceAsync(default);
+        Assert.Same(snapshot, state.Latest);
+        Assert.Equal(71, snapshot.BancoGb);
+        Assert.Contains(snapshot.Alertas,
+            x => x.StartsWith("pressao_io_alta", StringComparison.Ordinal));
+    }
+}

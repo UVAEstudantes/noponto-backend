@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using NoPonto.Application.GPS;
 using Npgsql;
 
@@ -17,7 +16,7 @@ public interface IHistoricoEventoRepository
 }
 
 public sealed record HistoricoBatchResult(int EventosInseridos, int PassagensInseridas,
-    int PrevisoesEtaFechadas = 0);
+    int PrevisoesEtaFechadas = 0, int PassagensDuplicadas = 0);
 
 public sealed class EventoViagemPayloadConflictException(
     string eventId, IReadOnlyList<string> camposDivergentes, bool camposTruncados)
@@ -28,7 +27,11 @@ public sealed class EventoViagemPayloadConflictException(
     public bool CamposTruncados { get; } = camposTruncados;
 }
 
-/// <summary>Journal e passagem na mesma transação; ACK só depois do commit.</summary>
+/// <summary>
+/// Passagem na mesma transação do outbox; ACK só depois do commit.
+/// EventosViagem não recebe escrita nova: a tabela fica para arquivamento
+/// posterior e a chave única do histórico é a trava permanente da passagem.
+/// </summary>
 public sealed class HistoricoEventoRepository(NpgsqlDataSource source, IEtaV2Repository? etaV2 = null,
     EtaV2Metrics? etaV2Metrics = null)
     : IHistoricoEventoRepository
@@ -51,15 +54,7 @@ public sealed class HistoricoEventoRepository(NpgsqlDataSource source, IEtaV2Rep
         foreach (var e in eventos)
         {
             var command = new NpgsqlBatchCommand("""
-                WITH journal AS (
-                    INSERT INTO "EventosViagem" ("EventId","Tipo","Payload","TimestampEvento")
-                    VALUES (@id,@tipo,@payload::jsonb,@ts)
-                    ON CONFLICT ("EventId") DO NOTHING RETURNING 1
-                ), payload_ok AS (
-                    SELECT EXISTS(SELECT 1 FROM journal)
-                        OR EXISTS(SELECT 1 FROM "EventosViagem"
-                            WHERE "EventId"=@id AND "Payload"=@payload::jsonb) AS ok
-                ), estrutura AS (
+                WITH estrutura AS (
                     SELECT o."Id"
                     FROM "OcorrenciasParadasPadroes" o
                     JOIN "PadroesVersoes" v ON v."Id"=o."PadraoVersaoId"
@@ -81,76 +76,50 @@ public sealed class HistoricoEventoRepository(NpgsqlDataSource source, IEtaV2Rep
                         @viagem,@sentido,
                         @passagem,@posicao,NULL,@gps,now(),@velocidade,@media,@hora,@dia,
                         @versao,@ocorrencia,@volta
-                    FROM estrutura, payload_ok WHERE payload_ok.ok
-                    ON CONFLICT DO NOTHING
+                    FROM estrutura
+                    ON CONFLICT ("ViagemId","OcorrenciaParadaPadraoId","Volta")
+                        WHERE "ViagemId" IS NOT NULL
+                          AND "OcorrenciaParadaPadraoId" IS NOT NULL
+                          AND "Volta" IS NOT NULL
+                    DO NOTHING
                     RETURNING 1
                 )
-                SELECT (SELECT ok FROM payload_ok),
-                    @tipo<>'PassagemParada' OR EXISTS(SELECT 1 FROM estrutura),
-                    EXISTS(SELECT 1 FROM journal), (SELECT count(*)::int FROM historico)
+                SELECT @tipo<>'PassagemParada' OR EXISTS(SELECT 1 FROM estrutura),
+                    (SELECT count(*)::int FROM historico)
                 """);
-            AddParameters(command, e, JsonSerializer.Serialize(e));
+            AddParameters(command, e);
             batch.BatchCommands.Add(command);
         }
 
-        var insertedEvents = 0;
         var insertedPassages = 0;
-        var conflictIndex = -1;
+        var duplicatePassages = 0;
         var invalidStructure = false;
         await using (var reader = await batch.ExecuteReaderAsync(ct))
         {
             for (var i = 0; i < eventos.Count; i++)
             {
                 if (!await reader.ReadAsync(ct)) throw new InvalidOperationException("Resultado incompleto do batch histórico.");
-                if (!reader.GetBoolean(0) && conflictIndex < 0) conflictIndex = i;
-                if (!reader.GetBoolean(1)) invalidStructure = true;
-                if (reader.GetBoolean(2)) insertedEvents++;
-                insertedPassages += reader.GetInt32(3);
+                var structureOk = reader.GetBoolean(0);
+                var inserted = reader.GetInt32(1);
+                if (!structureOk) invalidStructure = true;
+                insertedPassages += inserted;
+                if (structureOk && eventos[i].Tipo == "PassagemParada" && inserted == 0)
+                    duplicatePassages++;
                 if (i + 1 < eventos.Count && !await reader.NextResultAsync(ct))
                     throw new InvalidOperationException("Resultado incompleto do batch histórico.");
             }
-        }
-        if (conflictIndex >= 0)
-        {
-            var conflict = eventos[conflictIndex];
-            var differences = await DiferencasPayloadAsync(connection, transaction,
-                conflict.EventId, JsonSerializer.Serialize(conflict), ct);
-            throw new EventoViagemPayloadConflictException(conflict.EventId,
-                differences.Take(16).ToArray(), differences.Count > 16);
         }
         if (invalidStructure) throw new FormatException("Ocorrência incompatível com a estrutura relacional.");
         var etaClosures = 0;
         if (etaV2 is not null)
             foreach (var passage in eventos.Where(x => x.Tipo == "PassagemParada"))
                 etaClosures += await etaV2.ClosePassageAsync(passage, connection, transaction, ct);
-        return new(insertedEvents, insertedPassages, etaClosures);
+        return new(0, insertedPassages, etaClosures, duplicatePassages);
     }
 
-    private static async Task<List<string>> DiferencasPayloadAsync(NpgsqlConnection connection,
-        NpgsqlTransaction transaction, string eventId, string payload, CancellationToken ct)
+    private static void AddParameters(NpgsqlBatchCommand command, EventoViagem e)
     {
-        await using var command = new NpgsqlCommand("""
-            SELECT COALESCE(existing.key, incoming.key) AS field
-            FROM jsonb_each((SELECT "Payload" FROM "EventosViagem" WHERE "EventId"=@id)) existing
-            FULL JOIN jsonb_each(@payload::jsonb) incoming ON incoming.key=existing.key
-            WHERE existing.value IS DISTINCT FROM incoming.value
-            ORDER BY COALESCE(existing.key, incoming.key) COLLATE "C"
-            LIMIT 17
-            """, connection, transaction);
-        command.Parameters.AddWithValue("id", eventId);
-        command.Parameters.AddWithValue("payload", payload);
-        var fields = new List<string>(17);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct)) fields.Add(reader.GetString(0));
-        return fields;
-    }
-
-    private static void AddParameters(NpgsqlBatchCommand command, EventoViagem e, string payload)
-    {
-        command.Parameters.AddWithValue("id", e.EventId);
         command.Parameters.AddWithValue("tipo", e.Tipo);
-        command.Parameters.AddWithValue("payload", payload);
-        command.Parameters.AddWithValue("ts", e.TimestampEvento.ToUniversalTime());
         command.Parameters.AddWithValue("ordem_veiculo", e.OrdemVeiculo);
         command.Parameters.AddWithValue("codigo", e.CodigoLinha);
         command.Parameters.Add(new NpgsqlParameter("padrao", NpgsqlTypes.NpgsqlDbType.Uuid)
