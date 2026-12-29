@@ -35,7 +35,6 @@ public class TransporteDbContext : DbContext
     public DbSet<Parada> Paradas => Set<Parada>();
     public DbSet<Poi> Pois => Set<Poi>();
     public DbSet<HistoricoPassagem> HistoricoPassagens => Set<HistoricoPassagem>();
-    public DbSet<EventoViagemPersistido> EventosViagem => Set<EventoViagemPersistido>();
     public DbSet<TelemetriaVeiculoMl> TelemetriasVeiculoMl => Set<TelemetriaVeiculoMl>();
     public DbSet<PrevisaoEtaV2> PrevisoesEtaV2 => Set<PrevisaoEtaV2>();
     public DbSet<PositionCorrectionShadowOrigin> PositionCorrectionShadowOrigins => Set<PositionCorrectionShadowOrigin>();
@@ -185,9 +184,6 @@ public class TransporteDbContext : DbContext
             .HasForeignKey(h => h.PadraoVersaoId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<HistoricoPassagem>().HasOne<OcorrenciaParadaPadrao>().WithMany()
             .HasForeignKey(h => h.OcorrenciaParadaPadraoId).OnDelete(DeleteBehavior.Restrict);
-        modelBuilder.Entity<EventoViagemPersistido>().HasKey(e => e.EventId);
-        modelBuilder.Entity<EventoViagemPersistido>().Property(e => e.Payload).HasColumnType("jsonb");
-        modelBuilder.Entity<EventoViagemPersistido>().HasIndex(e => e.TimestampEvento);
         modelBuilder.Entity<TelemetriaVeiculoMl>().Property(t => t.ObservacaoId).HasMaxLength(64);
         modelBuilder.Entity<TelemetriaVeiculoMl>().Property(t => t.Modal).HasMaxLength(20);
         modelBuilder.Entity<TelemetriaVeiculoMl>().Property(t => t.Provedor).HasMaxLength(40);

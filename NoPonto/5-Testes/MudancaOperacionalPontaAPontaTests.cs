@@ -140,13 +140,13 @@ public sealed class MudancaOperacionalPontaAPontaTests(ViagemOperacionalFixture 
             await worker.ProcessarLoteAsync(items,default);
             // Reentrega idêntica testa idempotência do materializador, sem novo claim de processados.
             var historico=new HistoricoEventoRepository(_db.Source);
-            await using var c=_db.Source.CreateCommand("SELECT \"Payload\"::text FROM \"EventosViagem\" WHERE \"Payload\"->>'ordem_veiculo'=@ordem ORDER BY \"TimestampEvento\",\"EventId\"");
+            await using var c=_db.Source.CreateCommand("SELECT \"Payload\"::text FROM \"OutboxViagens\" WHERE \"Payload\"->>'ordem_veiculo'=@ordem AND \"ProcessadoEmUtc\" IS NOT NULL ORDER BY \"CriadoEmUtc\",\"EventId\"");
             c.Parameters.AddWithValue("ordem",Ordem);
             var events=new List<EventoViagem>();
             await using(var reader=await c.ExecuteReaderAsync())
                 while(await reader.ReadAsync()) events.Add(JsonSerializer.Deserialize<EventoViagem>(reader.GetString(0))!);
             foreach(var e in events) await historico.PersistirAsync(e,default);
-            await using var count=_db.Source.CreateCommand("SELECT count(*) FROM \"EventosViagem\" WHERE \"Payload\"->>'ordem_veiculo'=@ordem");
+            await using var count=_db.Source.CreateCommand("SELECT count(*) FROM \"OutboxViagens\" WHERE \"Payload\"->>'ordem_veiculo'=@ordem AND \"ProcessadoEmUtc\" IS NOT NULL");
             count.Parameters.AddWithValue("ordem",Ordem);
             Assert.Equal((long)events.Count,await count.ExecuteScalarAsync());
             Assert.Empty(await worker.ClaimAsync(default));

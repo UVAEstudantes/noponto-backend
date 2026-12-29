@@ -38,7 +38,6 @@ public sealed class ViagemDuravelPostgresTests(ViagemOperacionalFixture db)
         await Redis.KeyDeleteAsync([Key, _stream]);
         await using var command = db.Source.CreateCommand("""
             DELETE FROM "OutboxViagens" WHERE "Payload"->>'ordem_veiculo'=@ordem;
-            DELETE FROM "EventosViagem" WHERE "Payload"->>'ordem_veiculo'=@ordem;
             DELETE FROM "HistoricoPassagens" WHERE "Ordem"=@ordem;
             DELETE FROM "ViagensOperacionais" WHERE "OrdemVeiculo"=@ordem;
             """);
@@ -432,10 +431,10 @@ public sealed class ViagemDuravelPostgresTests(ViagemOperacionalFixture db)
         Assert.Equal("ViagemIniciada", System.Text.Json.JsonSerializer.Deserialize<EventoViagem>(pendentes[0].Payload)!.Tipo);
         await worker.ProcessarLoteAsync(pendentes, default);
         Assert.Equal(1, await ScalarAsync("""
-            SELECT count(*) FROM "EventosViagem" WHERE "Payload"->>'ordem_veiculo'=@ordem AND "Tipo"='ViagemIniciada'
+            SELECT count(*) FROM "OutboxViagens" WHERE "Payload"->>'ordem_veiculo'=@ordem AND "Tipo"='ViagemIniciada' AND "ProcessadoEmUtc" IS NOT NULL
             """));
         Assert.Equal(0, await ScalarAsync("""
-            SELECT count(*) FROM "EventosViagem" WHERE "Payload"->>'ordem_veiculo'=@ordem AND "Tipo"='PassagemParada'
+            SELECT count(*) FROM "OutboxViagens" WHERE "Payload"->>'ordem_veiculo'=@ordem AND "Tipo"='PassagemParada' AND "ProcessadoEmUtc" IS NOT NULL
             """));
         Assert.Equal(0, await ScalarAsync("""SELECT count(*) FROM "HistoricoPassagens" WHERE "Ordem"=@ordem"""));
         Assert.Equal(0, metrics.Funil(ContadorFunilOperacional.CommitPassagem));
@@ -537,7 +536,7 @@ public sealed class ViagemDuravelPostgresTests(ViagemOperacionalFixture db)
             WHERE "Payload"->>'ordem_veiculo'=@ordem AND "ProcessadoEmUtc" IS NULL
             """));
         Assert.Equal(4, await ScalarAsync("""
-            SELECT count(*) FROM "EventosViagem" WHERE "Payload"->>'ordem_veiculo'=@ordem
+            SELECT count(*) FROM "OutboxViagens" WHERE "Payload"->>'ordem_veiculo'=@ordem AND "ProcessadoEmUtc" IS NOT NULL
             """));
         Assert.Equal(3, await ScalarAsync(
             """SELECT count(*) FROM "HistoricoPassagens" WHERE "Ordem"=@ordem"""));
@@ -646,15 +645,14 @@ public sealed class ViagemDuravelPostgresTests(ViagemOperacionalFixture db)
     private async Task ConferirPassagemPersistidaAsync(EventoViagem original)
     {
         await using var command = db.Source.CreateCommand("""
-            SELECT o."Payload"::text, j."Payload"::text,
+            SELECT o."Payload"::text,
                    h."ViagemId", h."Volta", h."OcorrenciaParadaPadraoId",
                    h."TimestampPassagem", h."TimestampGps"
             FROM "OutboxViagens" o
-            JOIN "EventosViagem" j ON j."EventId"=o."EventId"
             JOIN "HistoricoPassagens" h ON h."ViagemId"=@viagem
               AND h."Volta"=@volta AND h."OcorrenciaParadaPadraoId"=@ocorrencia
               AND h."Ordem"=@ordem
-            WHERE o."EventId"=@evento AND o."Tipo"='PassagemParada' AND j."Tipo"='PassagemParada'
+            WHERE o."EventId"=@evento AND o."Tipo"='PassagemParada' AND o."ProcessadoEmUtc" IS NOT NULL
             """);
         command.Parameters.AddWithValue("viagem", original.ViagemId);
         command.Parameters.AddWithValue("volta", original.Volta!.Value);
@@ -663,7 +661,7 @@ public sealed class ViagemDuravelPostgresTests(ViagemOperacionalFixture db)
         command.Parameters.AddWithValue("evento", original.EventId);
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
-        for (var i = 0; i < 2; i++)
+        for (var i = 0; i < 1; i++)
         {
             var persistido = System.Text.Json.JsonSerializer.Deserialize<EventoViagem>(reader.GetString(i))!;
             Assert.Equal(original.ViagemId, persistido.ViagemId);
@@ -673,15 +671,15 @@ public sealed class ViagemDuravelPostgresTests(ViagemOperacionalFixture db)
             Assert.Equal(original.TimestampPassagem, persistido.TimestampPassagem);
             Assert.Equal(original.TimestampGps, persistido.TimestampGps);
         }
-        Assert.Equal(original.ViagemId, reader.GetGuid(2));
-        Assert.Equal(original.Volta!.Value, reader.GetInt32(3));
-        Assert.Equal(original.OcorrenciaParadaPadraoId!.Value, reader.GetGuid(4));
+        Assert.Equal(original.ViagemId, reader.GetGuid(1));
+        Assert.Equal(original.Volta!.Value, reader.GetInt32(2));
+        Assert.Equal(original.OcorrenciaParadaPadraoId!.Value, reader.GetGuid(3));
         // Npgsql/PostgreSQL armazenam timestamptz em microssegundos: truncamento,
         // não uma tolerância arbitrária em milissegundos ou segundos.
         static DateTimeOffset Microssegundos(DateTimeOffset value) =>
             new(value.UtcTicks - value.UtcTicks % 10, TimeSpan.Zero);
-        Assert.Equal(Microssegundos(original.TimestampPassagem!.Value), reader.GetFieldValue<DateTimeOffset>(5));
-        Assert.Equal(Microssegundos(original.TimestampGps!.Value), reader.GetFieldValue<DateTimeOffset>(6));
+        Assert.Equal(Microssegundos(original.TimestampPassagem!.Value), reader.GetFieldValue<DateTimeOffset>(4));
+        Assert.Equal(Microssegundos(original.TimestampGps!.Value), reader.GetFieldValue<DateTimeOffset>(5));
         Assert.False(await reader.ReadAsync());
     }
 

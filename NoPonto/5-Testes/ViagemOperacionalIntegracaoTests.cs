@@ -683,7 +683,7 @@ public sealed class ViagemOperacionalIntegracaoTests(ViagemOperacionalFixture db
         Assert.False(await Redis.KeyExistsAsync(HistoricoPassagemWorker.Tentativas(duplicate.Id)));
         Assert.Equal("permanente",Assert.Single(await Redis.StreamRangeAsync(_stream+":dlq"))
             .Values.Single(v=>v.Name=="classe").Value.ToString());
-        await using var journal=db.Source.CreateCommand("SELECT \"Payload\" = @payload::jsonb FROM \"EventosViagem\" WHERE \"EventId\"=@id");
+        await using var journal=db.Source.CreateCommand("SELECT \"Payload\" = @payload::jsonb FROM \"OutboxViagens\" WHERE \"EventId\"=@id");
         journal.Parameters.AddWithValue("payload",JsonSerializer.Serialize(original));
         journal.Parameters.AddWithValue("id",original.EventId);
         Assert.Equal(true,await journal.ExecuteScalarAsync());

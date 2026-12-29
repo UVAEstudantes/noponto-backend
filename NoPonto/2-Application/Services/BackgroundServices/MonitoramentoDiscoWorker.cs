@@ -107,7 +107,7 @@ public sealed class MonitoramentoDiscoWorker(
     : BackgroundService
 {
     private static readonly string[] TabelasMonitoradas =
-        ["EventosViagem", "OutboxViagens", "HistoricoPassagens", "PositionCorrectionShadowOrigins"];
+        ["OutboxViagens", "HistoricoPassagens", "PositionCorrectionShadowOrigins"];
     private readonly Dictionary<string, DateTimeOffset> _lastAlertUtc = new();
 
     internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;

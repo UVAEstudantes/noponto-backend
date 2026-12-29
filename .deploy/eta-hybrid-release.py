@@ -673,6 +673,9 @@ def _migration_command(image, env_file, mode, timeout=240):
 # estado operacional regeneravel pelo fluxo de GPS; conta, reportes,
 # radar, cadastros e tarifas continuam inteiros no dump. Timeout de
 # 600 s: o job de deploy tem teto de 900 s e o restante da run que
+# EventosViagem continua excluida mesmo no PR que dropa a tabela: o backup
+# roda antes da migration, com a tabela ainda presente e 28 GB de dados;
+# o arquivo integral dela e o dump separado no HD, conferido antes do merge.
 # falhou somou cerca de 1 min, entao sobra folga para aplicar a
 # migration e o health check depois do backup.
 BACKUP_TIMEOUT_SEGUNDOS = 600
@@ -686,28 +689,70 @@ BACKUP_SEM_DADOS = (
     'ViagensOperacionais', 'OutboxViagens',
 )
 
+BACKUP_HD_MOUNT = pathlib.Path('/mnt/backup')
+BACKUP_HD_DIR = BACKUP_HD_MOUNT / 'noponto-deploy-backups'
+BACKUP_HD_MINIMO_LIVRE_BYTES = 5 * 1024 ** 3
+
 def _diretorio_backup():
-    # Destino: NOPONTO_DEPLOY_BACKUP_DIR se definido; senao o HD separado
-    # em /mnt/backup quando montado e gravavel (os backups ja ocupavam
-    # 9,9 GB no disco raiz); senao a pasta de estado de sempre. Quem nao
-    # tem o disco nao quebra: cai para o caminho antigo.
+    # Destino explicito manda, mas falha nele aborta: cair em silencio para
+    # outro disco esconderia configuracao errada. Sem destino explicito, o
+    # HD em /mnt/backup e obrigatorio quando o ponto de montagem existe:
+    # se ele nao estiver montado, mkdir criaria a pasta no SSD da raiz e o
+    # dump pre-migration disputaria os poucos GB livres com o Postgres.
+    # Nesse caso aborta antes da migration, sem fallback para o SSD. A
+    # pasta de estado antiga so vale em maquina sem o ponto de montagem.
     configurado = os.environ.get('NOPONTO_DEPLOY_BACKUP_DIR', '').strip()
-    candidatos = []
     if configurado:
-        candidatos.append(pathlib.Path(configurado))
-    if pathlib.Path('/mnt/backup').is_dir():
-        candidatos.append(pathlib.Path('/mnt/backup/noponto-deploy-backups'))
-    candidatos.append(STATE / 'backups')
-    for candidato in candidatos:
+        candidato = pathlib.Path(configurado)
         try:
             candidato.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if os.access(candidato, os.W_OK):
-                return candidato
         except OSError:
-            continue
-    raise AssertionError(
-        'Backup pre-migration sem diretorio gravavel; '
-        'deploy abortado antes da migration.')
+            raise AssertionError(
+                'Backup pre-migration: NOPONTO_DEPLOY_BACKUP_DIR nao e '
+                'gravavel; deploy abortado antes da migration.') from None
+        if not os.access(candidato, os.W_OK):
+            raise AssertionError(
+                'Backup pre-migration: NOPONTO_DEPLOY_BACKUP_DIR nao e '
+                'gravavel; deploy abortado antes da migration.')
+        return candidato
+    if BACKUP_HD_MOUNT.exists():
+        if not os.path.ismount(BACKUP_HD_MOUNT):
+            raise AssertionError(
+                'Backup pre-migration: /mnt/backup existe mas nao esta '
+                'montado; nao gravar no SSD da raiz, deploy abortado '
+                'antes da migration.')
+        try:
+            BACKUP_HD_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+            livre = shutil.disk_usage(BACKUP_HD_DIR).free
+            mesmo_fs = BACKUP_HD_DIR.stat().st_dev == BACKUP_HD_MOUNT.stat().st_dev
+            fs_raiz = pathlib.Path('/').stat().st_dev
+        except OSError:
+            raise AssertionError(
+                'Backup pre-migration: HD em /mnt/backup nao e gravavel; '
+                'deploy abortado antes da migration.') from None
+        if (not os.access(BACKUP_HD_DIR, os.W_OK) or not mesmo_fs
+                or BACKUP_HD_DIR.stat().st_dev == fs_raiz):
+            raise AssertionError(
+                'Backup pre-migration: destino nao esta no HD montado em '
+                '/mnt/backup; nao gravar no SSD da raiz, deploy abortado '
+                'antes da migration.')
+        if livre < BACKUP_HD_MINIMO_LIVRE_BYTES:
+            raise AssertionError(
+                'Backup pre-migration: menos de 5 GB livres no HD em '
+                '/mnt/backup; deploy abortado antes da migration.')
+        return BACKUP_HD_DIR
+    candidato = STATE / 'backups'
+    try:
+        candidato.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError:
+        raise AssertionError(
+            'Backup pre-migration sem diretorio gravavel; '
+            'deploy abortado antes da migration.') from None
+    if not os.access(candidato, os.W_OK):
+        raise AssertionError(
+            'Backup pre-migration sem diretorio gravavel; '
+            'deploy abortado antes da migration.')
+    return candidato
 
 def _backup_banco(commit):
     backups = _diretorio_backup()

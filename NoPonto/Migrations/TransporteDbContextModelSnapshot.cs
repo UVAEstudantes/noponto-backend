@@ -880,28 +880,6 @@ namespace NoPonto.Migrations
                         });
                 });
 
-            modelBuilder.Entity("NoPonto.Domain.Entities.EventoViagemPersistido", b =>
-                {
-                    b.Property<string>("EventId")
-                        .HasColumnType("text");
-
-                    b.Property<string>("Payload")
-                        .IsRequired()
-                        .HasColumnType("jsonb");
-
-                    b.Property<DateTimeOffset>("TimestampEvento")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Tipo")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.HasKey("EventId");
-
-                    b.HasIndex("TimestampEvento");
-
-                    b.ToTable("EventosViagem");
-                });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.FonteEstrutural", b =>
                 {

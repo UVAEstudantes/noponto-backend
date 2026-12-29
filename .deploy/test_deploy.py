@@ -512,11 +512,37 @@ class DeployTests(unittest.TestCase):
         self.assertIn('Backup pre-migration estourou o timeout de %d s', fonte)
         self.assertIn('os.killpg(processo.pid, signal.SIGKILL)', fonte)
         self.assertIn('pkill -9 pg_dump', fonte)
-        # Destino no HD separado quando existir, com volta ao caminho
-        # antigo para quem nao tem o disco.
-        self.assertIn('/mnt/backup/noponto-deploy-backups', fonte)
+        # Destino no HD separado; ponto de montagem presente mas nao
+        # montado aborta em vez de criar a pasta no SSD da raiz.
+        self.assertIn('/mnt/backup', fonte)
+        self.assertIn('noponto-deploy-backups', fonte)
+        self.assertIn('os.path.ismount(BACKUP_HD_MOUNT)', fonte)
+        self.assertIn('nao gravar no SSD da raiz', fonte)
         self.assertIn('NOPONTO_DEPLOY_BACKUP_DIR', fonte)
         self.assertIn("STATE / 'backups'", fonte)
+
+    def test_backup_hd_nao_montado_aborta_sem_fallback_ssd(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'eta_hybrid_release', ROOT/'eta-hybrid-release.py')
+        modulo = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(modulo)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            modulo.BACKUP_HD_MOUNT = base/'backup'
+            modulo.BACKUP_HD_MOUNT.mkdir()
+            modulo.BACKUP_HD_DIR = modulo.BACKUP_HD_MOUNT/'noponto-deploy-backups'
+            modulo.STATE = base/'state'
+            anterior = os.environ.pop('NOPONTO_DEPLOY_BACKUP_DIR', None)
+            try:
+                with self.assertRaisesRegex(AssertionError, 'nao esta montado'):
+                    modulo._diretorio_backup()
+            finally:
+                if anterior is not None:
+                    os.environ['NOPONTO_DEPLOY_BACKUP_DIR'] = anterior
+            # Nao criou destino nem no ponto nao montado nem no estado/SSD.
+            self.assertFalse(modulo.BACKUP_HD_DIR.exists())
+            self.assertFalse((modulo.STATE/'backups').exists())
 
 
 if __name__ == '__main__':

@@ -144,7 +144,7 @@ public sealed class EmergenciaDiscoTests
             DiskOverride = () => (112, 15),
             IoPressureOverride = () => 77.6,
             DatabaseOverride = _ => Task.FromResult<(double?, IReadOnlyDictionary<string, double>)>(
-                (71, new Dictionary<string, double> { ["EventosViagem"] = 28 }))
+                (71, new Dictionary<string, double> { ["OutboxViagens"] = 18 }))
         };
         var snapshot = await worker.RunOnceAsync(default);
         Assert.Same(snapshot, state.Latest);
