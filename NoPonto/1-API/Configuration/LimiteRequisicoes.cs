@@ -20,6 +20,16 @@ public static class LimiteRequisicoes
         // retenta com atraso, entao 10/min nao trava uso legitimo nem
         // retry; segura script rotacionando instalacao do mesmo IP.
         var limiteReportes = Positivo(configuration["Seguranca:LIMITE_REPORTES_POR_MINUTO"] ?? configuration["Seguranca:LimiteReportesPorMinuto"], 10);
+        // Rotas do app (/rotas): calculo e a consulta mais pesada da
+        // API publica (PostGIS, ate duas baldeacoes) e a busca de
+        // lugares chama o Nominatim; os dois ficam bem abaixo do
+        // limite publico geral, em tetos separados para o
+        // autocomplete digitando nao consumir o teto do calculo.
+        // 30 calculos/min por IP cobre recalculo ao trocar filtro
+        // sem abrir script; 120 buscas/min cobre digitacao com
+        // debounce nos dois campos. O adm segue nos tetos de admin.
+        var limiteRotasCalculo = Positivo(configuration["Seguranca:LIMITE_ROTAS_CALCULO_POR_MINUTO"] ?? configuration["Seguranca:LimiteRotasCalculoPorMinuto"], 30);
+        var limiteRotasLugares = Positivo(configuration["Seguranca:LIMITE_ROTAS_LUGARES_POR_MINUTO"] ?? configuration["Seguranca:LimiteRotasLugaresPorMinuto"], 120);
 
         services.AddRateLimiter(options =>
         {
@@ -31,11 +41,13 @@ public static class LimiteRequisicoes
                         ((int)espera.TotalSeconds).ToString();
                 contexto.HttpContext.Response.ContentType = "application/problem+json";
                 var reportes = EhEnvioReporte(contexto.HttpContext.Request);
+                var rotas = TipoLimiteRotas(contexto.HttpContext.Request) is not null;
                 await contexto.HttpContext.Response.WriteAsJsonAsync(
                     new
                     {
                         status = 429,
-                        code = reportes ? "limite_reportes" : "limite_de_requisicoes",
+                        code = reportes ? "limite_reportes"
+                            : rotas ? "limite_rotas" : "limite_de_requisicoes",
                         title = "Muitas requisicoes. Tente novamente em instantes.",
                     }, ct);
             };
@@ -82,7 +94,26 @@ public static class LimiteRequisicoes
                                 Window = TimeSpan.FromMinutes(1),
                                 QueueLimit = 0,
                             })
-                        : RateLimitPartition.GetNoLimiter("sem-reporte")));
+                        : RateLimitPartition.GetNoLimiter("sem-reporte")),
+                // Rotas do app: teto por IP somado ao limite publico
+                // geral, separado entre calculo e busca de lugares.
+                PartitionedRateLimiter.Create<HttpContext, string>(contexto =>
+                {
+                    var tipo = TipoLimiteRotas(contexto.Request);
+                    if (tipo is null)
+                        return RateLimitPartition.GetNoLimiter("sem-rotas");
+                    var ip = contexto.Connection.RemoteIpAddress?.ToString()
+                        ?? "desconhecido";
+                    return RateLimitPartition.GetFixedWindowLimiter(
+                        $"rotas-{tipo}:{ip}",
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = tipo == "lugares"
+                                ? limiteRotasLugares : limiteRotasCalculo,
+                            Window = TimeSpan.FromMinutes(1),
+                            QueueLimit = 0,
+                        });
+                }));
         });
         return services;
     }
@@ -117,6 +148,27 @@ public static class LimiteRequisicoes
                 && (rota.EndsWith("/complemento", StringComparison.OrdinalIgnoreCase)
                     || rota.EndsWith("/tambem-aconteceu",
                         StringComparison.OrdinalIgnoreCase)));
+    }
+
+    // Classifica as rotas publicas do app para o teto proprio:
+    // "lugares" na busca de autocomplete, "calculo" no calculo
+    // comum e no progressivo, null fora de /rotas (o adm usa os
+    // tetos de admin). Metodo errado nao entra: cai no 404/405 do
+    // roteamento, ainda sob o limite publico geral.
+    internal static string? TipoLimiteRotas(HttpRequest request)
+    {
+        var rota = request.Path.Value?.TrimEnd('/') ?? string.Empty;
+        if (HttpMethods.IsGet(request.Method)
+            && string.Equals(rota, "/rotas/lugares",
+                StringComparison.OrdinalIgnoreCase))
+            return "lugares";
+        if (HttpMethods.IsPost(request.Method)
+            && (string.Equals(rota, "/rotas/direta",
+                    StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rota, "/rotas/direta/progressivo",
+                    StringComparison.OrdinalIgnoreCase)))
+            return "calculo";
+        return null;
     }
 
     private static int Positivo(string? valor, int padrao) =>
