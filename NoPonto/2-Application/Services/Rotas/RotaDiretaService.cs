@@ -5,7 +5,9 @@ using NoPonto.Application.DTOs.Rotas;
 namespace NoPonto.Application.Rotas;
 
 // Rotas multimodais em sombra para o adm: direta, com uma ou com
-// duas baldeacoes, com filtro de modais, linhas preferidas ou
+// duas baldeacoes na busca comum e cadeia dirigida de ate seis
+// pernas quando as linhas forcadas cobrem todas elas, com filtro
+// de modais, linhas preferidas ou
 // forcadas pela pessoa, ordenacao escolhida (tempo, caminhada,
 // valor ou trocas) e selecao diversa por assinatura modal para
 // combo brt+brt+metro nao sumir atras de onibus+onibus. Usa so a versao
@@ -31,11 +33,19 @@ namespace NoPonto.Application.Rotas;
 // paradas e tarifa so sao lidas para as rotas devolvidas e suas
 // alternativas, dentro dos tetos de payload. Cada perna e
 // alternativa leva tambem o trecho do padrao antes do embarque
-// (geometriaAntesEmbarque, teto de 12 km), para a tela mostrar o
-// veiculo chegando; ele nao entra em tempo, tarifa nem paradas.
+// (geometriaAntesEmbarque e paradasAntesEmbarque, teto de
+// 12 km), para a tela mostrar o veiculo chegando; ele nao entra
+// em tempo, tarifa nem paradas da viagem.
 public sealed partial class RotaDiretaService(TransporteDbContext db)
 {
-    internal const double RaioPadraoMetros = 800;
+    // Raio padrao de caminhada ate a parada/estacao: 1000 m.
+    // Estacao de metro/trem/BRT tem espacamento grande e a mais
+    // proxima do destino pode ficar logo alem de 800 m (ex.:
+    // Afonso Pena a 804 m da UVA Tijuca, fora do raio antigo, o
+    // que escondia qualquer rota terminando na linha 1). O custo
+    // fica contido pelos tetos de paradas candidatas e de
+    // padroes por lado, que nao mudam.
+    internal const double RaioPadraoMetros = 1000;
     internal const double RaioMaximoMetros = 2000;
     internal const int LimiteParadasCandidatas = 100;
     internal const int LimiteRotasPadrao = 10;
@@ -57,6 +67,19 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     internal const int LimiteAlternativasPorPerna = 6;
     internal const int LimiteAlternativasResposta = 24;
     internal const int MaximoBaldeacoesTeto = 2;
+    // Cadeia de linhas forcadas completa: ate 6 linhas cobrindo
+    // todas as pernas (maximoBaldeacoes de 3 a 5). A busca dela e
+    // dirigida (so padroes das linhas pedidas, posicao a
+    // posicao), entao o teto maior nao abre combinatoria.
+    internal const int MaximoLinhasForcadas = 6;
+    internal const int MaximoBaldeacoesCadeiaForcada = 5;
+    internal const int PoolCadeiaForcada = 30;
+    // Tetos da cadeia forcada: padroes por posicao (variantes da
+    // linha pedida), parciais guardadas entre posicoes e pernas
+    // geradas por posicao antes da dominancia.
+    internal const int LimitePadroesPorPosicaoForcada = 6;
+    internal const int LimiteParciaisCadeiaForcada = 4000;
+    internal const int LimitePernasGeradasCadeiaForcada = 60000;
     // Bonus de ordenacao/selecao por perna em linha preferida ou
     // forcada: empurra a rota pedida para a lista sem mudar o
     // tempo exibido, que continua sendo a estimativa honesta.
@@ -224,6 +247,15 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         PernaCandidata Terceira, double DistanciaTroca1Metros,
         double DistanciaTroca2Metros, double TempoTotalMinutos);
 
+    // Cadeia de linhas forcadas completa (4 a 6 pernas): as
+    // pernas na ordem pedida, a caminhada de cada troca entre
+    // vizinhas e o tempo total estimado, no mesmo desenho das
+    // outras candidatas.
+    internal sealed record CandidataCadeiaForcada(
+        IReadOnlyList<PernaCandidata> Pernas,
+        IReadOnlyList<double> DistanciasTrocaMetros,
+        double TempoTotalMinutos);
+
     // Linha pedida pela pessoa: codigo normalizado e modal
     // opcional ("brt:10", "metro:1", "884"). Original e o texto
     // como veio, para devolver em linhasPreferidasAtendidas.
@@ -247,6 +279,12 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         // preferida: quem forcou a linha quer ela no pool.
         public IReadOnlyList<LinhaEspecificada> Prioritarias =>
             [.. Preferidas, .. Forcadas];
+        // Cadeia forcada completa: as forcadas cobrem todas as
+        // pernas e sao mais do que a busca comum alcanca. So ela
+        // libera maximoBaldeacoes acima do teto comum.
+        public bool CadeiaForcadaCompleta =>
+            Forcadas.Count >= MaximoBaldeacoesTeto + 2
+            && Forcadas.Count == MaximoBaldeacoes + 1;
     }
 
     internal static readonly string[] ModaisConhecidos =
@@ -264,6 +302,7 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         decimal? Tarifa, string LinhaCodigo)
     {
         public CandidataDuasBaldeacoes? DuasBaldeacoes { get; init; }
+        public CandidataCadeiaForcada? CadeiaForcada { get; init; }
         // Pernas em linha preferida e quais preferencias a rota
         // atende: entram no criterio, nao no tempo exibido.
         public int PernasPreferidas { get; init; }
@@ -400,11 +439,22 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             ocorrencias = ocorrencias
                 .Where(x => permitidos.Contains(ModalChave(x.ModalNome))).ToList();
 
-        var diretas = Combinar(paradasOrigem, paradasDestino, ocorrencias,
-            opcoes.ModaisPermitidos, opcoes.Ordenacao, opcoes.Prioritarias);
+        // Cadeia forcada completa nao passa pela busca comum:
+        // as pernas ja estao decididas pela pessoa e a busca e
+        // dirigida posicao a posicao, sem pool de outras linhas.
+        var cadeias = opcoes.CadeiaForcadaCompleta
+            ? await CadeiaForcadaAsync(origem, destino,
+                paradasOrigem, paradasDestino, opcoes, ct)
+            : (IReadOnlyList<CandidataCadeiaForcada>)[];
+        var diretas = opcoes.CadeiaForcadaCompleta
+            ? (IReadOnlyList<Candidata>)[]
+            : Combinar(paradasOrigem, paradasDestino, ocorrencias,
+                opcoes.ModaisPermitidos, opcoes.Ordenacao,
+                opcoes.Prioritarias);
         // Sem poda por tempo: mesmo com direta rapida, a baldeacao
         // de outro modal pode ser a opcao que a pessoa quer ver.
-        var contexto = opcoes.MaximoBaldeacoes >= 1
+        var contexto = !opcoes.CadeiaForcadaCompleta
+                && opcoes.MaximoBaldeacoes >= 1
             ? await PrepararContextoBaldeacaoAsync(
                 paradasOrigem, paradasDestino, ocorrencias, opcoes, ct)
             : null;
@@ -419,7 +469,7 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             ? await DuasBaldeacoesAsync(origem, destino, contexto, opcoes, ct)
             : (IReadOnlyList<CandidataDuasBaldeacoes>)[];
         if (diretas.Count == 0 && baldeacoes.Count == 0
-            && duasBaldeacoes.Count == 0)
+            && duasBaldeacoes.Count == 0 && cadeias.Count == 0)
             return Resposta([], MotivoSemRota(opcoes), opcoes);
 
         // Tarifa do pool inteiro antes de selecionar: ordenacao por
@@ -433,7 +483,9 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 {
                     x.Primeira.Embarque, x.Segunda.Embarque,
                     x.Terceira.Embarque
-                })), ct);
+                }))
+                .Concat(cadeias.SelectMany(x =>
+                    x.Pernas.Select(perna => perna.Embarque))), ct);
         decimal? TarifaDe(PernaCandidata perna) =>
             tarifas.GetValueOrDefault(perna.Embarque.LinhaId);
         var pool = diretas
@@ -444,6 +496,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             .Concat(duasBaldeacoes.Select(x => OpcaoDe(x,
                 TarifaDe(x.Primeira), TarifaDe(x.Segunda),
                 TarifaDe(x.Terceira), opcoes)))
+            .Concat(cadeias.Select(x => OpcaoDe(x,
+                x.Pernas.Select(TarifaDe).ToArray(), opcoes)))
             .ToArray();
         // Linha forcada e filtro, nao bonus: rota que nao usa as
         // forcadas na ordem nao entra, e se nenhuma cumpre o
@@ -476,8 +530,14 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         var geometrias = await GeometriasAsync(trechos, ct);
         var paradasPorTrecho = await ParadasDosTrechosAsync(trechos, ct);
         IReadOnlyList<ParadaRotaResposta> ParadasDe(PernaCandidata perna) =>
-            paradasPorTrecho.GetValueOrDefault(
-                TrechoDe(perna.Embarque, perna.Desembarque)) ?? [];
+            paradasPorTrecho.TryGetValue(
+                TrechoDe(perna.Embarque, perna.Desembarque), out var trecho)
+                ? trecho.Paradas : [];
+        IReadOnlyList<ParadaRotaResposta> ParadasAntesDe(
+            PernaCandidata perna) =>
+            paradasPorTrecho.TryGetValue(
+                TrechoDe(perna.Embarque, perna.Desembarque), out var trecho)
+                ? trecho.ParadasAntes : [];
         double[][]? GeometriaDe(PernaCandidata perna) =>
             geometrias.TryGetValue(
                 TrechoDe(perna.Embarque, perna.Desembarque), out var g)
@@ -496,7 +556,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 .Select(daPerna => (IReadOnlyList<AlternativaPernaRotaResposta>)
                     daPerna.Select(perna => MontarAlternativa(perna,
                         GeometriaDe(perna), TarifaDe(perna),
-                        ParadasDe(perna), AntesDe(perna))).ToArray())
+                        ParadasDe(perna), AntesDe(perna),
+                        ParadasAntesDe(perna))).ToArray())
                 .ToArray();
             rotas.Add(MontarRotaPernas(origem, destino, pernas,
                 DistanciasTrocaDaOpcao(escolhida),
@@ -505,7 +566,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 pernas.Select(TarifaDe).ToArray(),
                 pernas.Select(ParadasDe).ToArray(),
                 escolhida.LinhasPreferidasAtendidas, alternativas,
-                pernas.Select(AntesDe).ToArray()));
+                pernas.Select(AntesDe).ToArray(),
+                pernas.Select(ParadasAntesDe).ToArray()));
         }
         return Resposta(rotas, null, opcoes);
     }
@@ -518,7 +580,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         {
             0 => $"Nenhuma linha direta liga as paradas próximas da origem às do destino neste sentido, com os modais permitidos{forcadas}.",
             1 => $"Nenhuma linha direta nem combinação com uma baldeação liga as paradas próximas da origem às do destino neste sentido, com os modais permitidos{forcadas}.",
-            _ => $"Nenhuma linha direta nem combinação com até duas baldeações liga as paradas próximas da origem às do destino neste sentido, com os modais permitidos{forcadas}."
+            2 => $"Nenhuma linha direta nem combinação com até duas baldeações liga as paradas próximas da origem às do destino neste sentido, com os modais permitidos{forcadas}.",
+            _ => $"Nenhuma cadeia com as linhas forçadas na ordem liga as paradas próximas da origem às do destino neste sentido, com os modais permitidos{forcadas}."
         };
     }
 
@@ -526,6 +589,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     // sem ramo por tipo de rota.
     internal static PernaCandidata[] PernasDaOpcao(OpcaoRota opcao)
     {
+        if (opcao.CadeiaForcada is { } cadeia)
+            return cadeia.Pernas.ToArray();
         if (opcao.Direta is { } direta)
             return [new(direta.Embarque, direta.Desembarque,
                 direta.ParadaEmbarque, direta.ParadaDesembarque,
@@ -538,6 +603,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
 
     private static double[] DistanciasTrocaDaOpcao(OpcaoRota opcao)
     {
+        if (opcao.CadeiaForcada is { } cadeia)
+            return cadeia.DistanciasTrocaMetros.ToArray();
         if (opcao.Baldeacao is { } baldeacao)
             return [baldeacao.DistanciaTrocaMetros];
         if (opcao.DuasBaldeacoes is { } duas)
@@ -1048,6 +1115,37 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         };
     }
 
+    // Opcao da cadeia forcada completa, mesmo desenho das
+    // outras: assinatura com todos os modais, caminhada das
+    // pontas e das trocas, tarifa soma das pernas (null se
+    // alguma nao tiver tarifa).
+    internal static OpcaoRota OpcaoDe(
+        CandidataCadeiaForcada cadeia,
+        IReadOnlyList<decimal?> tarifasPernas, OpcoesRotas? opcoes = null)
+    {
+        var pernas = cadeia.Pernas;
+        var (pernasPreferidas, atendidas) = PreferenciaDe(pernas, opcoes);
+        return new(
+            null, null,
+            string.Join("+", pernas.Select(
+                x => ModalChave(x.Embarque.ModalNome))),
+            cadeia.TempoTotalMinutos,
+            (pernas[0].ParadaEmbarque.DistanciaMetros
+                + cadeia.DistanciasTrocaMetros.Sum()
+                + pernas[^1].ParadaDesembarque.DistanciaMetros)
+                * FatorCaminhadaLinhaReta,
+            pernas.Count - 1,
+            tarifasPernas.All(x => x is not null)
+                ? tarifasPernas.Sum(x => x!.Value) : null,
+            string.Join(" + ", pernas.Select(x => x.Embarque.LinhaCodigo)))
+        {
+            CadeiaForcada = cadeia,
+            PernasPreferidas = pernasPreferidas,
+            LinhasPreferidasAtendidas = atendidas,
+            TarifasPernas = tarifasPernas
+        };
+    }
+
     // Comparador da ordenacao escolhida; tempo desempata sempre e
     // tarifa desconhecida vai por ultimo no valor, nunca como zero.
     // No tempo, perna preferida desconta o bonus do criterio (o
@@ -1094,7 +1192,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     internal static string ChaveEquivalencia(OpcaoRota opcao)
     {
         if (opcao.Direta is null && opcao.Baldeacao is null
-            && opcao.DuasBaldeacoes is null)
+            && opcao.DuasBaldeacoes is null
+            && opcao.CadeiaForcada is null)
             return "sem-pernas|" + opcao.Assinatura + "|" + opcao.LinhaCodigo;
         var tarifas = opcao.TarifasPernas.Count > 0
             ? string.Join(";", opcao.TarifasPernas.Select(x =>
@@ -1226,7 +1325,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         PernaCandidata perna, double[][]? geometria, decimal? tarifa,
         IReadOnlyList<ParadaRotaResposta>? paradas,
         IReadOnlyList<AlternativaPernaRotaResposta>? alternativas = null,
-        double[][]? geometriaAntesEmbarque = null)
+        double[][]? geometriaAntesEmbarque = null,
+        IReadOnlyList<ParadaRotaResposta>? paradasAntesEmbarque = null)
     {
         var modal = ModalChave(perna.Embarque.ModalNome);
         return new(perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome,
@@ -1243,7 +1343,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             TempoEsperaMinutos = Arredondar(EsperaModal(modal)),
             Alternativas = alternativas ?? [],
             GeometriaAntesEmbarque = geometriaAntesEmbarque is
-                { Length: >= 2 } ? geometriaAntesEmbarque : []
+                { Length: >= 2 } ? geometriaAntesEmbarque : [],
+            ParadasAntesEmbarque = paradasAntesEmbarque ?? []
         };
     }
 
@@ -1252,7 +1353,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
     internal static AlternativaPernaRotaResposta MontarAlternativa(
         PernaCandidata perna, double[][]? geometria, decimal? tarifa,
         IReadOnlyList<ParadaRotaResposta>? paradas,
-        double[][]? geometriaAntesEmbarque = null)
+        double[][]? geometriaAntesEmbarque = null,
+        IReadOnlyList<ParadaRotaResposta>? paradasAntesEmbarque = null)
     {
         var modal = ModalChave(perna.Embarque.ModalNome);
         return new(perna.Embarque.LinhaCodigo, perna.Embarque.LinhaNome,
@@ -1268,7 +1370,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             paradas ?? [], GeometriaDaPerna(perna, geometria))
         {
             GeometriaAntesEmbarque = geometriaAntesEmbarque is
-                { Length: >= 2 } ? geometriaAntesEmbarque : []
+                { Length: >= 2 } ? geometriaAntesEmbarque : [],
+            ParadasAntesEmbarque = paradasAntesEmbarque ?? []
         };
     }
 
@@ -1318,7 +1421,7 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             [tarifaPrimeira, tarifaSegunda],
             [paradasPrimeira ?? [], paradasSegunda ?? []]);
 
-    // Monta a resposta de 1 a 3 pernas com o mesmo desenho:
+    // Monta a resposta de 1 a 6 pernas com o mesmo desenho:
     // caminhada, e por perna espera + viagem, com etapa de
     // baldeacao entre pernas vizinhas e caminhada no fim. Campos
     // antigos somam as pernas; trocas traz cada troca e troca
@@ -1334,7 +1437,9 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         IReadOnlyList<string>? linhasPreferidasAtendidas = null,
         IReadOnlyList<IReadOnlyList<AlternativaPernaRotaResposta>>?
             alternativasPorPerna = null,
-        IReadOnlyList<double[][]>? geometriasAntesEmbarque = null)
+        IReadOnlyList<double[][]>? geometriasAntesEmbarque = null,
+        IReadOnlyList<IReadOnlyList<ParadaRotaResposta>>?
+            paradasAntesPorPerna = null)
     {
         var pernas = pernasCandidatas.Select((perna, i) => MontarPerna(
             perna, geometrias[i], tarifas[i], paradasPorPerna[i],
@@ -1343,7 +1448,10 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 ? alternativasPorPerna[i] : null,
             geometriasAntesEmbarque is not null
                 && i < geometriasAntesEmbarque.Count
-                ? geometriasAntesEmbarque[i] : null)).ToArray();
+                ? geometriasAntesEmbarque[i] : null,
+            paradasAntesPorPerna is not null
+                && i < paradasAntesPorPerna.Count
+                ? paradasAntesPorPerna[i] : null)).ToArray();
         var trocas = new List<TrocaRotaResposta>();
         var etapas = new List<EtapaRotaResposta>();
         var origemParada = new ParadaProxima
@@ -1584,16 +1692,20 @@ LIMIT {LimiteParadasCandidatas};";
     }
 
     // Paradas dos trechos escolhidos (representantes e
-    // alternativas), na ordem: bolinhas no mapa e contagem
-    // honesta de quantas paradas a viagem passa. Uma leitura so
-    // para todos os trechos, recorte por ordem em memoria com o
-    // mesmo teto de 300 paradas por trecho.
-    private async Task<Dictionary<Trecho, IReadOnlyList<ParadaRotaResposta>>>
+    // alternativas), na ordem: bolinhas da viagem no mapa e
+    // contagem honesta de quantas paradas ela passa, mais as
+    // paradas do trecho antes do embarque (paradasAntesEmbarque).
+    // Uma leitura so para todos os trechos, recorte por ordem em
+    // memoria com o teto de 300 paradas por trecho da viagem.
+    private async Task<Dictionary<Trecho,
+        (IReadOnlyList<ParadaRotaResposta> Paradas,
+         IReadOnlyList<ParadaRotaResposta> ParadasAntes)>>
         ParadasDosTrechosAsync(
             IReadOnlyList<Trecho> trechos, CancellationToken ct)
     {
         var resultado = new Dictionary<Trecho,
-            IReadOnlyList<ParadaRotaResposta>>();
+            (IReadOnlyList<ParadaRotaResposta>,
+             IReadOnlyList<ParadaRotaResposta>)>();
         if (trechos.Count == 0) return resultado;
         var ids = trechos.Select(x => x.PadraoVersaoId).Distinct().ToArray();
         var ocorrencias = await db.OcorrenciasParadasPadroes.AsNoTracking()
@@ -1601,7 +1713,7 @@ LIMIT {LimiteParadasCandidatas};";
             .OrderBy(x => x.PadraoVersaoId).ThenBy(x => x.Ordem)
             .Select(x => new
             {
-                x.PadraoVersaoId, x.Ordem,
+                x.PadraoVersaoId, x.Ordem, x.DistanciaAcumuladaMetros,
                 Parada = new ParadaRotaResposta(
                     x.ParadaId, x.Parada.Nome,
                     x.Parada.Localizacao.Y, x.Parada.Localizacao.X, x.Ordem)
@@ -1610,14 +1722,53 @@ LIMIT {LimiteParadasCandidatas};";
         var porPadrao = ocorrencias.GroupBy(x => x.PadraoVersaoId)
             .ToDictionary(g => g.Key, g => g.ToArray());
         foreach (var trecho in trechos)
-            resultado[trecho] = porPadrao.TryGetValue(
-                    trecho.PadraoVersaoId, out var doPadrao)
-                ? doPadrao
+        {
+            if (!porPadrao.TryGetValue(trecho.PadraoVersaoId, out var doPadrao))
+            {
+                resultado[trecho] = ([], []);
+                continue;
+            }
+            resultado[trecho] = (
+                doPadrao
                     .Where(x => x.Ordem >= trecho.OrdemInicio
                         && x.Ordem <= trecho.OrdemFim)
-                    .Take(300).Select(x => x.Parada).ToArray()
-                : [];
+                    .Take(300).Select(x => x.Parada).ToArray(),
+                ParadasAntesEmbarqueDe(
+                    doPadrao.Select(x => (x.Ordem,
+                        x.DistanciaAcumuladaMetros, x.Parada)).ToArray(),
+                    trecho.OrdemInicio));
+        }
         return resultado;
+    }
+
+    // Paradas do trecho antes do embarque: anteriores na ordem do
+    // sentido, sem a do embarque, dentro dos 12 km anteriores
+    // pela distancia acumulada do padrao e no maximo as ultimas
+    // 40. Sem distancia acumulada confiavel no embarque, ficam
+    // as ultimas 40 anteriores, igual ao fallback da geometria.
+    // Embarque na primeira parada: vazio, sem inventar parada.
+    internal static IReadOnlyList<ParadaRotaResposta>
+        ParadasAntesEmbarqueDe(
+            IReadOnlyList<(int Ordem, double DistanciaAcumuladaMetros,
+                ParadaRotaResposta Parada)> ocorrencias,
+            int ordemEmbarque)
+    {
+        var embarque = ocorrencias
+            .FirstOrDefault(x => x.Ordem == ordemEmbarque);
+        if (embarque.Parada is null) return [];
+        var anteriores = ocorrencias
+            .Where(x => x.Ordem < ordemEmbarque)
+            .OrderBy(x => x.Ordem).ToArray();
+        if (embarque.DistanciaAcumuladaMetros > 0)
+            anteriores = anteriores.Where(x =>
+                x.DistanciaAcumuladaMetros
+                    >= embarque.DistanciaAcumuladaMetros
+                        - TrechoAntesEmbarqueMetros
+                && x.DistanciaAcumuladaMetros
+                    <= embarque.DistanciaAcumuladaMetros).ToArray();
+        return anteriores
+            .TakeLast(LimiteParadasAntesEmbarque)
+            .Select(x => x.Parada).ToArray();
     }
 
     // Geometria da viagem e trecho antes do embarque de cada
@@ -1758,7 +1909,7 @@ LIMIT {LimiteParadasCandidatas};";
             ValidarOpcoes(pedido));
     }
 
-    private static OpcoesRotas ValidarOpcoes(RotaDiretaRequest pedido)
+    internal static OpcoesRotas ValidarOpcoes(RotaDiretaRequest pedido)
     {
         IReadOnlySet<string>? modais = null;
         if (pedido.ModaisPermitidos is not null)
@@ -1788,14 +1939,28 @@ LIMIT {LimiteParadasCandidatas};";
         if (limite < 1 || limite > LimiteRotasMaximo)
             throw new ArgumentException(
                 $"limite deve ser de 1 a {LimiteRotasMaximo}.");
-        var maximoBaldeacoes = pedido.MaximoBaldeacoes ?? MaximoBaldeacoesTeto;
-        if (maximoBaldeacoes < 0 || maximoBaldeacoes > MaximoBaldeacoesTeto)
-            throw new ArgumentException(
-                $"maximoBaldeacoes deve ser de 0 a {MaximoBaldeacoesTeto}.");
         var preferidas = ParseLinhas(pedido.LinhasPreferidas,
             "linhasPreferidas", 6);
         var forcadas = ParseLinhas(pedido.LinhasForcadas,
-            "linhasForcadas", MaximoBaldeacoesTeto + 1);
+            "linhasForcadas", MaximoLinhasForcadas);
+        var maximoBaldeacoes = pedido.MaximoBaldeacoes ?? MaximoBaldeacoesTeto;
+        // Acima do teto comum so a cadeia forcada completa: as
+        // forcadas cobrem todas as pernas, entao a busca continua
+        // dirigida e barata. Sem isso, teto continua sendo o da
+        // busca comum, para nao abrir combinatoria de 3+ trocas.
+        var cadeiaCompleta = forcadas.Count >= MaximoBaldeacoesTeto + 2
+            && forcadas.Count == maximoBaldeacoes + 1;
+        if (maximoBaldeacoes < 0
+            || maximoBaldeacoes > MaximoBaldeacoesCadeiaForcada
+            || (maximoBaldeacoes > MaximoBaldeacoesTeto
+                && !cadeiaCompleta))
+            throw new ArgumentException(
+                $"maximoBaldeacoes deve ser de 0 a {MaximoBaldeacoesTeto}, "
+                + $"ou de {MaximoBaldeacoesTeto + 1} a "
+                + $"{MaximoBaldeacoesCadeiaForcada} somente quando "
+                + "linhasForcadas cobre todas as pernas "
+                + "(quantidade de linhas forçadas igual a "
+                + "maximoBaldeacoes + 1, de 4 a 6 linhas).");
         if (forcadas.Count > maximoBaldeacoes + 1)
             throw new ArgumentException(
                 "linhasForcadas pede mais linhas do que o número de pernas "

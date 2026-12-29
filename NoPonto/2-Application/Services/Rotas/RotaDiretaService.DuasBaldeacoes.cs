@@ -473,11 +473,15 @@ public sealed partial class RotaDiretaService
     // prefixo, "metro:1" tambem casa codigo guardado como
     // "Linha 1"/"M1" (letras + numero pedido).
     internal static bool LinhaCasa(
-        LinhaEspecificada pedida, OcorrenciaCandidata ocorrencia)
+        LinhaEspecificada pedida, OcorrenciaCandidata ocorrencia) =>
+        LinhaCasa(pedida, ocorrencia.ModalNome, ocorrencia.LinhaCodigo);
+
+    internal static bool LinhaCasa(
+        LinhaEspecificada pedida, string modalNome, string linhaCodigo)
     {
         if (pedida.Modal is not null
-            && pedida.Modal != ModalChave(ocorrencia.ModalNome)) return false;
-        var codigo = NormalizarCodigoLinha(ocorrencia.LinhaCodigo);
+            && pedida.Modal != ModalChave(modalNome)) return false;
+        var codigo = NormalizarCodigoLinha(linhaCodigo);
         if (codigo == pedida.Codigo) return true;
         return pedida.Modal is not null
             && codigo.Length > pedida.Codigo.Length

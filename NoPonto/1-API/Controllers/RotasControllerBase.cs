@@ -37,15 +37,20 @@ public abstract class RotasControllerBase(
 
     /// <summary>
     /// Rotas entre origem e destino: diretas e com até duas
-    /// baldeações (maximoBaldeacoes, padrão 2; troca na mesma
-    /// parada ou com caminhada curta entre paradas próximas),
-    /// misturadas, diversas por assinatura modal e ordenadas pelo
-    /// critério pedido. linhasPreferidas (ex.: ["brt:10","brt:12"])
-    /// ganham bônus de ordenação sem mudar o tempo exibido;
-    /// linhasForcadas (ex.: ["brt:22","metro:1"]) precisam ser
-    /// usadas na ordem, senão rotas vem vazia com o motivo.
+    /// baldeações na busca comum (maximoBaldeacoes, padrão 2;
+    /// troca na mesma parada ou com caminhada curta entre
+    /// paradas próximas), misturadas, diversas por assinatura
+    /// modal e ordenadas pelo critério pedido. linhasPreferidas
+    /// (ex.: ["brt:10","brt:12"]) ganham bônus de ordenação sem
+    /// mudar o tempo exibido; linhasForcadas (ex.:
+    /// ["brt:22","metro:1"], até 6) precisam ser usadas na
+    /// ordem, senão rotas vem vazia com o motivo. Com 4 a 6
+    /// linhas forçadas cobrindo todas as pernas
+    /// (maximoBaldeacoes igual à quantidade - 1, até 5), a rota
+    /// é exatamente essa cadeia dirigida, na ordem; acima de
+    /// duas baldeações sem forçadas completas é erro.
     /// Paradas próximas por PostGIS dentro de raioCaminhadaMetros
-    /// (padrão 800, máximo 2000), só versão atual do padrão e
+    /// (padrão 1000, máximo 2000), só versão atual do padrão e
     /// embarque antes do desembarque na ordem do sentido em cada
     /// perna. Tempos estimados e rotulados nas etapas: caminhada
     /// em linha reta, espera assumida por embarque, penalidade de
@@ -57,7 +62,11 @@ public abstract class RotasControllerBase(
     /// linhaCodigo é o código guardado (ex.: TREM-SANTA-CRUZ,
     /// METRO-1) e linhaNomeExibicao, na rota, na perna e na
     /// alternativa, é o nome para mostrar (ex.: Trem Santa Cruz,
-    /// Metrô Linha 1). Cada rota traz tipo
+    /// Metrô Linha 1). Cada perna e alternativa traz
+    /// geometriaAntesEmbarque e paradasAntesEmbarque: o trecho
+    /// do padrão antes do embarque (até 12 km, no máximo 40
+    /// paradas, sem a do embarque), de onde o veículo vem. Cada
+    /// rota traz tipo
     /// (direta/baldeacao), numeroBaldeacoes, pernas com geometria
     /// recortada e paradas, trocas com todas as trocas e troca com
     /// a primeira (formato antigo). Sem rota, rotas vem vazia e
