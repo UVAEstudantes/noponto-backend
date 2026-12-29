@@ -498,12 +498,228 @@ public sealed class RotaDiretaTests
         var ordenacaoRuim = Pedido(); ordenacaoRuim.Ordenacao = "preco";
         var limiteZero = Pedido(); limiteZero.Limite = 0;
         var limiteAlto = Pedido(); limiteAlto.Limite = 13;
+        var baldeacoesAltas = Pedido(); baldeacoesAltas.MaximoBaldeacoes = 3;
+        var forcadasSemPernas = Pedido();
+        forcadasSemPernas.MaximoBaldeacoes = 1;
+        forcadasSemPernas.LinhasForcadas = ["brt:10", "brt:22", "metro:1"];
+        var forcadaForaDoFiltro = Pedido();
+        forcadaForaDoFiltro.ModaisPermitidos = ["onibus"];
+        forcadaForaDoFiltro.LinhasForcadas = ["brt:22"];
+        var linhaInvalida = Pedido();
+        linhaInvalida.LinhasPreferidas = ["aviao:1"];
+        var preferidasDemais = Pedido();
+        preferidasDemais.LinhasPreferidas =
+            ["1", "2", "3", "4", "5", "6", "7"];
         foreach (var pedido in new[]
-            { modalRuim, modalVazio, ordenacaoRuim, limiteZero, limiteAlto })
+            { modalRuim, modalVazio, ordenacaoRuim, limiteZero, limiteAlto,
+              baldeacoesAltas, forcadasSemPernas, forcadaForaDoFiltro,
+              linhaInvalida, preferidasDemais })
             await Assert.ThrowsAsync<ArgumentException>(
                 () => service.CalcularAsync(pedido, default));
     }
 }
+
+    // Cenario do pedido real: BRT 10 de Guaratiba, troca para o
+    // BRT 22, troca para o metro ate perto da UVA Tijuca.
+    private static (
+        Dictionary<Guid, (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)> Embarques,
+        Dictionary<Guid, (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)> Desembarques,
+        RotaDiretaService.OcorrenciaTroca[] OcorrenciasA,
+        RotaDiretaService.OcorrenciaTroca[] OcorrenciasMeio,
+        RotaDiretaService.OcorrenciaTroca[] OcorrenciasB)
+        CenarioDuasBaldeacoes()
+    {
+        var padrao10 = Guid.NewGuid(); var linha10 = Guid.NewGuid();
+        var padrao22 = Guid.NewGuid(); var linha22 = Guid.NewGuid();
+        var padraoMetro = Guid.NewGuid(); var linhaMetro = Guid.NewGuid();
+        var paradaOrigem = Guid.NewGuid();
+        var troca1 = Guid.NewGuid();
+        var troca2 = Guid.NewGuid();
+        var paradaDestino = Guid.NewGuid();
+        var embarques = new Dictionary<Guid,
+            (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)>
+        {
+            [padrao10] = (Ocorrencia(paradaOrigem, 1, 0, 0,
+                    padrao: padrao10, linha: linha10, codigo: "10", modal: "BRT"),
+                Parada(paradaOrigem, "Guaratiba", -22.965882, -43.618109, 100))
+        };
+        var desembarques = new Dictionary<Guid,
+            (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)>
+        {
+            [padraoMetro] = (Ocorrencia(paradaDestino, 10, 0.9, 9000,
+                    padrao: padraoMetro, linha: linhaMetro,
+                    codigo: "Linha 1", modal: "Metrô"),
+                Parada(paradaDestino, "UVA Tijuca", -22.911151, -43.220605, 100))
+        };
+        var ocorrenciasA = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(troca1, 20, 0.8, 18000,
+                    padrao: padrao10, linha: linha10, codigo: "10", modal: "BRT"),
+                "Terminal 1", -22.94, -43.45)
+        };
+        var ocorrenciasMeio = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(troca1, 1, 0, 0,
+                    padrao: padrao22, linha: linha22, codigo: "22", modal: "BRT"),
+                "Terminal 1", -22.94, -43.45),
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(troca2, 12, 0.9, 12000,
+                    padrao: padrao22, linha: linha22, codigo: "22", modal: "BRT"),
+                "Estacao Metro", -22.92, -43.30)
+        };
+        var ocorrenciasB = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(troca2, 1, 0, 0,
+                    padrao: padraoMetro, linha: linhaMetro,
+                    codigo: "Linha 1", modal: "Metrô"),
+                "Estacao Metro", -22.92, -43.30)
+        };
+        return (embarques, desembarques, ocorrenciasA, ocorrenciasMeio,
+            ocorrenciasB);
+    }
+
+    [Fact]
+    public void DuasBaldeacoesBrtBrtMetroFechaTempoEtapasETrocas()
+    {
+        var (embarques, desembarques, ocorrenciasA, ocorrenciasMeio,
+            ocorrenciasB) = CenarioDuasBaldeacoes();
+        var candidata = Assert.Single(RotaDiretaService.CombinarDuasBaldeacoes(
+            (-22.965882, -43.618109, "Guaratiba"),
+            (-22.911151, -43.220605, "UVA Tijuca"),
+            embarques, desembarques, ocorrenciasA, ocorrenciasMeio,
+            ocorrenciasB));
+        Assert.Equal("10", candidata.Primeira.Embarque.LinhaCodigo);
+        Assert.Equal("22", candidata.Segunda.Embarque.LinhaCodigo);
+        Assert.Equal("Linha 1", candidata.Terceira.Embarque.LinhaCodigo);
+        Assert.Equal(0, candidata.DistanciaTroca1Metros);
+        Assert.Equal(0, candidata.DistanciaTroca2Metros);
+        // Caminhadas de 100 m nas pontas, esperas BRT/BRT/metro
+        // (5+5+5), duas penalidades e viagens 18000/420, 12000/420
+        // e 9000/580.
+        Assert.Equal(1.5625 + 5 + 18000.0 / 420 + 5 + 5 + 12000.0 / 420
+            + 5 + 5 + 9000.0 / 580 + 1.5625,
+            candidata.TempoTotalMinutos, 6);
+
+        var opcoes = new RotaDiretaService.OpcoesRotas(null, "tempo", 10,
+            LinhasPreferidas: RotaDiretaService.ParseLinhas(
+                ["brt:10", "brt:12"], "linhasPreferidas", 6),
+            LinhasForcadas: RotaDiretaService.ParseLinhas(
+                ["brt:22", "metro:1"], "linhasForcadas", 3));
+        var opcao = RotaDiretaService.OpcaoDe(candidata, 4.70m, 4.70m,
+            7.50m, opcoes);
+        Assert.Equal("brt+brt+metro", opcao.Assinatura);
+        Assert.Equal(2, opcao.Trocas);
+        Assert.Equal(16.90m, opcao.Tarifa);
+        Assert.Equal(["brt:10"], opcao.LinhasPreferidasAtendidas);
+        Assert.True(RotaDiretaService.CumpreForcadas(
+            RotaDiretaService.PernasDaOpcao(opcao), opcoes.Forcadas));
+        // Ordem importa: metro antes do BRT 22 nao cumpre.
+        Assert.False(RotaDiretaService.CumpreForcadas(
+            RotaDiretaService.PernasDaOpcao(opcao),
+            RotaDiretaService.ParseLinhas(
+                ["metro:1", "brt:22"], "linhasForcadas", 3)));
+
+        var rota = RotaDiretaService.MontarRotaPernas(
+            (-22.965882, -43.618109, "Guaratiba"),
+            (-22.911151, -43.220605, "UVA Tijuca"),
+            RotaDiretaService.PernasDaOpcao(opcao),
+            [candidata.DistanciaTroca1Metros, candidata.DistanciaTroca2Metros],
+            candidata.TempoTotalMinutos, [null, null, null],
+            [4.70m, 4.70m, 7.50m], [[], [], []],
+            opcao.LinhasPreferidasAtendidas);
+        Assert.Equal("baldeacao", rota.Tipo);
+        Assert.Equal(2, rota.NumeroBaldeacoes);
+        Assert.Equal(3, rota.Pernas.Count);
+        Assert.Equal("10 + 22 + Linha 1", rota.LinhaCodigo);
+        Assert.Equal(2, rota.Trocas.Count);
+        Assert.NotNull(rota.Troca);
+        Assert.Equal(rota.Trocas[0], rota.Troca);
+        Assert.Equal(15, rota.TempoEsperaMinutos);
+        Assert.Equal(16.90m, rota.Tarifa);
+        Assert.Equal(
+            ["caminhada", "espera", "viagem", "baldeacao", "espera",
+             "viagem", "baldeacao", "espera", "viagem", "caminhada"],
+            rota.Etapas.Select(x => x.Tipo).ToArray());
+        var json = JsonSerializer.Serialize(
+            new RotasDiretaResposta([rota], null),
+            new JsonSerializerOptions
+                { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+        foreach (var campo in new[]
+        {
+            "\"trocas\"", "\"numeroBaldeacoes\":2",
+            "\"linhasPreferidasAtendidas\":[\"brt:10\"]",
+            "\"completa\":true", "\"etapaCalculo\":\"final\"",
+            "\"maximoBaldeacoesConsiderado\":2"
+        })
+            Assert.Contains(campo, json);
+    }
+
+    [Fact]
+    public void LinhaPreferidaGanhaBonusSemMudarTempoExibido()
+    {
+        var comum = Opcao("brt+brt+metro", 100, codigo: "A");
+        var preferida = Opcao("brt+brt+metro", 105, codigo: "B") with
+        {
+            PernasPreferidas = 1,
+            LinhasPreferidasAtendidas = ["brt:10"]
+        };
+        // 105 - bonus de 8 vence 100 no criterio de tempo...
+        Assert.True(RotaDiretaService.CompararOpcoes(
+            preferida, comum, "tempo") < 0);
+        // ...mas o tempo da opcao continua o estimado real.
+        Assert.Equal(105, preferida.TempoTotalMinutos);
+        // Parse: prefixo de modal, codigo solto e repetida.
+        var linhas = RotaDiretaService.ParseLinhas(
+            [" BRT:10 ", "884", "brt:10"], "linhasPreferidas", 6);
+        Assert.Equal(2, linhas.Count);
+        Assert.Equal("brt", linhas[0].Modal);
+        Assert.Equal("10", linhas[0].Codigo);
+        Assert.Null(linhas[1].Modal);
+        Assert.Throws<ArgumentException>(() =>
+            RotaDiretaService.ParseLinhas(["brt:"], "linhasForcadas", 3));
+    }
+
+    [Fact]
+    public void PadroesDoMeioExigemVizinhancaDosDoisLadosNaOrdem()
+    {
+        var (embarques, desembarques, ocorrenciasA, ocorrenciasMeio,
+            ocorrenciasB) = CenarioDuasBaldeacoes();
+        var paradaA = ocorrenciasA[0].Ocorrencia.ParadaId;
+        var paradaB = ocorrenciasB[0].Ocorrencia.ParadaId;
+        var padroesMeio = RotaDiretaService.SelecionarPadroesMeio(
+            (-22.965882, -43.618109, "Guaratiba"),
+            (-22.911151, -43.220605, "UVA Tijuca"),
+            ocorrenciasMeio, new HashSet<Guid> { paradaA },
+            new HashSet<Guid> { paradaB },
+            embarques.Keys.Concat(desembarques.Keys).ToHashSet());
+        Assert.Equal(
+            [ocorrenciasMeio[0].Ocorrencia.PadraoVersaoId], padroesMeio);
+        // Sem vizinhanca do lado B, o BRT 22 nao e perna do meio.
+        Assert.Empty(RotaDiretaService.SelecionarPadroesMeio(
+            (-22.965882, -43.618109, "Guaratiba"),
+            (-22.911151, -43.220605, "UVA Tijuca"),
+            ocorrenciasMeio, new HashSet<Guid> { paradaA },
+            new HashSet<Guid> { Guid.NewGuid() },
+            embarques.Keys.Concat(desembarques.Keys).ToHashSet()));
+    }
+
+    [Fact]
+    public async Task ProgressivoInvalidoNaoEmiteEventoNemConsultaBanco()
+    {
+        var service = new RotaDiretaService(null!);
+        var emitidos = 0;
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            service.CalcularProgressivoAsync(new RotaDiretaRequest
+            {
+                Origem = new() { Latitude = -22.965882, Longitude = -43.618109 },
+                Destino = new() { Latitude = -22.911151, Longitude = -43.220605 },
+                MaximoBaldeacoes = 3
+            }, _ => { emitidos++; return Task.CompletedTask; }, default));
+        Assert.Equal(0, emitidos);
+    }
 
 public sealed class BuscaLugaresTests
 {
