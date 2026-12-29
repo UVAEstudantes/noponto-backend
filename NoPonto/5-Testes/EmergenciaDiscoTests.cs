@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NoPonto.Application.GPS;
 using NoPonto.Application.Services.BackgroundServices;
 using NoPonto.Data.Configuration;
+using NoPonto.Data.Repositories;
 using Npgsql;
 using Xunit;
 
@@ -28,6 +29,33 @@ public sealed class EmergenciaDiscoTests
     }
 
     [Fact]
+    public void GroupCommitViagem_LimitsDurableTransactionsAndKeepsSynchronousCommit()
+    {
+        var options = new GpsPollingOptions();
+        Assert.Equal(20, options.GrauParalelismoViagemObservada);
+        Assert.Equal(4, GroupCommitViagemPolicy.MaxTransacoes(options));
+        Assert.Equal(10_000, GroupCommitViagemPolicy.CommitDelayMicrossegundos(options));
+        Assert.Equal(2, GroupCommitViagemPolicy.CommitSiblings(options));
+        Assert.Contains("set_config('synchronous_commit', 'on', true)",
+            GroupCommitViagemPolicy.Sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("'off'", GroupCommitViagemPolicy.Sql, StringComparison.Ordinal);
+
+        var exagerado = new GpsPollingOptions
+        {
+            MaxTransacoesDuraveisViagem = 100,
+            CommitDelayViagemMicrossegundos = 999_999,
+            CommitSiblingsViagem = 0
+        };
+        Assert.Equal(8, GroupCommitViagemPolicy.MaxTransacoes(exagerado));
+        Assert.Equal(50_000, GroupCommitViagemPolicy.CommitDelayMicrossegundos(exagerado));
+        Assert.Equal(1, GroupCommitViagemPolicy.CommitSiblings(exagerado));
+        Assert.Equal(1, GroupCommitViagemPolicy.MaxTransacoes(
+            new GpsPollingOptions { MaxTransacoesDuraveisViagem = 0 }));
+        Assert.Equal(0, GroupCommitViagemPolicy.CommitDelayMicrossegundos(
+            new GpsPollingOptions { CommitDelayViagemMicrossegundos = -1 }));
+    }
+
+    [Fact]
     public void ShadowDatabasePersistence_DefaultOff_AndOptionsValid()
     {
         var options = new PositionCorrectionShadowPipelineOptions();
@@ -41,13 +69,15 @@ public sealed class EmergenciaDiscoTests
     }
 
     [Fact]
-    public void ShadowPersistenceOff_RegistersNoOpIngressAndNoWorkers()
+    public void ShadowPersistenceDropped_RegistersNoOpIngressAndNoWorkers()
     {
+        // Tabela do shadow dropada: nem com todas as flags ligadas o
+        // pipeline sobe, para nunca inserir numa tabela que nao existe.
         var services = new ServiceCollection();
         services.AddSingleton(new PositionCorrectionShadowPipelineOptions());
         services.AddPositionCorrectionShadowPipeline(
             shadowEnabled: true, retentionEnabled: true,
-            databasePersistenceEnabled: false, tableRetentionEnabled: false);
+            databasePersistenceEnabled: true, tableRetentionEnabled: true);
         using var provider = services.BuildServiceProvider();
         Assert.IsType<NoOpPositionCorrectionShadowIngress>(
             provider.GetRequiredService<IPositionCorrectionShadowIngress>());

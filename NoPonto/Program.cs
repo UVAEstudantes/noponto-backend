@@ -506,15 +506,9 @@ builder.Services
     .ValidateOnStart();
 builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<IOptions<PositionCorrectionShadowPipelineOptions>>().Value);
-var shadowPipelineOptions = builder.Configuration
-    .GetSection(PositionCorrectionShadowPipelineOptions.Section)
-    .Get<PositionCorrectionShadowPipelineOptions>() ?? new();
-builder.Services.AddPositionCorrectionShadowPipeline(
-    (builder.Configuration.GetSection(CorrecaoTemporalPosicaoOptions.Secao)
-        .Get<CorrecaoTemporalPosicaoOptions>() ?? new()).ShadowEnabled,
-    shadowPipelineOptions.RetentionEnabled,
-    shadowPipelineOptions.DatabasePersistenceEnabled,
-    shadowPipelineOptions.TableRetentionEnabled);
+// Tabela do shadow dropada (migration 20261230020000): o registro nasce
+// NoOp e nenhuma flag do ambiente religa a persistencia do experimento.
+builder.Services.AddPositionCorrectionShadowPipeline();
 
 builder.Services.AddSingleton(Options.Create(
     GpsMatchingBatchOptions.FromConfiguration(

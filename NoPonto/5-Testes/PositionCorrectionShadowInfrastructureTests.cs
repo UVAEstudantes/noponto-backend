@@ -108,16 +108,9 @@ public sealed class PositionCorrectionShadowInfrastructureTests
         using var db = new TransporteDbContext(new DbContextOptionsBuilder<TransporteDbContext>()
             .UseNpgsql("Host=127.0.0.1;Port=55436;Database=unused;Username=test;Password=test",
                 x => x.UseNetTopologySuite()).Options);
-        var entity = db.Model.FindEntityType(typeof(NoPonto.Domain.Entities.PositionCorrectionShadowOrigin))!;
-        Assert.Equal("PositionCorrectionShadowOrigins", entity.GetTableName());
-        Assert.Equal("jsonb", entity.FindProperty("CandidateResults")!.GetColumnType());
-        var indexProperties = entity.GetIndexes()
-            .Select(index => string.Join(",", index.Properties.Select(property => property.Name)))
-            .ToHashSet(StringComparer.Ordinal);
-        Assert.Contains("TimestampGpsOrigemUtc", indexProperties);
-        Assert.Contains("ObservacaoId", indexProperties);
-        Assert.Contains("PolicyFingerprint,TimestampGpsOrigemUtc", indexProperties);
-        Assert.Contains("PadraoVersaoId", indexProperties);
-        Assert.Contains("OcorrenciaParadaPadraoId", indexProperties);
+        // Tabela do experimento dropada na migration 20261230020000: a
+        // entidade nao existe mais no modelo.
+        Assert.Null(db.Model.FindEntityType(
+            "NoPonto.Domain.Entities.PositionCorrectionShadowOrigin"));
     }
 }

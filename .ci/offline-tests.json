@@ -66,7 +66,8 @@
     "NoPonto.Tests.RotaDiretaTests",
     "NoPonto.Tests.BuscaLugaresTests",
     "NoPonto.Tests.RotasPublicasTests",
-    "NoPonto.Tests.EmergenciaDiscoTests"
+    "NoPonto.Tests.EmergenciaDiscoTests",
+    "NoPonto.Tests.ShadowPosicaoRetentionDiTests"
   ],
   "excluded_methods": [
     "NoPonto.Tests.GpsMatchingDiagnosticsTests.DeterministicAggregationReplay_MeasuresIncrementalCostOnly"
