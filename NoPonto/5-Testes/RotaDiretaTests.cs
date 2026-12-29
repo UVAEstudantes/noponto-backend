@@ -20,9 +20,11 @@ public sealed class RotaDiretaTests
 
     private static RotaDiretaService.OcorrenciaCandidata Ocorrencia(
         Guid paradaId, int ordem, double posicao, double acumulada,
-        Guid? padrao = null, Guid? linha = null, string codigo = "884") =>
+        Guid? padrao = null, Guid? linha = null, string codigo = "884",
+        string modal = "Ônibus") =>
         new(padrao ?? Padrao, linha ?? Linha, Modal, codigo, "Linha " + codigo,
-            "Sentido Centro", Sentido, paradaId, ordem, posicao, acumulada);
+            "Sentido Centro", Sentido, paradaId, ordem, posicao, acumulada,
+            modal);
 
     [Fact]
     public void CombinarRespeitaOrdemDoSentidoEIgnoraDesembarqueAntesDoEmbarque()
@@ -338,6 +340,169 @@ public sealed class RotaDiretaTests
             embarques, desembarques, LadoA(), invertida));
     }
 
+    private static RotaDiretaService.OpcaoRota Opcao(
+        string assinatura, double tempo, double caminhada = 1000,
+        int trocas = 1, decimal? tarifa = 5m, string codigo = "X") =>
+        new(null, null, assinatura, tempo, caminhada, trocas, tarifa, codigo);
+
+    [Fact]
+    public void SelecaoDiversaNaoDeixaOnibusOnibusExpulsarOutrosModais()
+    {
+        var pool = Enumerable.Range(0, 8)
+            .Select(i => Opcao("onibus+onibus", 10 + i, codigo: $"OO{i}"))
+            .Concat([
+                Opcao("onibus+trem", 40, codigo: "OT"),
+                Opcao("brt+metro", 45, codigo: "BM"),
+                Opcao("trem", 50, trocas: 0, codigo: "T"),
+                Opcao("brt+trem", 55, codigo: "BT")
+            ]).ToArray();
+        var escolhidas = RotaDiretaService.SelecionarDiversas(pool, "tempo", 5);
+        Assert.Equal(5, escolhidas.Count);
+        // Uma de cada assinatura antes da segunda onibus+onibus,
+        // mesmo todas as outras perdendo feio no tempo.
+        Assert.Equal(5, escolhidas.Select(x => x.Assinatura).Distinct().Count());
+        Assert.Contains(escolhidas, x => x.Assinatura == "onibus+trem");
+        Assert.Contains(escolhidas, x => x.Assinatura == "brt+metro");
+        Assert.Equal("OO0", escolhidas[0].LinhaCodigo);
+        // Com vaga sobrando, a segunda do grupo dominante entra.
+        var seis = RotaDiretaService.SelecionarDiversas(pool, "tempo", 6);
+        Assert.Equal(2, seis.Count(x => x.Assinatura == "onibus+onibus"));
+    }
+
+    [Fact]
+    public void OrdenacoesCaminhadaValorETrocasRespeitamOCriterio()
+    {
+        var pool = new[]
+        {
+            Opcao("onibus", 10, caminhada: 2000, trocas: 0, tarifa: 9m, codigo: "A"),
+            Opcao("trem", 30, caminhada: 500, trocas: 0, tarifa: 4.70m, codigo: "B"),
+            Opcao("onibus+trem", 20, caminhada: 1000, trocas: 1, tarifa: null, codigo: "C")
+        };
+        Assert.Equal(["B", "C", "A"], RotaDiretaService
+            .SelecionarDiversas(pool, "caminhada", 10)
+            .Select(x => x.LinhaCodigo).ToArray());
+        // Tarifa desconhecida por ultimo, nunca como zero.
+        Assert.Equal(["B", "A", "C"], RotaDiretaService
+            .SelecionarDiversas(pool, "valor", 10)
+            .Select(x => x.LinhaCodigo).ToArray());
+        // Direta primeiro, desempate pelo tempo.
+        Assert.Equal(["A", "B", "C"], RotaDiretaService
+            .SelecionarDiversas(pool, "trocas", 10)
+            .Select(x => x.LinhaCodigo).ToArray());
+        Assert.Equal(["A", "C", "B"], RotaDiretaService
+            .SelecionarDiversas(pool, "tempo", 10)
+            .Select(x => x.LinhaCodigo).ToArray());
+    }
+
+    [Fact]
+    public void FiltroModalValeParaDiretaEBaldeacao()
+    {
+        var origem = new[] { Parada(ParadaA, "A", -22.90, -43.20, 0) };
+        var destino = new[] { Parada(ParadaB, "B", -22.91, -43.21, 0) };
+        var linhaTrem = Guid.NewGuid();
+        var padraoTrem = Guid.NewGuid();
+        var ocorrencias = new[]
+        {
+            Ocorrencia(ParadaA, 1, 0, 0), Ocorrencia(ParadaB, 2, 1, 3000),
+            Ocorrencia(ParadaA, 1, 0, 0, padrao: padraoTrem,
+                linha: linhaTrem, codigo: "T1", modal: "Trem"),
+            Ocorrencia(ParadaB, 2, 1, 3000, padrao: padraoTrem,
+                linha: linhaTrem, codigo: "T1", modal: "Trem")
+        };
+        var soTrem = RotaDiretaService.Combinar(origem, destino, ocorrencias,
+            new HashSet<string> { "trem" });
+        Assert.Equal("T1", Assert.Single(soTrem).Embarque.LinhaCodigo);
+        Assert.Empty(RotaDiretaService.Combinar(origem, destino, ocorrencias,
+            new HashSet<string> { "brt" }));
+
+        var (embarques, desembarques, _, padraoB, linhaB, paradaTroca, _) =
+            CenarioBaldeacao();
+        var ocorrenciasA = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(paradaTroca, 5, 0.5, 3000), "Troca", -22.91, -43.21)
+        };
+        var ocorrenciasB = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(paradaTroca, 2, 0.2, 1000,
+                    padrao: padraoB, linha: linhaB, codigo: "838"),
+                "Troca", -22.91, -43.21)
+        };
+        Assert.Empty(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"),
+            embarques, desembarques, ocorrenciasA, ocorrenciasB,
+            new HashSet<string> { "trem" }));
+        Assert.Single(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.20, "Casa"), (-22.92, -43.22, "Trabalho"),
+            embarques, desembarques, ocorrenciasA, ocorrenciasB,
+            new HashSet<string> { "onibus" }));
+    }
+
+    [Fact]
+    public void PadroesDoLadoTemCotaPorModalENaoExpulsaTrem()
+    {
+        var paradas = new[] { Parada(ParadaA, "A", -22.90, -43.20, 100) };
+        var ocorrencias = Enumerable.Range(0, 80)
+            .Select(i => Ocorrencia(ParadaA, 1, 0, 0,
+                padrao: Guid.NewGuid(), linha: Guid.NewGuid(),
+                codigo: $"{i:000}"))
+            .Concat(Enumerable.Range(0, 5).Select(i => Ocorrencia(
+                ParadaA, 1, 0, 0, padrao: Guid.NewGuid(),
+                linha: Guid.NewGuid(), codigo: $"T{i}", modal: "Trem")))
+            .ToArray();
+        var padroes = RotaDiretaService.PadroesDoLado(paradas, ocorrencias);
+        Assert.Equal(RotaDiretaService.LimitePadroesBaldeacao, padroes.Count);
+        Assert.Equal(5, padroes.Values.Count(x =>
+            RotaDiretaService.ModalChave(x.Ocorrencia.ModalNome) == "trem"));
+        var soTrem = RotaDiretaService.PadroesDoLado(paradas, ocorrencias,
+            new HashSet<string> { "trem" });
+        Assert.Equal(5, soTrem.Count);
+    }
+
+    [Fact]
+    public void OpcaoDeBaldeacaoMontaAssinaturaCaminhadaETarifa()
+    {
+        var paradaTroca = Guid.NewGuid();
+        var primeira = new RotaDiretaService.PernaCandidata(
+            Ocorrencia(ParadaA, 1, 0, 0), Ocorrencia(paradaTroca, 5, 0.5, 3000),
+            Parada(ParadaA, "A", -22.90, -43.20, 100),
+            Parada(paradaTroca, "Troca", -22.91, -43.21, 0), 3000);
+        var segunda = new RotaDiretaService.PernaCandidata(
+            Ocorrencia(paradaTroca, 2, 0.2, 1000, modal: "Trem"),
+            Ocorrencia(ParadaB, 8, 0.9, 4000, modal: "Trem"),
+            Parada(paradaTroca, "Troca", -22.91, -43.21, 0),
+            Parada(ParadaB, "B", -22.92, -43.22, 200), 3000);
+        var baldeacao = new RotaDiretaService.CandidataBaldeacao(
+            primeira, segunda, 80, 40);
+        var semTarifa = RotaDiretaService.OpcaoDe(baldeacao, 4.70m, null);
+        Assert.Equal("onibus+trem", semTarifa.Assinatura);
+        Assert.Equal(1, semTarifa.Trocas);
+        Assert.Equal(475, semTarifa.CaminhadaMetros);
+        Assert.Null(semTarifa.Tarifa);
+        Assert.Equal(9.40m,
+            RotaDiretaService.OpcaoDe(baldeacao, 4.70m, 4.70m).Tarifa);
+    }
+
+    [Fact]
+    public async Task OpcoesInvalidasSaoRecusadasAntesDeConsultarBanco()
+    {
+        var service = new RotaDiretaService(null!);
+        RotaDiretaRequest Pedido() => new()
+        {
+            Origem = new() { Latitude = -22.9, Longitude = -43.2 },
+            Destino = new() { Latitude = -22.91, Longitude = -43.21 }
+        };
+        var modalRuim = Pedido(); modalRuim.ModaisPermitidos = ["aviao"];
+        var modalVazio = Pedido(); modalVazio.ModaisPermitidos = [];
+        var ordenacaoRuim = Pedido(); ordenacaoRuim.Ordenacao = "preco";
+        var limiteZero = Pedido(); limiteZero.Limite = 0;
+        var limiteAlto = Pedido(); limiteAlto.Limite = 13;
+        foreach (var pedido in new[]
+            { modalRuim, modalVazio, ordenacaoRuim, limiteZero, limiteAlto })
+            await Assert.ThrowsAsync<ArgumentException>(
+                () => service.CalcularAsync(pedido, default));
+    }
 }
 
 public sealed class BuscaLugaresTests

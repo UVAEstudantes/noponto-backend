@@ -24,6 +24,17 @@ public sealed class RotaDiretaRequest
     public LugarRotaRequest? Origem { get; set; }
     public LugarRotaRequest? Destino { get; set; }
     public double? RaioCaminhadaMetros { get; set; }
+    // Modais aceitos nas pernas: onibus, brt, vlt, metro, trem,
+    // barca. Null aceita todos; lista vazia ou chave desconhecida
+    // e erro. A selecao e diversa por assinatura modal, entao
+    // combo como onibus+trem aparece mesmo perdendo no tempo.
+    public string[]? ModaisPermitidos { get; set; }
+    // tempo (padrao), caminhada, valor ou trocas. Valor usa a
+    // tarifa total, com tarifa desconhecida por ultimo; trocas
+    // poe direta primeiro e desempata pelo tempo.
+    public string? Ordenacao { get; set; }
+    // Quantas rotas devolver: padrao 10, teto 12.
+    public int? Limite { get; set; }
 }
 
 public sealed record ParadaRotaResposta(
