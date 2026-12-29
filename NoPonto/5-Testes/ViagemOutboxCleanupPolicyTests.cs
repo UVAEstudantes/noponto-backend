@@ -18,7 +18,7 @@ public sealed class ViagemOutboxCleanupPolicyTests
         Assert.True(options.Valid());
         Assert.Equal(7, options.RetentionDays);
         Assert.Equal(10, options.CleanupMaxBatchesPerRun);
-        Assert.Equal(100, options.CleanupDelayBetweenBatchesMs);
+        Assert.Equal(250, options.CleanupDelayBetweenBatchesMs);
         foreach (var invalid in new[] {
             options.WithValue(x => x.RetentionDays = 0),
             options.WithValue(x => x.CleanupIntervalMinutes = 0),

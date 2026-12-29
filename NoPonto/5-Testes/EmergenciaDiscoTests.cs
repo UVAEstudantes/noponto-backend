@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -11,6 +12,21 @@ namespace NoPonto.Tests;
 
 public sealed class EmergenciaDiscoTests
 {
+    [Fact]
+    public void IoDefaults_ReduceVerboseLogsAndWriteChurn()
+    {
+        var config = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build();
+        Assert.Equal("Warning", config["Logging:LogLevel:Microsoft.EntityFrameworkCore.Database.Command"]);
+        Assert.Equal("Warning", config["Logging:LogLevel:System.Net.Http.HttpClient"]);
+        Assert.Equal(180, new GpsPollingOptions().CheckpointViagemSegundos);
+        var outbox = new ViagemOutboxOptions();
+        Assert.Equal(250, outbox.BatchSize);
+        Assert.Equal(500, outbox.DelayEntreBatchesMs);
+        Assert.Equal(20, outbox.CleanupAdaptiveMaxBatchesPerRun);
+        Assert.Equal(60, outbox.CleanupMaxDurationSeconds);
+        Assert.Equal(300, config.GetValue<int>("SignalRTraffic:SummarySeconds"));
+    }
+
     [Fact]
     public void ShadowDatabasePersistence_DefaultOff_AndOptionsValid()
     {

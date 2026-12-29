@@ -21,7 +21,7 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
         ORDER BY "ProcessadoEmUtc"
         LIMIT 1
         """;
-    internal const int BatchSize = 100;
+    internal const int BatchSize = 250;
     internal static readonly TimeSpan Lease = TimeSpan.FromMinutes(2);
     internal string Consumer { get; } = $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}";
     private DateTimeOffset _nextCleanupUtc = DateTimeOffset.MinValue;
@@ -325,20 +325,20 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
 
 public sealed class ViagemOutboxOptions
 {
-    public int BatchSize { get; set; } = 100;
-    public int DelayEntreBatchesMs { get; set; } = 250;
+    public int BatchSize { get; set; } = 250;
+    public int DelayEntreBatchesMs { get; set; } = 500;
     public int CleanupBatchSize { get; set; } = 1000;
     public int CleanupMaxBatchesPerRun { get; set; } = 10;
     public int CleanupIntervalMinutes { get; set; } = 10;
-    public int CleanupDelayBetweenBatchesMs { get; set; } = 100;
+    public int CleanupDelayBetweenBatchesMs { get; set; } = 250;
     public int RetentionDays { get; set; } = 7;
     // Teto adaptativo: o teto base (10 lotes/10 min = 1,44 milhao/dia) perdia
     // da entrada (~1,47 milhao/dia). Se os lotes saem rapidos, a execucao
     // continua ate o teto adaptativo; lote lento para a extensao na hora,
     // para nao piorar o I/O de um disco saturado.
     public bool CleanupAdaptiveEnabled { get; set; } = true;
-    public int CleanupAdaptiveMaxBatchesPerRun { get; set; } = 60;
-    public int CleanupMaxDurationSeconds { get; set; } = 120;
+    public int CleanupAdaptiveMaxBatchesPerRun { get; set; } = 20;
+    public int CleanupMaxDurationSeconds { get; set; } = 60;
     public int CleanupSlowBatchThresholdMs { get; set; } = 2000;
 
     public bool Valid() => RetentionDays is > 0 and <= 365
