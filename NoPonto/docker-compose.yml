@@ -190,6 +190,9 @@ services:
       GpsSppoCollector__MaxLagRecuperavelSegundos: ${GpsSppoCollector__MaxLagRecuperavelSegundos:-300}
       GpsSppoCollector__IntervaloEntreColetasSegundos: ${GpsSppoCollector__IntervaloEntreColetasSegundos:-10}
       GpsPolling__GrauParalelismoViagemObservada: ${GpsPolling__GrauParalelismoViagemObservada:-20}
+      GpsPolling__MaxTransacoesDuraveisViagem: ${GpsPolling__MaxTransacoesDuraveisViagem:-4}
+      GpsPolling__CommitDelayViagemMicrossegundos: ${GpsPolling__CommitDelayViagemMicrossegundos:-10000}
+      GpsPolling__CommitSiblingsViagem: ${GpsPolling__CommitSiblingsViagem:-2}
       GpsPolling__GrauParalelismoEnriquecimento: ${GpsPolling__GrauParalelismoEnriquecimento}
       GpsPolling__MaxIdadeGpsSegundos: ${GpsPolling__MaxIdadeGpsSegundos}
       GpsPolling__VelocidadeMinimaBearingKmh: ${GpsPolling__VelocidadeMinimaBearingKmh}
