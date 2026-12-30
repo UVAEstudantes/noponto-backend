@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace NoPonto.Migrations
 {
     [DbContext(typeof(TransporteDbContext))]
-    [Migration("20261230133709_RemoveIndicesNaoUsadosHistoricoPassagens")]
+    [Migration("20261230142745_RemoveIndicesNaoUsadosHistoricoPassagens")]
     partial class RemoveIndicesNaoUsadosHistoricoPassagens
     {
         /// <inheritdoc />
@@ -1064,12 +1064,6 @@ namespace NoPonto.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("OcorrenciaParadaPadraoId");
-
-                    b.HasIndex("PadraoVersaoId");
-
-                    b.HasIndex("ParadaId");
-
-                    b.HasIndex("SentidoId");
 
                     b.HasIndex("CodigoLinha", "TimestampPassagem");
 
