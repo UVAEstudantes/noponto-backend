@@ -331,7 +331,19 @@ public sealed class ViagemOutboxOptions
     public int CleanupMaxBatchesPerRun { get; set; } = 10;
     public int CleanupIntervalMinutes { get; set; } = 10;
     public int CleanupDelayBetweenBatchesMs { get; set; } = 250;
-    public int RetentionDays { get; set; } = 7;
+    // Retencao das processadas: 48h. Replay alem disso perde a barreira
+    // de payload da outbox, mas a chave unica de HistoricoPassagens
+    // continua sendo a trava permanente da passagem. Pendente nunca expira
+    // (cleanup so apaga ProcessadoEmUtc < cutoff).
+    // Compatibilidade: RetentionDays e a chave antiga. Sem nenhuma das
+    // duas, vale 48h; so RetentionDays configurado (ambiente congelado)
+    // continua valendo em dias; RetentionHours, se presente, manda.
+    // Por isso o appsettings nao fixa nenhuma das duas: fixar
+    // RetentionHours=48 la esconderia um RetentionDays do ambiente.
+    public int? RetentionHours { get; set; }
+    public int? RetentionDays { get; set; }
+    public int RetentionHoursEffective =>
+        RetentionHours ?? (RetentionDays is { } days ? days * 24 : 48);
     // Teto adaptativo: o teto base (10 lotes/10 min = 1,44 milhao/dia) perdia
     // da entrada (~1,47 milhao/dia). Se os lotes saem rapidos, a execucao
     // continua ate o teto adaptativo; lote lento para a extensao na hora,
@@ -341,7 +353,8 @@ public sealed class ViagemOutboxOptions
     public int CleanupMaxDurationSeconds { get; set; } = 60;
     public int CleanupSlowBatchThresholdMs { get; set; } = 2000;
 
-    public bool Valid() => RetentionDays is > 0 and <= 365
+    public bool Valid() => (RetentionHours is null or (> 0 and <= 8760))
+        && (RetentionDays is null or (> 0 and <= 365))
         && CleanupIntervalMinutes is > 0 and <= 1440
         && CleanupBatchSize is > 0 and <= 10_000
         && CleanupMaxBatchesPerRun is > 0 and <= 100

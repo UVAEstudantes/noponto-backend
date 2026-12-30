@@ -25,6 +25,9 @@ public sealed class EmergenciaDiscoTests
         Assert.Equal(500, outbox.DelayEntreBatchesMs);
         Assert.Equal(20, outbox.CleanupAdaptiveMaxBatchesPerRun);
         Assert.Equal(60, outbox.CleanupMaxDurationSeconds);
+        Assert.Equal(48, outbox.RetentionHoursEffective);
+        Assert.Null(config["ViagemOutbox:RetentionDays"]);
+        Assert.Null(config["ViagemOutbox:RetentionHours"]);
         Assert.Equal(300, config.GetValue<int>("SignalRTraffic:SummarySeconds"));
     }
 

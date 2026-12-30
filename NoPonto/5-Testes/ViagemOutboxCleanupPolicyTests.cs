@@ -16,11 +16,13 @@ public sealed class ViagemOutboxCleanupPolicyTests
     {
         var options = new ViagemOutboxOptions();
         Assert.True(options.Valid());
-        Assert.Equal(7, options.RetentionDays);
+        Assert.Equal(48, options.RetentionHoursEffective);
         Assert.Equal(10, options.CleanupMaxBatchesPerRun);
         Assert.Equal(250, options.CleanupDelayBetweenBatchesMs);
         foreach (var invalid in new[] {
             options.WithValue(x => x.RetentionDays = 0),
+            options.WithValue(x => x.RetentionHours = 0),
+            options.WithValue(x => x.RetentionHours = 8761),
             options.WithValue(x => x.CleanupIntervalMinutes = 0),
             options.WithValue(x => x.CleanupBatchSize = 0),
             options.WithValue(x => x.CleanupMaxBatchesPerRun = 0),
@@ -30,6 +32,16 @@ public sealed class ViagemOutboxCleanupPolicyTests
             options.WithValue(x => x.CleanupMaxBatchesPerRun = 101),
             options.WithValue(x => x.CleanupDelayBetweenBatchesMs = 60_001) })
             Assert.False(invalid.Valid());
+    }
+
+    [Fact]
+    public void RetentionCompat_LegacyDaysStillWork_HoursWin()
+    {
+        Assert.Equal(48, new ViagemOutboxOptions().RetentionHoursEffective);
+        Assert.Equal(168, new ViagemOutboxOptions { RetentionDays = 7 }.RetentionHoursEffective);
+        Assert.Equal(48, new ViagemOutboxOptions
+            { RetentionDays = 7, RetentionHours = 48 }.RetentionHoursEffective);
+        Assert.True(new ViagemOutboxOptions { RetentionDays = 7 }.Valid());
     }
 
     [Theory]
@@ -43,7 +55,7 @@ public sealed class ViagemOutboxCleanupPolicyTests
         var delays = 0;
         var result = await Execute(Options(), (cutoff, size, ct) => {
             var count = Math.Min(size, remaining); remaining -= count; return Task.FromResult(count);
-        }, _ => Task.FromResult<DateTimeOffset?>(remaining > 0 ? Now.AddDays(-8) : Now.AddDays(-6)),
+        }, _ => Task.FromResult<DateTimeOffset?>(remaining > 0 ? Now.AddHours(-49) : Now.AddHours(-47)),
         (delay, ct) => { delays++; return Task.CompletedTask; });
 
         Assert.Equal(deleted, result.Deleted);
@@ -53,17 +65,17 @@ public sealed class ViagemOutboxCleanupPolicyTests
     }
 
     [Fact]
-    public async Task TtlCutoffIsSevenDays_AndBacklogUsesOldestOnly()
+    public async Task TtlCutoffIs48Hours_AndBacklogUsesOldestOnly()
     {
         DateTimeOffset? observedCutoff = null;
         var options = Options();
         var recent = await Execute(options, (cutoff, size, ct) => { observedCutoff = cutoff; return Task.FromResult(0); },
-            _ => Task.FromResult<DateTimeOffset?>(Now.AddDays(-7).AddHours(1)), NoDelay);
-        Assert.Equal(Now.AddDays(-7), observedCutoff);
+            _ => Task.FromResult<DateTimeOffset?>(Now.AddHours(-47)), NoDelay);
+        Assert.Equal(Now.AddHours(-48), observedCutoff);
         Assert.False(recent.RetentionBacklogPresent);
 
         var expired = await Execute(options, (cutoff, size, ct) => Task.FromResult(0),
-            _ => Task.FromResult<DateTimeOffset?>(Now.AddDays(-7).AddTicks(-1)), NoDelay);
+            _ => Task.FromResult<DateTimeOffset?>(Now.AddHours(-48).AddTicks(-1)), NoDelay);
         Assert.True(expired.RetentionBacklogPresent);
 
         var empty = await Execute(options, (cutoff, size, ct) => Task.FromResult(0),
@@ -171,7 +183,7 @@ public sealed class ViagemOutboxCleanupPolicyTests
 
     private static ViagemOutboxOptions Options() => new() {
         CleanupBatchSize = 1000, CleanupMaxBatchesPerRun = 10,
-        CleanupDelayBetweenBatchesMs = 100, RetentionDays = 7,
+        CleanupDelayBetweenBatchesMs = 100,
         CleanupAdaptiveEnabled = false };
 
     private static Task<OutboxCleanupResult> Execute(ViagemOutboxOptions options,
@@ -202,6 +214,7 @@ internal static class ViagemOutboxOptionsTestExtensions
             CleanupBatchSize = source.CleanupBatchSize, CleanupMaxBatchesPerRun = source.CleanupMaxBatchesPerRun,
             CleanupIntervalMinutes = source.CleanupIntervalMinutes,
             CleanupDelayBetweenBatchesMs = source.CleanupDelayBetweenBatchesMs,
+            RetentionHours = source.RetentionHours,
             RetentionDays = source.RetentionDays,
             CleanupAdaptiveEnabled = source.CleanupAdaptiveEnabled,
             CleanupAdaptiveMaxBatchesPerRun = source.CleanupAdaptiveMaxBatchesPerRun,
