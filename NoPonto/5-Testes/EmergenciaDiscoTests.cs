@@ -183,13 +183,57 @@ public sealed class EmergenciaDiscoTests
         {
             DiskOverride = () => (112, 15),
             IoPressureOverride = () => 77.6,
-            DatabaseOverride = _ => Task.FromResult<(double?, IReadOnlyDictionary<string, double>)>(
-                (71, new Dictionary<string, double> { ["OutboxViagens"] = 18 }))
+            DatabaseOverride = _ => Task.FromResult<(
+                double?, IReadOnlyList<MonitoramentoTabelaSnapshot>)>(
+                (71, [new MonitoramentoTabelaSnapshot("OutboxViagens", 18, null)]))
         };
         var snapshot = await worker.RunOnceAsync(default);
         Assert.Same(snapshot, state.Latest);
         Assert.Equal(71, snapshot.BancoGb);
+        Assert.Equal(18, snapshot.TabelasGb["OutboxViagens"]);
+        Assert.Single(snapshot.MaioresTabelas!);
         Assert.Contains(snapshot.Alertas,
             x => x.StartsWith("pressao_io_alta", StringComparison.Ordinal));
+        // Conhecida grande nao gera alerta de tabela.
+        Assert.DoesNotContain(snapshot.Alertas,
+            x => x.StartsWith("tabela_", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void MonitoramentoDisco_TableAlertsCoverUnknownLargeAndGrowing()
+    {
+        var options = new MonitoramentoDiscoOptions();
+        Assert.Equal(10, options.TopTablesCount);
+        Assert.Equal(2, options.TableWarningGb);
+        var alerts = MonitoramentoDiscoPolicy.TableAlerts(options, [
+            new MonitoramentoTabelaSnapshot("OutboxViagens", 18, 5),
+            new MonitoramentoTabelaSnapshot("HistoricoPassagens", 9, 2),
+            new MonitoramentoTabelaSnapshot("TelemetriasVeiculoMl", 3.5, 0.1),
+            new MonitoramentoTabelaSnapshot("PrevisoesEtaV2", 0.5, 1.4),
+            new MonitoramentoTabelaSnapshot("PoiParadas", 0.03, 0),
+        ]);
+        Assert.Contains(alerts, x => x.StartsWith(
+            "tabela_grande:TelemetriasVeiculoMl", StringComparison.Ordinal));
+        Assert.Contains(alerts, x => x.StartsWith(
+            "tabela_crescendo:PrevisoesEtaV2", StringComparison.Ordinal));
+        Assert.DoesNotContain(alerts, x => x.Contains("OutboxViagens"));
+        Assert.DoesNotContain(alerts, x => x.Contains("HistoricoPassagens"));
+        Assert.DoesNotContain(alerts, x => x.Contains("PoiParadas"));
+    }
+
+    [Fact]
+    public void MonitoramentoDisco_TableGrowthComparesPreviousSnapshot()
+    {
+        var previous = new MonitoramentoDiscoSnapshot(
+            new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero),
+            112, 50, 55, null, null, null, 27,
+            new Dictionary<string, double>(), [],
+            [new MonitoramentoTabelaSnapshot("TelemetriasVeiculoMl", 1, null)]);
+        var tables = MonitoramentoDiscoPolicy.TableGrowth(
+            [new MonitoramentoTabelaSnapshot("TelemetriasVeiculoMl", 3, null),
+             new MonitoramentoTabelaSnapshot("NovaTabela", 0.1, null)],
+            previous, previous.GeradoEmUtc.AddDays(1));
+        Assert.Equal(2, tables[0].CrescimentoGbPorDia);
+        Assert.Null(tables[1].CrescimentoGbPorDia);
     }
 }

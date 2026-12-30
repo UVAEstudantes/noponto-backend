@@ -17,6 +17,13 @@ public sealed class MonitoramentoDiscoOptions
     public double DaysToFullWarning { get; set; } = 7;
     public double IoPressureWarningPercent { get; set; } = 50;
     public int AlertCooldownMinutes { get; set; } = 60;
+    // Maiores tabelas do banco na foto. Tabela fora das conhecidas
+    // (outbox/historico, ja vigiadas) acima do limiar ou crescendo
+    // rapido alerta: e assim que uma tabela sem retencao aparece
+    // antes de virar emergencia.
+    public int TopTablesCount { get; set; } = 10;
+    public double TableWarningGb { get; set; } = 2;
+    public double TableGrowthWarningGbPerDay { get; set; } = 1;
 
     public bool Valid() => IntervalMinutes is > 0 and <= 1440
         && !string.IsNullOrWhiteSpace(Path)
@@ -25,8 +32,16 @@ public sealed class MonitoramentoDiscoOptions
         && GrowthWarningGbPerDay > 0
         && DaysToFullWarning > 0
         && IoPressureWarningPercent is > 0 and <= 100
-        && AlertCooldownMinutes is >= 0 and <= 1440;
+        && AlertCooldownMinutes is >= 0 and <= 1440
+        && TopTablesCount is > 0 and <= 50
+        && TableWarningGb > 0
+        && TableGrowthWarningGbPerDay > 0;
 }
+
+public sealed record MonitoramentoTabelaSnapshot(
+    string Nome,
+    double TamanhoGb,
+    double? CrescimentoGbPorDia);
 
 public sealed record MonitoramentoDiscoSnapshot(
     DateTimeOffset GeradoEmUtc,
@@ -38,7 +53,8 @@ public sealed record MonitoramentoDiscoSnapshot(
     double? PressaoIoPercentual,
     double? BancoGb,
     IReadOnlyDictionary<string, double> TabelasGb,
-    IReadOnlyList<string> Alertas);
+    IReadOnlyList<string> Alertas,
+    IReadOnlyList<MonitoramentoTabelaSnapshot>? MaioresTabelas = null);
 
 public sealed class MonitoramentoDiscoState
 {
@@ -79,6 +95,44 @@ internal static class MonitoramentoDiscoPolicy
         return alerts;
     }
 
+    internal static readonly string[] TabelasConhecidas =
+        ["OutboxViagens", "HistoricoPassagens"];
+
+    // Acrescenta crescimento por tabela comparando com a foto anterior.
+    internal static IReadOnlyList<MonitoramentoTabelaSnapshot> TableGrowth(
+        IReadOnlyList<MonitoramentoTabelaSnapshot> tables,
+        MonitoramentoDiscoSnapshot? previous, DateTimeOffset now)
+    {
+        if (previous?.MaioresTabelas is not { Count: > 0 }) return tables;
+        var days = (now - previous.GeradoEmUtc).TotalDays;
+        if (days <= 0) return tables;
+        var before = previous.MaioresTabelas.ToDictionary(x => x.Nome, x => x.TamanhoGb);
+        return tables.Select(table => before.TryGetValue(table.Nome, out var old)
+            ? table with { CrescimentoGbPorDia = (table.TamanhoGb - old) / days }
+            : table).ToList();
+    }
+
+    internal static IReadOnlyList<string> TableAlerts(
+        MonitoramentoDiscoOptions options,
+        IReadOnlyList<MonitoramentoTabelaSnapshot> tables)
+    {
+        var alerts = new List<string>();
+        foreach (var table in tables)
+        {
+            if (TabelasConhecidas.Contains(table.Nome)) continue;
+            if (table.TamanhoGb >= options.TableWarningGb)
+                alerts.Add(
+                    $"tabela_grande:{table.Nome}={table.TamanhoGb:F2}GB " +
+                    $"(limiar {options.TableWarningGb:F1}GB, fora das tabelas conhecidas)");
+            if (table.CrescimentoGbPorDia is { } growth
+                && growth >= options.TableGrowthWarningGbPerDay)
+                alerts.Add(
+                    $"tabela_crescendo:{table.Nome}={table.TamanhoGb:F2}GB " +
+                    $"crescendo {growth:F2} GB/dia");
+        }
+        return alerts;
+    }
+
     internal static double? ParseIoPressureSomeAvg60(string? content)
     {
         if (string.IsNullOrWhiteSpace(content)) return null;
@@ -106,14 +160,12 @@ public sealed class MonitoramentoDiscoWorker(
     MonitoramentoDiscoState state, ILogger<MonitoramentoDiscoWorker> logger)
     : BackgroundService
 {
-    private static readonly string[] TabelasMonitoradas =
-        ["OutboxViagens", "HistoricoPassagens"];
     private readonly Dictionary<string, DateTimeOffset> _lastAlertUtc = new();
 
     internal Func<DateTimeOffset> UtcNow { get; init; } = () => DateTimeOffset.UtcNow;
     internal Func<(double TotalGb, double FreeGb)>? DiskOverride { get; init; }
     internal Func<double?>? IoPressureOverride { get; init; }
-    internal Func<CancellationToken, Task<(double? BancoGb, IReadOnlyDictionary<string, double> TabelasGb)>>?
+    internal Func<CancellationToken, Task<(double? BancoGb, IReadOnlyList<MonitoramentoTabelaSnapshot> Tabelas)>>?
         DatabaseOverride { get; init; }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -142,15 +194,19 @@ public sealed class MonitoramentoDiscoWorker(
         var (totalGb, freeGb) = DiskOverride?.Invoke() ?? ReadDisk();
         var usedPercent = totalGb > 0 ? (totalGb - freeGb) / totalGb * 100 : 0;
         var ioPressure = IoPressureOverride?.Invoke() ?? ReadIoPressure();
-        var (bancoGb, tabelasGb) = DatabaseOverride is not null
+        var (bancoGb, tabelas) = DatabaseOverride is not null
             ? await DatabaseOverride(ct)
             : await ReadDatabaseAsync(ct);
+        tabelas = MonitoramentoDiscoPolicy.TableGrowth(tabelas, state.Latest, now);
         var (growth, daysToFull) = MonitoramentoDiscoPolicy.Growth(state.Latest, now, freeGb);
         var alerts = MonitoramentoDiscoPolicy.Alerts(
-            options, usedPercent, freeGb, growth, daysToFull, ioPressure);
+                options, usedPercent, freeGb, growth, daysToFull, ioPressure)
+            .Concat(MonitoramentoDiscoPolicy.TableAlerts(options, tabelas))
+            .ToList();
+        var tabelasGb = tabelas.ToDictionary(x => x.Nome, x => x.TamanhoGb);
         var snapshot = new MonitoramentoDiscoSnapshot(
             now, totalGb, freeGb, usedPercent, growth, daysToFull, ioPressure,
-            bancoGb, tabelasGb, alerts);
+            bancoGb, tabelasGb, alerts, tabelas);
         state.Record(snapshot);
         LogAlerts(snapshot);
         return snapshot;
@@ -160,7 +216,12 @@ public sealed class MonitoramentoDiscoWorker(
     {
         foreach (var alert in snapshot.Alertas)
         {
-            var key = alert.Split(':')[0];
+            // Alerta de tabela tem cooldown por tabela, nao um para todas.
+            var parts = alert.Split(':');
+            var key = parts[0].StartsWith("tabela_", StringComparison.Ordinal)
+                && parts.Length > 1
+                ? $"{parts[0]}:{parts[1].Split('=')[0]}"
+                : parts[0];
             if (_lastAlertUtc.TryGetValue(key, out var last)
                 && snapshot.GeradoEmUtc - last < TimeSpan.FromMinutes(options.AlertCooldownMinutes))
                 continue;
@@ -203,33 +264,50 @@ public sealed class MonitoramentoDiscoWorker(
         catch { return null; }
     }
 
-    private async Task<(double?, IReadOnlyDictionary<string, double>)> ReadDatabaseAsync(
+    private async Task<(double?, IReadOnlyList<MonitoramentoTabelaSnapshot>)> ReadDatabaseAsync(
         CancellationToken ct)
     {
         try
         {
+            // So metadado (pg_stat_user_tables + pg_total_relation_size),
+            // sem varrer dado. Top-N mais as conhecidas, mesmo fora do top.
             await using var command = source.CreateCommand("""
-                SELECT pg_database_size(current_database()), c.relname,
-                    pg_total_relation_size(c.oid)
-                FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                WHERE n.nspname='public' AND c.relname=ANY(@tabelas)
+                WITH tamanhos AS (
+                    SELECT relname, pg_total_relation_size(relid) AS bytes
+                    FROM pg_stat_user_tables
+                    WHERE schemaname='public'
+                ), maiores AS (
+                    SELECT relname, bytes FROM tamanhos
+                    ORDER BY bytes DESC LIMIT @top
+                )
+                SELECT pg_database_size(current_database()), relname, bytes
+                FROM (
+                    SELECT * FROM maiores
+                    UNION
+                    SELECT relname, bytes FROM tamanhos
+                    WHERE relname=ANY(@conhecidas)
+                ) foto
+                ORDER BY bytes DESC
                 """);
             command.CommandTimeout = 10;
-            command.Parameters.AddWithValue("tabelas", TabelasMonitoradas);
+            command.Parameters.AddWithValue("top", options.TopTablesCount);
+            command.Parameters.AddWithValue(
+                "conhecidas", MonitoramentoDiscoPolicy.TabelasConhecidas);
             double? bancoGb = null;
-            var tables = new Dictionary<string, double>();
+            var tables = new List<MonitoramentoTabelaSnapshot>();
             await using var reader = await command.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
                 bancoGb = reader.GetInt64(0) / 1073741824.0;
-                tables[reader.GetString(1)] = reader.GetInt64(2) / 1073741824.0;
+                tables.Add(new MonitoramentoTabelaSnapshot(
+                    reader.GetString(1), reader.GetInt64(2) / 1073741824.0, null));
             }
             return (bancoGb, tables);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogWarning(ex, "Monitoramento de disco nao leu tamanhos do banco.");
-            return (null, new Dictionary<string, double>());
+            return (null, []);
         }
     }
 }
