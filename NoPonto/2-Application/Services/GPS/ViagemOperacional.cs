@@ -50,6 +50,16 @@ public sealed record DecisaoViagem(ViagemOperacionalState Estado, IReadOnlyList<
 
 internal enum MotivoPersistenciaViagem { Nenhum, Semantica, Checkpoint }
 
+/// <summary>
+/// Breakdown observacional da escrita semântica: qual mudança forçou a
+/// transação durável. Não altera a decisão de persistir, só classifica
+/// para o log de performance. Prioridade: evento &gt; candidato &gt;
+/// integridade &gt; confirmação isolada &gt; estado/cursor &gt; outro
+/// (ex.: decisão de mudança operacional ou proteção forçada no
+/// repositório sem mudança de estado visível aqui).
+/// </summary>
+internal enum MotivoSemanticoViagem { Evento, Candidato, Integridade, Estado, Confirmacao, Outro }
+
 internal static class PersistenciaViagemOperacional
 {
     internal static MotivoPersistenciaViagem DevePersistirDuravelmente(
@@ -68,13 +78,31 @@ internal static class PersistenciaViagemOperacional
         return MotivoPersistenciaViagem.Nenhum;
     }
 
-    private static bool MudouSemanticamente(ViagemOperacionalState anterior, ViagemOperacionalState atual) =>
+    internal static MotivoSemanticoViagem ClassificarSemantico(
+        ViagemOperacionalState? anterior, ViagemOperacionalState atual,
+        IReadOnlyList<EventoViagem> eventos)
+    {
+        if (eventos.Count != 0) return MotivoSemanticoViagem.Evento;
+        if (anterior is null) return MotivoSemanticoViagem.Outro;
+        if (anterior.Candidato != atual.Candidato) return MotivoSemanticoViagem.Candidato;
+        if (anterior.Integridade != atual.Integridade) return MotivoSemanticoViagem.Integridade;
+        // Confirmação só conta isolada: se estado/cursor também mudou, o
+        // motivo dominante é estado, não a confirmação intermediária.
+        if (anterior.ConfirmacoesPosTerminal != atual.ConfirmacoesPosTerminal
+            && !MudouEstadoOuCursor(anterior, atual))
+            return MotivoSemanticoViagem.Confirmacao;
+        if (MudouEstadoOuCursor(anterior, atual)
+            || anterior.ConfirmacoesPosTerminal != atual.ConfirmacoesPosTerminal)
+            return MotivoSemanticoViagem.Estado;
+        return MotivoSemanticoViagem.Outro;
+    }
+
+    private static bool MudouEstadoOuCursor(ViagemOperacionalState anterior, ViagemOperacionalState atual) =>
         anterior.Observada.ViagemId != atual.Observada.ViagemId
         || anterior.Observada.PadraoVersaoId != atual.Observada.PadraoVersaoId
         || anterior.Observada.UltimaOcorrenciaParadaPadraoId != atual.Observada.UltimaOcorrenciaParadaPadraoId
         || anterior.Observada.UltimaParadaOrdem != atual.Observada.UltimaParadaOrdem
         || anterior.Observada.PadraoOperacionalId != atual.Observada.PadraoOperacionalId
-        || anterior.Observada.PadraoVersaoId != atual.Observada.PadraoVersaoId
         || anterior.Observada.OcorrenciaCursorId != atual.Observada.OcorrenciaCursorId
         || anterior.Observada.OrdemCursor != atual.Observada.OrdemCursor
         || anterior.Observada.Volta != atual.Observada.Volta
@@ -83,8 +111,13 @@ internal static class PersistenciaViagemOperacional
         || anterior.LinhaId != atual.LinhaId
         || anterior.SentidoId != atual.SentidoId
         || anterior.Estado != atual.Estado
+        || anterior.TimestampFim != atual.TimestampFim;
+
+    // Mesma lista de campos da classificação acima: uma fonte só para
+    // decisão e breakdown não divergirem.
+    private static bool MudouSemanticamente(ViagemOperacionalState anterior, ViagemOperacionalState atual) =>
+        MudouEstadoOuCursor(anterior, atual)
         || anterior.ConfirmacoesPosTerminal != atual.ConfirmacoesPosTerminal
-        || anterior.TimestampFim != atual.TimestampFim
         || anterior.Candidato != atual.Candidato
         || anterior.Integridade != atual.Integridade;
 }

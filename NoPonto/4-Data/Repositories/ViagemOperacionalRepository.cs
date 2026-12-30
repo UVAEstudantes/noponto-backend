@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -342,13 +343,20 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
 
             EstadoDuravel? durable;
             long nextVersion;
+            // Breakdown observacional: espera na fila do semáforo separada
+            // da duração segurando o semáforo (transação + fsync).
+            var esperaInicio = Stopwatch.GetTimestamp();
             await _transacoesDuraveis.WaitAsync(ct);
+            GpsCommitPerformanceContext.Current?.RegistrarViagemSemaforoEspera(
+                Stopwatch.GetElapsedTime(esperaInicio));
+            var transacaoInicio = Stopwatch.GetTimestamp();
             try
             {
             await using var transaction = await connection.BeginTransactionAsync(
                 System.Data.IsolationLevel.ReadCommitted, ct);
             GpsCommitPerformanceContext.Current?.RegistrarViagemTransacao();
-            await ConfigurarGroupCommitAsync(connection, transaction, ct);
+            GpsCommitPerformanceContext.Current?.RegistrarViagemCommitDelay(
+                await ConfigurarGroupCommitAsync(connection, transaction, ct));
             // Lock por veiculo cobre inclusive a primeira insercao, sem lock global.
             await using (var advisory = new NpgsqlCommand(
                 "SELECT pg_advisory_xact_lock(hashtextextended(@ordem, 0))", connection, transaction))
@@ -384,6 +392,8 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
             }
             finally
             {
+                GpsCommitPerformanceContext.Current?.RegistrarViagemTransacaoDuracao(
+                    Stopwatch.GetElapsedTime(transacaoInicio));
                 _transacoesDuraveis.Release();
             }
             GpsCommitPerformanceContext.DiagnosticCurrent?.RegistrarEventosCommit(decision.Eventos);
@@ -397,7 +407,11 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                     gps.Ordem,previous.Observada.ViagemId,decision.Estado.Observada.ViagemId,decision.Estado.Observada.Volta);
             var checkpointUtc = UtcNow();
             GpsCommitPerformanceContext.Current?.RegistrarViagemDurableWrite(
-                motivo == MotivoPersistenciaViagem.Checkpoint, decision.Eventos.Count);
+                motivo == MotivoPersistenciaViagem.Checkpoint, decision.Eventos.Count,
+                motivo == MotivoPersistenciaViagem.Semantica
+                    ? PersistenciaViagemOperacional.ClassificarSemantico(
+                        previous, decision.Estado, decision.Eventos)
+                    : null);
             if (BeforeDurableProjectionAsync is not null)
                 await BeforeDurableProjectionAsync();
             await ProjetarRedisAsync(gps.Ordem, decision.Estado, decision.Eventos,
@@ -517,11 +531,11 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
     // COMMITs compartilharem o mesmo fsync. commit_delay exige privilégio
     // SET/superuser; sem ele, savepoint desfaz só a tentativa e a transação
     // segue normal, nunca falha por causa do ajuste.
-    private async Task ConfigurarGroupCommitAsync(NpgsqlConnection connection,
+    private async Task<EstadoCommitDelayViagem> ConfigurarGroupCommitAsync(NpgsqlConnection connection,
         NpgsqlTransaction transaction, CancellationToken ct)
     {
         var delay = GroupCommitViagemPolicy.CommitDelayMicrossegundos(options.Value);
-        if (delay <= 0) return;
+        if (delay <= 0) return EstadoCommitDelayViagem.DesligadoConfig;
         await using (var savepoint = new NpgsqlCommand(
             "SAVEPOINT group_commit_viagem", connection, transaction))
             await savepoint.ExecuteNonQueryAsync(ct);
@@ -536,6 +550,7 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
             await using var release = new NpgsqlCommand(
                 "RELEASE SAVEPOINT group_commit_viagem", connection, transaction);
             await release.ExecuteNonQueryAsync(ct);
+            return EstadoCommitDelayViagem.Efetivo;
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InsufficientPrivilege)
         {
@@ -545,6 +560,7 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
             if (Interlocked.Exchange(ref _groupCommitSemPrivilegioAvisado, 1) == 0)
                 logger.LogWarning(
                     "Sem privilegio SET em commit_delay; group commit desligado, transacao duravel segue normal.");
+            return EstadoCommitDelayViagem.SemPrivilegio;
         }
     }
 

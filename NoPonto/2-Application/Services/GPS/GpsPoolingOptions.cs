@@ -28,10 +28,15 @@ public sealed class GpsPollingOptions
     public int    CommitSiblingsViagem            { get; set; } = 2;
     public int    MaxIdadeGpsSegundos             { get; set; } = 300;
     /// <summary>
-    /// Intervalo máximo entre snapshots duráveis da viagem. Valor menor ou igual a zero
-    /// ativa o modo conservador (persiste toda posição elegível).
+    /// Intervalo máximo entre snapshots duráveis não semânticos da viagem.
+    /// 600s: checkpoint é só posição, Redis quente/AOF cobre o recente e
+    /// passagem/identidade persistem na hora pelo caminho semântico; 180s
+    /// gerava transação durável à toa sob I/O saturado. Valor menor ou
+    /// igual a zero ativa o modo conservador (persiste toda posição
+    /// elegível). Ambiente pode sobrescrever via
+    /// GpsPolling__CheckpointViagemSegundos.
     /// </summary>
-    public int    CheckpointViagemSegundos        { get; set; } = 180;
+    public int    CheckpointViagemSegundos        { get; set; } = 600;
     /// <summary>Ativação controlada; ausente/false preserva o fluxo anterior.</summary>
     public bool MudancaOperacionalHabilitada { get; set; } = false;
 

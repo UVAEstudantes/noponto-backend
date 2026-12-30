@@ -880,6 +880,21 @@ public sealed class GpsPollingService : BackgroundService
                 "viagem_skipped_durable_writes={viagem_skipped_durable_writes} " +
                 "viagem_outbox_events={viagem_outbox_events} viagem_transacoes={viagem_transacoes} " +
                 "viagem_advisory_locks={viagem_advisory_locks} " +
+                "viagem_semantico_evento={viagem_semantico_evento} " +
+                "viagem_semantico_candidato={viagem_semantico_candidato} " +
+                "viagem_semantico_integridade={viagem_semantico_integridade} " +
+                "viagem_semantico_estado={viagem_semantico_estado} " +
+                "viagem_semantico_confirmacao={viagem_semantico_confirmacao} " +
+                "viagem_semantico_outro={viagem_semantico_outro} " +
+                "viagem_semaforo_espera_soma_ms={viagem_semaforo_espera_soma_ms:F1} " +
+                "viagem_semaforo_espera_media_ms={viagem_semaforo_espera_media_ms:F1} " +
+                "viagem_semaforo_espera_max_ms={viagem_semaforo_espera_max_ms:F1} " +
+                "viagem_transacao_duracao_soma_ms={viagem_transacao_duracao_soma_ms:F1} " +
+                "viagem_transacao_duracao_media_ms={viagem_transacao_duracao_media_ms:F1} " +
+                "viagem_transacao_duracao_max_ms={viagem_transacao_duracao_max_ms:F1} " +
+                "viagem_commit_delay_efetivo={viagem_commit_delay_efetivo} " +
+                "viagem_commit_delay_sem_privilegio={viagem_commit_delay_sem_privilegio} " +
+                "viagem_commit_delay_desligado_config={viagem_commit_delay_desligado_config} " +
                 "catchup_passagens_total={catchup_passagens_total} " +
                 "catchup_passagens_max_por_observacao={catchup_passagens_max_por_observacao} " +
                 "catchup_gap_ms_max={catchup_gap_ms_max} catchup_gap_gt_180s={catchup_gap_gt_180s} " +
@@ -1008,6 +1023,15 @@ public sealed class GpsPollingService : BackgroundService
                 performance.ViagemCheckpointWrites, performance.ViagemSemanticWrites,
                 performance.ViagemSkippedDurableWrites, performance.ViagemOutboxEvents,
                 performance.ViagemTransacoes, performance.ViagemAdvisoryLocks,
+                performance.ViagemSemanticoEvento, performance.ViagemSemanticoCandidato,
+                performance.ViagemSemanticoIntegridade, performance.ViagemSemanticoEstado,
+                performance.ViagemSemanticoConfirmacao, performance.ViagemSemanticoOutro,
+                performance.ViagemSemaforoEsperaSomaMs, performance.ViagemSemaforoEsperaMediaMs,
+                performance.ViagemSemaforoEsperaMaxMs,
+                performance.ViagemTransacaoDuracaoSomaMs, performance.ViagemTransacaoDuracaoMediaMs,
+                performance.ViagemTransacaoDuracaoMaxMs,
+                performance.ViagemCommitDelayEfetivo, performance.ViagemCommitDelaySemPrivilegio,
+                performance.ViagemCommitDelayDesligadoConfig,
                 performance.CatchupPassagensTotal, performance.CatchupPassagensMaxPorObservacao,
                 performance.CatchupGapMsMax, performance.CatchupGapGt180s,
                 performance.ItineraryChangedOcorrencias,
