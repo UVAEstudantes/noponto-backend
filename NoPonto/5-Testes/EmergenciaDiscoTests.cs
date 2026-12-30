@@ -19,7 +19,8 @@ public sealed class EmergenciaDiscoTests
         var config = new ConfigurationBuilder().AddJsonFile("appsettings.json").Build();
         Assert.Equal("Warning", config["Logging:LogLevel:Microsoft.EntityFrameworkCore.Database.Command"]);
         Assert.Equal("Warning", config["Logging:LogLevel:System.Net.Http.HttpClient"]);
-        Assert.Equal(180, new GpsPollingOptions().CheckpointViagemSegundos);
+        Assert.Equal(600, new GpsPollingOptions().CheckpointViagemSegundos);
+        Assert.Equal(600, config.GetValue<int>("GpsPolling:CheckpointViagemSegundos"));
         var outbox = new ViagemOutboxOptions();
         Assert.Equal(250, outbox.BatchSize);
         Assert.Equal(500, outbox.DelayEntreBatchesMs);
@@ -63,6 +64,79 @@ public sealed class EmergenciaDiscoTests
             new GpsPollingOptions { MaxTransacoesDuraveisViagem = 0 }));
         Assert.Equal(0, GroupCommitViagemPolicy.CommitDelayMicrossegundos(
             new GpsPollingOptions { CommitDelayViagemMicrossegundos = -1 }));
+    }
+
+    [Fact]
+    public void MotivoSemantico_ClassificaBreakdownSemMudarDecisao()
+    {
+        var agora = DateTimeOffset.UtcNow;
+        var observada = new ViagemObservadaState(Guid.NewGuid(), "A1", Guid.NewGuid(),
+            agora, agora, 0.5);
+        var anterior = new ViagemOperacionalState(observada, "884", Guid.NewGuid(), Guid.NewGuid());
+        var evento = new EventoViagem("e1", "PassagemParada", observada.ViagemId, "A1",
+            "884", anterior.SentidoId, observada.PadraoVersaoId, agora);
+
+        Assert.Equal(MotivoSemanticoViagem.Evento,
+            PersistenciaViagemOperacional.ClassificarSemantico(anterior, anterior, [evento]));
+        Assert.Equal(MotivoSemanticoViagem.Candidato,
+            PersistenciaViagemOperacional.ClassificarSemantico(anterior,
+                anterior with { Candidato = new CandidatoViagem(observada.PadraoVersaoId,
+                    anterior.SentidoId, anterior.LinhaId, agora, 0.1) }, []));
+        Assert.Equal(MotivoSemanticoViagem.Confirmacao,
+            PersistenciaViagemOperacional.ClassificarSemantico(anterior,
+                anterior with { ConfirmacoesPosTerminal = 1 }, []));
+        // Confirmação junto de mudança de estado conta como estado.
+        Assert.Equal(MotivoSemanticoViagem.Estado,
+            PersistenciaViagemOperacional.ClassificarSemantico(anterior,
+                anterior with { ConfirmacoesPosTerminal = 1, Estado = EstadoViagem.PossivelFim }, []));
+        Assert.Equal(MotivoSemanticoViagem.Estado,
+            PersistenciaViagemOperacional.ClassificarSemantico(anterior,
+                anterior with { Estado = EstadoViagem.Finalizada, TimestampFim = agora }, []));
+        Assert.Equal(MotivoSemanticoViagem.Outro,
+            PersistenciaViagemOperacional.ClassificarSemantico(anterior, anterior, []));
+        Assert.Equal(MotivoSemanticoViagem.Outro,
+            PersistenciaViagemOperacional.ClassificarSemantico(null, anterior, []));
+
+        // Decisão inalterada: sem mudança semântica e checkpoint vencido
+        // continua Checkpoint; confirmação isolada continua Semantica.
+        Assert.Equal(MotivoPersistenciaViagem.Checkpoint,
+            PersistenciaViagemOperacional.DevePersistirDuravelmente(anterior, anterior,
+                [], agora.AddSeconds(-601), agora, TimeSpan.FromSeconds(600)));
+        Assert.Equal(MotivoPersistenciaViagem.Nenhum,
+            PersistenciaViagemOperacional.DevePersistirDuravelmente(anterior, anterior,
+                [], agora.AddSeconds(-599), agora, TimeSpan.FromSeconds(600)));
+        Assert.Equal(MotivoPersistenciaViagem.Semantica,
+            PersistenciaViagemOperacional.DevePersistirDuravelmente(anterior,
+                anterior with { ConfirmacoesPosTerminal = 1 },
+                [], agora, agora, TimeSpan.FromSeconds(600)));
+    }
+
+    [Fact]
+    public void Performance_RegistraBreakdownCommit()
+    {
+        var performance = new GpsCicloPerformance(DateTimeOffset.UtcNow, 15_000);
+        performance.RegistrarViagemDurableWrite(false, 2, MotivoSemanticoViagem.Evento);
+        performance.RegistrarViagemDurableWrite(false, 0, MotivoSemanticoViagem.Confirmacao);
+        performance.RegistrarViagemDurableWrite(true, 0);
+        performance.RegistrarViagemSemaforoEspera(TimeSpan.FromMilliseconds(100));
+        performance.RegistrarViagemSemaforoEspera(TimeSpan.FromMilliseconds(300));
+        performance.RegistrarViagemTransacaoDuracao(TimeSpan.FromMilliseconds(50));
+        performance.RegistrarViagemCommitDelay(EstadoCommitDelayViagem.Efetivo);
+        performance.RegistrarViagemCommitDelay(EstadoCommitDelayViagem.SemPrivilegio);
+        performance.RegistrarViagemCommitDelay(EstadoCommitDelayViagem.DesligadoConfig);
+
+        Assert.Equal(2, performance.ViagemSemanticWrites);
+        Assert.Equal(1, performance.ViagemCheckpointWrites);
+        Assert.Equal(1, performance.ViagemSemanticoEvento);
+        Assert.Equal(1, performance.ViagemSemanticoConfirmacao);
+        Assert.Equal(0, performance.ViagemSemanticoOutro);
+        Assert.Equal(400, performance.ViagemSemaforoEsperaSomaMs);
+        Assert.Equal(200, performance.ViagemSemaforoEsperaMediaMs);
+        Assert.Equal(300, performance.ViagemSemaforoEsperaMaxMs);
+        Assert.Equal(50, performance.ViagemTransacaoDuracaoMediaMs);
+        Assert.Equal(1, performance.ViagemCommitDelayEfetivo);
+        Assert.Equal(1, performance.ViagemCommitDelaySemPrivilegio);
+        Assert.Equal(1, performance.ViagemCommitDelayDesligadoConfig);
     }
 
     [Fact]
