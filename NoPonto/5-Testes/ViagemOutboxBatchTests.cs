@@ -233,8 +233,8 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
         var expired = "cleanup-expired-" + Guid.NewGuid().ToString("N");
         var ids = new[] { pending, recent, expired };
         await InsertOutboxForCleanup(pending, null);
-        await InsertOutboxForCleanup(recent, DateTimeOffset.UtcNow.AddDays(-7).AddHours(1));
-        await InsertOutboxForCleanup(expired, DateTimeOffset.UtcNow.AddDays(-8));
+        await InsertOutboxForCleanup(recent, DateTimeOffset.UtcNow.AddHours(-47));
+        await InsertOutboxForCleanup(expired, DateTimeOffset.UtcNow.AddHours(-49));
 
         var removed = await Worker(cleanupBatchSize: 10, cleanupMaxBatches: 1)
             .LimparProcessadosAsync(default);
@@ -251,7 +251,7 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
     {
         var ids = Enumerable.Range(0, 3)
             .Select(_ => "cleanup-limit-" + Guid.NewGuid().ToString("N")).ToArray();
-        foreach (var id in ids) await InsertOutboxForCleanup(id, DateTimeOffset.UtcNow.AddDays(-8));
+        foreach (var id in ids) await InsertOutboxForCleanup(id, DateTimeOffset.UtcNow.AddHours(-49));
 
         var removed = await Worker(cleanupBatchSize: 2, cleanupMaxBatches: 1)
             .LimparProcessadosAsync(default);
@@ -266,7 +266,7 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
     {
         var ids = Enumerable.Range(0, 5)
             .Select(_ => "cleanup-drain-" + Guid.NewGuid().ToString("N")).ToArray();
-        foreach (var id in ids) await InsertOutboxForCleanup(id, DateTimeOffset.UtcNow.AddDays(-8));
+        foreach (var id in ids) await InsertOutboxForCleanup(id, DateTimeOffset.UtcNow.AddHours(-49));
         var worker = Worker(cleanupBatchSize: 2, cleanupMaxBatches: 2);
 
         Assert.Equal(4, (await worker.LimparProcessadosAsync(default)).Deleted);

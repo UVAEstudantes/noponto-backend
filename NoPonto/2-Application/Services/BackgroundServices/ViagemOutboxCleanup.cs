@@ -53,7 +53,7 @@ internal static class ViagemOutboxCleanupPolicy
         CancellationToken ct)
     {
         var started = Stopwatch.GetTimestamp();
-        var cutoff = now.AddDays(-options.RetentionDays);
+        var cutoff = now.AddHours(-options.RetentionHoursEffective);
         var deleted = 0;
         var batches = 0;
         var lastBatch = 0;
