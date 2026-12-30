@@ -130,26 +130,15 @@ public class TransporteDbContext : DbContext
 
         NoPonto.Data.Tarifas.TarifasModelConfiguration.Configure(modelBuilder);
 
-        // Índices para consultas de ML e diagnóstico
-        modelBuilder.Entity<HistoricoPassagem>()
-            .HasIndex(h => new { h.CodigoLinha, h.PadraoVersaoId, h.TimestampGps });
-
-        modelBuilder.Entity<HistoricoPassagem>()
-            .HasIndex(h => new { h.Ordem, h.TimestampGps });
-
-        modelBuilder.Entity<HistoricoPassagem>()
-            .HasIndex(h => new { h.ParadaId, h.TimestampGps });
-
-        // TimestampGps como índice para range queries (consultas por período)
-        modelBuilder.Entity<HistoricoPassagem>()
-            .HasIndex(h => h.TimestampGps);
+        // Medição em produção (2026-12-30): heap de 5 GB e 13 GB de
+        // índices, com stats nunca resetadas. Só o único abaixo tinha
+        // scans; os demais índices compostos de ML/diagnóstico somavam
+        // ~9,3 GB com 0 scans e custavam escrita a cada passagem. Ficam
+        // o único (trava da passagem), linha+timestamp (adm/ML) e os
+        // índices simples de FK que o EF mantém por convenção.
         modelBuilder.Entity<HistoricoPassagem>()
             .HasIndex(h => new { h.ViagemId, h.OcorrenciaParadaPadraoId, h.Volta })
             .IsUnique().HasFilter("\"ViagemId\" IS NOT NULL AND \"OcorrenciaParadaPadraoId\" IS NOT NULL AND \"Volta\" IS NOT NULL");
-        modelBuilder.Entity<HistoricoPassagem>().HasIndex(h => new { h.ViagemId, h.TimestampPassagem });
-        modelBuilder.Entity<HistoricoPassagem>().HasIndex(h => new { h.SentidoId, h.TimestampPassagem });
-        modelBuilder.Entity<HistoricoPassagem>().HasIndex(h => new { h.PadraoVersaoId, h.TimestampPassagem });
-        modelBuilder.Entity<HistoricoPassagem>().HasIndex(h => new { h.Ordem, h.TimestampPassagem });
         modelBuilder.Entity<HistoricoPassagem>().HasIndex(h => new { h.CodigoLinha, h.TimestampPassagem });
         modelBuilder.Entity<HistoricoPassagem>().HasOne(h => h.Sentido).WithMany()
             .HasForeignKey(h => h.SentidoId).OnDelete(DeleteBehavior.Restrict);
