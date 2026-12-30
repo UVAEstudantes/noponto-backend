@@ -880,7 +880,6 @@ namespace NoPonto.Migrations
                         });
                 });
 
-
             modelBuilder.Entity("NoPonto.Domain.Entities.FonteEstrutural", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1063,23 +1062,13 @@ namespace NoPonto.Migrations
 
                     b.HasIndex("OcorrenciaParadaPadraoId");
 
-                    b.HasIndex("TimestampGps");
+                    b.HasIndex("PadraoVersaoId");
+
+                    b.HasIndex("ParadaId");
+
+                    b.HasIndex("SentidoId");
 
                     b.HasIndex("CodigoLinha", "TimestampPassagem");
-
-                    b.HasIndex("Ordem", "TimestampGps");
-
-                    b.HasIndex("Ordem", "TimestampPassagem");
-
-                    b.HasIndex("PadraoVersaoId", "TimestampPassagem");
-
-                    b.HasIndex("ParadaId", "TimestampGps");
-
-                    b.HasIndex("SentidoId", "TimestampPassagem");
-
-                    b.HasIndex("ViagemId", "TimestampPassagem");
-
-                    b.HasIndex("CodigoLinha", "PadraoVersaoId", "TimestampGps");
 
                     b.HasIndex("ViagemId", "OcorrenciaParadaPadraoId", "Volta")
                         .IsUnique()
