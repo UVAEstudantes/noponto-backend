@@ -11,6 +11,14 @@ internal enum ResultadoRequisicaoEta
 }
 
 /// <summary>
+/// Resultado da tentativa de ligar o group commit numa transação durável.
+/// Efetivo = SET LOCAL de commit_delay aceito (o Postgres ainda pode não
+/// aplicar o delay sem siblings suficientes); SemPrivilegio = SET negado
+/// e transação seguiu normal; DesligadoConfig = delay configurado &lt;= 0.
+/// </summary>
+internal enum EstadoCommitDelayViagem { Efetivo, SemPrivilegio, DesligadoConfig }
+
+/// <summary>
 /// Agregador observacional de baixo custo, criado uma vez por ciclo GPS.
 /// Tempos acumulados por operação podem superar o tempo de parede quando há concorrência.
 /// </summary>
@@ -149,6 +157,21 @@ internal sealed partial class GpsCicloPerformance(DateTimeOffset inicio, long in
     private int _viagemOutboxEvents;
     private int _viagemTransacoes;
     private int _viagemAdvisoryLocks;
+    private int _viagemSemanticoEvento;
+    private int _viagemSemanticoCandidato;
+    private int _viagemSemanticoIntegridade;
+    private int _viagemSemanticoEstado;
+    private int _viagemSemanticoConfirmacao;
+    private int _viagemSemanticoOutro;
+    private long _viagemSemaforoEsperaTicks;
+    private long _viagemSemaforoEsperaMaxTicks;
+    private int _viagemSemaforoEsperas;
+    private long _viagemTransacaoDuracaoTicks;
+    private long _viagemTransacaoDuracaoMaxTicks;
+    private int _viagemTransacaoDuracoes;
+    private int _viagemCommitDelayEfetivo;
+    private int _viagemCommitDelaySemPrivilegio;
+    private int _viagemCommitDelayDesligadoConfig;
     private int _viagemRedisProjectionPreservedNewer;
     private int _catchupPassagensTotal;
     private int _catchupPassagensMaxPorObservacao;
@@ -368,6 +391,30 @@ internal sealed partial class GpsCicloPerformance(DateTimeOffset inicio, long in
     public int ViagemOutboxEvents => Volatile.Read(ref _viagemOutboxEvents);
     public int ViagemTransacoes => Volatile.Read(ref _viagemTransacoes);
     public int ViagemAdvisoryLocks => Volatile.Read(ref _viagemAdvisoryLocks);
+    public int ViagemSemanticoEvento => Volatile.Read(ref _viagemSemanticoEvento);
+    public int ViagemSemanticoCandidato => Volatile.Read(ref _viagemSemanticoCandidato);
+    public int ViagemSemanticoIntegridade => Volatile.Read(ref _viagemSemanticoIntegridade);
+    public int ViagemSemanticoEstado => Volatile.Read(ref _viagemSemanticoEstado);
+    public int ViagemSemanticoConfirmacao => Volatile.Read(ref _viagemSemanticoConfirmacao);
+    public int ViagemSemanticoOutro => Volatile.Read(ref _viagemSemanticoOutro);
+    // Somas de tempos individuais sob concorrência, não wall-clock: espera
+    // no semáforo de transações vs duração segurando o semáforo separa
+    // fila de fsync/transação lenta dentro do commit_viagem_etapa.
+    public double ViagemSemaforoEsperaSomaMs =>
+        TimeSpan.FromTicks(Volatile.Read(ref _viagemSemaforoEsperaTicks)).TotalMilliseconds;
+    public double ViagemSemaforoEsperaMediaMs => Volatile.Read(ref _viagemSemaforoEsperas) == 0
+        ? 0 : ViagemSemaforoEsperaSomaMs / Volatile.Read(ref _viagemSemaforoEsperas);
+    public double ViagemSemaforoEsperaMaxMs =>
+        TimeSpan.FromTicks(Volatile.Read(ref _viagemSemaforoEsperaMaxTicks)).TotalMilliseconds;
+    public double ViagemTransacaoDuracaoSomaMs =>
+        TimeSpan.FromTicks(Volatile.Read(ref _viagemTransacaoDuracaoTicks)).TotalMilliseconds;
+    public double ViagemTransacaoDuracaoMediaMs => Volatile.Read(ref _viagemTransacaoDuracoes) == 0
+        ? 0 : ViagemTransacaoDuracaoSomaMs / Volatile.Read(ref _viagemTransacaoDuracoes);
+    public double ViagemTransacaoDuracaoMaxMs =>
+        TimeSpan.FromTicks(Volatile.Read(ref _viagemTransacaoDuracaoMaxTicks)).TotalMilliseconds;
+    public int ViagemCommitDelayEfetivo => Volatile.Read(ref _viagemCommitDelayEfetivo);
+    public int ViagemCommitDelaySemPrivilegio => Volatile.Read(ref _viagemCommitDelaySemPrivilegio);
+    public int ViagemCommitDelayDesligadoConfig => Volatile.Read(ref _viagemCommitDelayDesligadoConfig);
     public int ViagemRedisProjectionPreservedNewer =>
         Volatile.Read(ref _viagemRedisProjectionPreservedNewer);
     public int CatchupPassagensTotal => Volatile.Read(ref _catchupPassagensTotal);
@@ -725,11 +772,44 @@ internal sealed partial class GpsCicloPerformance(DateTimeOffset inicio, long in
         RegistrarMaximo(ref _catchupGapMsMax, Math.Max(0, (long)gap.TotalMilliseconds));
         if (gap > TimeSpan.FromSeconds(180)) Interlocked.Increment(ref _catchupGapGt180s);
     }
-    public void RegistrarViagemDurableWrite(bool checkpoint, int eventos)
+    public void RegistrarViagemDurableWrite(bool checkpoint, int eventos,
+        MotivoSemanticoViagem? motivoSemantico = null)
     {
         Interlocked.Increment(ref _viagemDurableWrites);
         Interlocked.Increment(ref checkpoint ? ref _viagemCheckpointWrites : ref _viagemSemanticWrites);
         Interlocked.Add(ref _viagemOutboxEvents, eventos);
+        if (checkpoint || motivoSemantico is null) return;
+        switch (motivoSemantico.Value)
+        {
+            case MotivoSemanticoViagem.Evento: Interlocked.Increment(ref _viagemSemanticoEvento); break;
+            case MotivoSemanticoViagem.Candidato: Interlocked.Increment(ref _viagemSemanticoCandidato); break;
+            case MotivoSemanticoViagem.Integridade: Interlocked.Increment(ref _viagemSemanticoIntegridade); break;
+            case MotivoSemanticoViagem.Estado: Interlocked.Increment(ref _viagemSemanticoEstado); break;
+            case MotivoSemanticoViagem.Confirmacao: Interlocked.Increment(ref _viagemSemanticoConfirmacao); break;
+            default: Interlocked.Increment(ref _viagemSemanticoOutro); break;
+        }
+    }
+
+    public void RegistrarViagemSemaforoEspera(TimeSpan duracao)
+    {
+        Interlocked.Increment(ref _viagemSemaforoEsperas);
+        RegistrarDuracao(ref _viagemSemaforoEsperaTicks, ref _viagemSemaforoEsperaMaxTicks, duracao);
+    }
+
+    public void RegistrarViagemTransacaoDuracao(TimeSpan duracao)
+    {
+        Interlocked.Increment(ref _viagemTransacaoDuracoes);
+        RegistrarDuracao(ref _viagemTransacaoDuracaoTicks, ref _viagemTransacaoDuracaoMaxTicks, duracao);
+    }
+
+    public void RegistrarViagemCommitDelay(EstadoCommitDelayViagem estado)
+    {
+        switch (estado)
+        {
+            case EstadoCommitDelayViagem.Efetivo: Interlocked.Increment(ref _viagemCommitDelayEfetivo); break;
+            case EstadoCommitDelayViagem.SemPrivilegio: Interlocked.Increment(ref _viagemCommitDelaySemPrivilegio); break;
+            default: Interlocked.Increment(ref _viagemCommitDelayDesligadoConfig); break;
+        }
     }
 
     private static void RegistrarDuracao(ref long acumulado, ref long maximo, TimeSpan duracao)
