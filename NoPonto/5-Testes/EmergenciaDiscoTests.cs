@@ -23,8 +23,15 @@ public sealed class EmergenciaDiscoTests
         var outbox = new ViagemOutboxOptions();
         Assert.Equal(250, outbox.BatchSize);
         Assert.Equal(500, outbox.DelayEntreBatchesMs);
-        Assert.Equal(20, outbox.CleanupAdaptiveMaxBatchesPerRun);
-        Assert.Equal(60, outbox.CleanupMaxDurationSeconds);
+        Assert.Equal(2500, outbox.CleanupBatchSize);
+        Assert.Equal(2500, config.GetValue<int>("ViagemOutbox:CleanupBatchSize"));
+        Assert.Equal(100, outbox.CleanupDelayBetweenBatchesMs);
+        Assert.Equal(24, outbox.CleanupAdaptiveMaxBatchesPerRun);
+        Assert.Equal(24, config.GetValue<int>("ViagemOutbox:CleanupAdaptiveMaxBatchesPerRun"));
+        Assert.Equal(45, outbox.CleanupMaxDurationSeconds);
+        Assert.Equal(6000, outbox.CleanupSlowBatchThresholdMs);
+        Assert.Equal(20, outbox.CleanupSaturatedIntervalSeconds);
+        Assert.Equal(20, config.GetValue<int>("ViagemOutbox:CleanupSaturatedIntervalSeconds"));
         Assert.Equal(48, outbox.RetentionHoursEffective);
         Assert.Null(config["ViagemOutbox:RetentionDays"]);
         Assert.Null(config["ViagemOutbox:RetentionHours"]);

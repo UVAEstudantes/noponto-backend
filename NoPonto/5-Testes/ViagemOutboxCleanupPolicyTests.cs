@@ -18,7 +18,12 @@ public sealed class ViagemOutboxCleanupPolicyTests
         Assert.True(options.Valid());
         Assert.Equal(48, options.RetentionHoursEffective);
         Assert.Equal(10, options.CleanupMaxBatchesPerRun);
-        Assert.Equal(250, options.CleanupDelayBetweenBatchesMs);
+        Assert.Equal(2500, options.CleanupBatchSize);
+        Assert.Equal(100, options.CleanupDelayBetweenBatchesMs);
+        Assert.Equal(24, options.CleanupAdaptiveMaxBatchesPerRun);
+        Assert.Equal(45, options.CleanupMaxDurationSeconds);
+        Assert.Equal(6000, options.CleanupSlowBatchThresholdMs);
+        Assert.Equal(20, options.CleanupSaturatedIntervalSeconds);
         foreach (var invalid in new[] {
             options.WithValue(x => x.RetentionDays = 0),
             options.WithValue(x => x.RetentionHours = 0),
@@ -30,7 +35,9 @@ public sealed class ViagemOutboxCleanupPolicyTests
             options.WithValue(x => x.RetentionDays = 366),
             options.WithValue(x => x.CleanupBatchSize = 10_001),
             options.WithValue(x => x.CleanupMaxBatchesPerRun = 101),
-            options.WithValue(x => x.CleanupDelayBetweenBatchesMs = 60_001) })
+            options.WithValue(x => x.CleanupDelayBetweenBatchesMs = 60_001),
+            options.WithValue(x => x.CleanupSaturatedIntervalSeconds = 4),
+            options.WithValue(x => x.CleanupSaturatedIntervalSeconds = 601) })
             Assert.False(invalid.Valid());
     }
 
@@ -219,7 +226,8 @@ internal static class ViagemOutboxOptionsTestExtensions
             CleanupAdaptiveEnabled = source.CleanupAdaptiveEnabled,
             CleanupAdaptiveMaxBatchesPerRun = source.CleanupAdaptiveMaxBatchesPerRun,
             CleanupMaxDurationSeconds = source.CleanupMaxDurationSeconds,
-            CleanupSlowBatchThresholdMs = source.CleanupSlowBatchThresholdMs };
+            CleanupSlowBatchThresholdMs = source.CleanupSlowBatchThresholdMs,
+            CleanupSaturatedIntervalSeconds = source.CleanupSaturatedIntervalSeconds };
         change(value);
         return value;
     }
