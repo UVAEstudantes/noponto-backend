@@ -80,8 +80,9 @@ public sealed partial class GpsPipelineDisposableIntegrationTests
         await worker.ProcessarLoteAsync(claimed, default);
         await worker.ProcessarLoteAsync(claimed, default); // lost ACK / repeated delivery
         await using var command = resources.Db.Source.CreateCommand("""
-            SELECT "Payload"::text FROM "EventosViagem" WHERE "Payload"->>'ordem_veiculo'=@id
-            ORDER BY "TimestampEvento","EventId"
+            SELECT "Payload"::text FROM "OutboxViagens"
+            WHERE "Payload"->>'ordem_veiculo'=@id AND "ProcessadoEmUtc" IS NOT NULL
+            ORDER BY "CriadoEmUtc","EventId"
             """);
         command.Parameters.AddWithValue("id", id);
         var events = new List<EventoViagem>();

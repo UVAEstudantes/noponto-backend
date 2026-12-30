@@ -60,10 +60,9 @@ public sealed class EtaDatasetPostgresTests(ViagemOperacionalFixture db):IClassF
             await using var limpeza=db.Source.CreateCommand("""
                 DELETE FROM "TelemetriasVeiculoMl" WHERE "ObservacaoId"=ANY(@ids);
                 DELETE FROM "HistoricoPassagens" WHERE "ViagemId"=@viagem;
-                DELETE FROM "EventosViagem" WHERE "EventId"=@evento;
                 """);
             limpeza.Parameters.AddWithValue("ids",new[]{evento.ObservacaoId,outra.ObservacaoId});
-            limpeza.Parameters.AddWithValue("viagem",viagem);limpeza.Parameters.AddWithValue("evento",passagem.EventId);
+            limpeza.Parameters.AddWithValue("viagem",viagem);
             await limpeza.ExecuteNonQueryAsync();
         }
     }

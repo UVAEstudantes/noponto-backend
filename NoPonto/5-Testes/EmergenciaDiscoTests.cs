@@ -69,13 +69,15 @@ public sealed class EmergenciaDiscoTests
     }
 
     [Fact]
-    public void ShadowPersistenceOff_RegistersNoOpIngressAndNoWorkers()
+    public void ShadowPersistenceDropped_RegistersNoOpIngressAndNoWorkers()
     {
+        // Tabela do shadow dropada: nem com todas as flags ligadas o
+        // pipeline sobe, para nunca inserir numa tabela que nao existe.
         var services = new ServiceCollection();
         services.AddSingleton(new PositionCorrectionShadowPipelineOptions());
         services.AddPositionCorrectionShadowPipeline(
             shadowEnabled: true, retentionEnabled: true,
-            databasePersistenceEnabled: false, tableRetentionEnabled: false);
+            databasePersistenceEnabled: true, tableRetentionEnabled: true);
         using var provider = services.BuildServiceProvider();
         Assert.IsType<NoOpPositionCorrectionShadowIngress>(
             provider.GetRequiredService<IPositionCorrectionShadowIngress>());
@@ -172,7 +174,7 @@ public sealed class EmergenciaDiscoTests
             DiskOverride = () => (112, 15),
             IoPressureOverride = () => 77.6,
             DatabaseOverride = _ => Task.FromResult<(double?, IReadOnlyDictionary<string, double>)>(
-                (71, new Dictionary<string, double> { ["EventosViagem"] = 28 }))
+                (71, new Dictionary<string, double> { ["OutboxViagens"] = 18 }))
         };
         var snapshot = await worker.RunOnceAsync(default);
         Assert.Same(snapshot, state.Latest);

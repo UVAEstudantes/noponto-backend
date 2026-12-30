@@ -30,12 +30,11 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
         Assert.Equal(count, claimed.Count);
         await worker.ProcessarLoteAsync(claimed, default);
 
-        Assert.Equal(count, await Count("EventosViagem", events));
         Assert.Equal(count, await CountHistory(events[0].ViagemId));
         Assert.Equal(count, await CountCompleted(events));
         Assert.Equal(1, worker.Batches);
         Assert.Equal(count, worker.BatchProcessed);
-        Assert.Equal(count, worker.EventosBatchInserts);
+        Assert.Equal(0, worker.EventosBatchInserts);
         Assert.Equal(count, worker.HistoricoBatchInserts);
     }
 
@@ -52,7 +51,6 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
         Assert.Single(second);
         await worker.ProcessarLoteAsync(second, default);
 
-        Assert.Equal(101, await Count("EventosViagem", events));
         Assert.Equal(101, await CountCompleted(events));
         Assert.Equal(2, worker.Batches);
     }
@@ -92,7 +90,6 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
 
         await worker.ProcessarLoteAsync(claimed, default);
 
-        Assert.Equal(0, await Count("EventosViagem", events));
         Assert.Equal(0, await CountCompleted(events));
         Assert.Equal(1, worker.BatchFailures);
         Assert.Equal(0, await CountHistory(events[0].ViagemId));
@@ -117,7 +114,6 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
         var posterior = await worker.ClaimAsync(default);
         Assert.Equal(events.Select(e => e.EventId).Order(), posterior.Select(i => i.EventId).Order());
         await worker.ProcessarLoteAsync(posterior, default);
-        Assert.Equal(events.Length, await Count("EventosViagem", events));
         Assert.Equal(events.Length, await CountCompleted(events));
         Assert.Equal(passagem ? 1 : 0, await CountHistory(events[0].ViagemId));
     }
@@ -130,7 +126,6 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
         await repository.PersistirAsync(evento, default);
         await repository.PersistirAsync(evento, default);
 
-        Assert.Equal(1, await Count("EventosViagem", [evento]));
         Assert.Equal(1, await CountHistory(evento.ViagemId));
     }
 
@@ -165,7 +160,6 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
         Assert.Equal(0, await CountCompleted([conflitante]));
         Assert.Equal(1, await CountAttempts(conflitante.EventId));
         Assert.Equal(1, worker.BatchFailures);
-        Assert.Equal(1, await Count("EventosViagem", [valido]));
         await DeleteOutbox([valido, conflitante]);
     }
 
@@ -212,7 +206,6 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
         }
         stopwatch.Stop();
 
-        Assert.Equal(1000, await Count("EventosViagem", events));
         Assert.Equal(1000, await CountCompleted(events));
         Assert.Equal(10, worker.Batches);
         Assert.Equal(1000, worker.HistoricoBatchInserts);
@@ -418,14 +411,6 @@ public sealed class ViagemOutboxBatchTests(ViagemOperacionalFixture db)
         await using var command = db.Source.CreateCommand(
             "SELECT \"Tentativas\" FROM \"OutboxViagens\" WHERE \"EventId\"=@id");
         command.Parameters.AddWithValue("id", eventId);
-        return Convert.ToInt32(await command.ExecuteScalarAsync());
-    }
-
-    private async Task<int> Count(string table, IReadOnlyList<EventoViagem> events)
-    {
-        await using var command = db.Source.CreateCommand(
-            $"SELECT count(*) FROM \"{table}\" WHERE \"EventId\"=ANY(@ids)");
-        command.Parameters.AddWithValue("ids", events.Select(x => x.EventId).ToArray());
         return Convert.ToInt32(await command.ExecuteScalarAsync());
     }
 

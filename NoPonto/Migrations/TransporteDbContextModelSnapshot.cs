@@ -880,28 +880,6 @@ namespace NoPonto.Migrations
                         });
                 });
 
-            modelBuilder.Entity("NoPonto.Domain.Entities.EventoViagemPersistido", b =>
-                {
-                    b.Property<string>("EventId")
-                        .HasColumnType("text");
-
-                    b.Property<string>("Payload")
-                        .IsRequired()
-                        .HasColumnType("jsonb");
-
-                    b.Property<DateTimeOffset>("TimestampEvento")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("Tipo")
-                        .IsRequired()
-                        .HasColumnType("text");
-
-                    b.HasKey("EventId");
-
-                    b.HasIndex("TimestampEvento");
-
-                    b.ToTable("EventosViagem");
-                });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.FonteEstrutural", b =>
                 {
@@ -1993,135 +1971,6 @@ namespace NoPonto.Migrations
                     b.HasIndex("VeiculoId");
 
                     b.ToTable("PosicoesVeiculo");
-                });
-
-            modelBuilder.Entity("NoPonto.Domain.Entities.PositionCorrectionShadowOrigin", b =>
-                {
-                    b.Property<string>("ShadowOriginId")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("AmostrasCausais")
-                        .IsRequired()
-                        .HasColumnType("jsonb");
-
-                    b.Property<string>("CandidateResults")
-                        .IsRequired()
-                        .HasColumnType("jsonb");
-
-                    b.Property<int>("CausalStateVersion")
-                        .HasColumnType("integer");
-
-                    b.Property<string>("CodigoLinha")
-                        .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
-
-                    b.Property<double>("ComprimentoRotaMetros")
-                        .HasColumnType("double precision");
-
-                    b.Property<string>("ContractVersion")
-                        .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
-
-                    b.Property<string>("EstadoMovimento")
-                        .IsRequired()
-                        .HasMaxLength(24)
-                        .HasColumnType("character varying(24)");
-
-                    b.Property<int>("MaxSamplesConfigured")
-                        .HasColumnType("integer");
-
-                    b.Property<bool>("MaxSamplesReached")
-                        .HasColumnType("boolean");
-
-                    b.Property<string>("Modal")
-                        .IsRequired()
-                        .HasMaxLength(20)
-                        .HasColumnType("character varying(20)");
-
-                    b.Property<string>("ObservacaoId")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<Guid?>("OcorrenciaParadaPadraoId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("OrdemVeiculo")
-                        .IsRequired()
-                        .HasMaxLength(80)
-                        .HasColumnType("character varying(80)");
-
-                    b.Property<Guid>("PadraoVersaoId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTimeOffset>("PersistidoEmUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<string>("PolicyFingerprint")
-                        .IsRequired()
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
-
-                    b.Property<string>("PolicyVersion")
-                        .IsRequired()
-                        .HasMaxLength(80)
-                        .HasColumnType("character varying(80)");
-
-                    b.Property<double>("PosicaoB")
-                        .HasColumnType("double precision");
-
-                    b.Property<string>("Provedor")
-                        .IsRequired()
-                        .HasMaxLength(40)
-                        .HasColumnType("character varying(40)");
-
-                    b.Property<DateTimeOffset>("RecebidoEmUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<int?>("SamplesBeforeCap")
-                        .HasColumnType("integer");
-
-                    b.Property<int>("SamplesUsed")
-                        .HasColumnType("integer");
-
-                    b.Property<Guid?>("SentidoId")
-                        .HasColumnType("uuid");
-
-                    b.Property<string>("SinaisParada")
-                        .IsRequired()
-                        .HasColumnType("jsonb");
-
-                    b.Property<DateTimeOffset>("TimestampGpsOrigemUtc")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<double?>("VelocidadeInstantaneaKmh")
-                        .HasColumnType("double precision");
-
-                    b.Property<double?>("VelocidadeMediaLegacyKmh")
-                        .HasColumnType("double precision");
-
-                    b.Property<Guid?>("ViagemId")
-                        .HasColumnType("uuid");
-
-                    b.Property<int?>("Volta")
-                        .HasColumnType("integer");
-
-                    b.HasKey("ShadowOriginId");
-
-                    b.HasIndex("ObservacaoId");
-
-                    b.HasIndex("OcorrenciaParadaPadraoId");
-
-                    b.HasIndex("PadraoVersaoId");
-
-                    b.HasIndex("TimestampGpsOrigemUtc");
-
-                    b.HasIndex("PolicyFingerprint", "TimestampGpsOrigemUtc");
-
-                    b.ToTable("PositionCorrectionShadowOrigins", (string)null);
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.PrevisaoEtaV2", b =>
@@ -3589,20 +3438,6 @@ namespace NoPonto.Migrations
                         .IsRequired();
 
                     b.Navigation("Veiculo");
-                });
-
-            modelBuilder.Entity("NoPonto.Domain.Entities.PositionCorrectionShadowOrigin", b =>
-                {
-                    b.HasOne("NoPonto.Domain.Entities.OcorrenciaParadaPadrao", null)
-                        .WithMany()
-                        .HasForeignKey("OcorrenciaParadaPadraoId")
-                        .OnDelete(DeleteBehavior.Restrict);
-
-                    b.HasOne("NoPonto.Domain.Entities.PadraoVersao", null)
-                        .WithMany()
-                        .HasForeignKey("PadraoVersaoId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
                 });
 
             modelBuilder.Entity("NoPonto.Domain.Entities.PrevisaoEtaV2", b =>

@@ -29,8 +29,8 @@ public sealed class EventoViagemPayloadConflictException(
 
 /// <summary>
 /// Passagem na mesma transação do outbox; ACK só depois do commit.
-/// EventosViagem não recebe escrita nova: a tabela fica para arquivamento
-/// posterior e a chave única do histórico é a trava permanente da passagem.
+/// Sem journal duplicado: a chave única do histórico é a trava permanente
+/// da passagem e a outbox barra replay divergente dentro da retenção.
 /// </summary>
 public sealed class HistoricoEventoRepository(NpgsqlDataSource source, IEtaV2Repository? etaV2 = null,
     EtaV2Metrics? etaV2Metrics = null)

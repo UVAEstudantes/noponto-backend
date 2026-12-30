@@ -257,13 +257,8 @@ public sealed partial class GpsPipelineDisposableIntegrationTests
         {
             var inserted = await new HistoricoEventoRepository(resources.Db.Source)
                 .PersistirLoteAsync([end], connection, transaction, default);
-            Assert.Equal(new HistoricoBatchResult(1, 0), inserted);
+            Assert.Equal(new HistoricoBatchResult(0, 0), inserted);
             await transaction.RollbackAsync();
-        }
-        await using (var command = resources.Db.Source.CreateCommand("SELECT count(*) FROM \"EventosViagem\" WHERE \"EventId\"=@id"))
-        {
-            command.Parameters.AddWithValue("id", end.EventId);
-            Assert.Equal(0L, await command.ExecuteScalarAsync());
         }
         var worker = new ViagemOutboxWorker(resources.Db.Source, new HistoricoEventoRepository(resources.Db.Source),
             NullLogger<ViagemOutboxWorker>.Instance);
