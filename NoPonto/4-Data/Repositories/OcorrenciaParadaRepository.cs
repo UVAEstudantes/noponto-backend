@@ -4,8 +4,10 @@ using Npgsql;
 
 namespace NoPonto.Data.Repositories;
 
-/// <summary>Uma leitura SQL consistente; valida a sequência inteira da versão publicada no servidor.
-/// Somente baseline, cruzamentos e próxima ocorrência atravessam a conexão.</summary>
+/// <summary>Sequência da versão cacheada em memória (versão imutável) e
+/// transição calculada em C# com a mesma semântica do SQL abaixo, que
+/// fica como referência de equivalência. Sem cache, cada veículo varria
+/// a sequência inteira no Postgres a cada ciclo.</summary>
 public sealed class OcorrenciaParadaRepository(NpgsqlDataSource source) : IOcorrenciaParadaRepository
 {
     internal const string Sql = """
@@ -84,6 +86,11 @@ public sealed class OcorrenciaParadaRepository(NpgsqlDataSource source) : IOcorr
             posicaoAnterior, posicaoAtual, ultimaId, ultimaOrdem, baseline, ct, topologia, volta);
     }
 
+    // Processo inteiro: repositório é singleton e a versão é imutável.
+    private static readonly CachePadraoVersao<OcorrenciaParada[]> CacheSequencias = new();
+
+    internal static void LimparCacheSequencias() => CacheSequencias.Limpar();
+
     internal static async Task<TransicaoParadas> BuscarTransicaoNaConexaoAsync(
         NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid padraoVersaoId, double posicaoAnterior,
         double posicaoAtual, Guid ultimaId, int ultimaOrdem, bool baseline, CancellationToken ct,
@@ -93,49 +100,36 @@ public sealed class OcorrenciaParadaRepository(NpgsqlDataSource source) : IOcorr
             || !double.IsFinite(posicaoAtual) || posicaoAnterior is < 0 or > 1
             || posicaoAtual is < 0 or > 1 || ultimaOrdem < 0)
             return new(ViagemObservadaStatus.InvalidSequence, ultimaId, ultimaOrdem, []);
-        await using var command = new NpgsqlCommand(Sql, connection, transaction);
+        if (!CacheSequencias.TentarObter(padraoVersaoId, out var sequencia))
+        {
+            GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
+            sequencia = await CarregarSequenciaAsync(connection, transaction, padraoVersaoId, ct);
+            // Sequência vazia pode ser versão ainda não publicada; não
+            // cachear para a próxima leitura enxergar a publicação.
+            if (sequencia.Length > 0) CacheSequencias.Guardar(padraoVersaoId, sequencia);
+        }
         var circular = string.Equals(topologia, "CIRCULAR", StringComparison.Ordinal);
+        return TransicaoParadasMemoria.Calcular(sequencia, posicaoAnterior, posicaoAtual,
+            ultimaId, ultimaOrdem, baseline, circular, volta);
+    }
+
+    private static async Task<OcorrenciaParada[]> CarregarSequenciaAsync(
+        NpgsqlConnection connection, NpgsqlTransaction? transaction, Guid padraoVersaoId,
+        CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT "Id", "PadraoVersaoId", "ParadaId", "Ordem", "PosicaoTracado",
+                "DistanciaAcumuladaMetros", "DistanciaDaLinhaMetros"
+            FROM "OcorrenciasParadasPadroes" WHERE "PadraoVersaoId" = @versao
+            ORDER BY "Ordem", "Id"
+            """, connection, transaction);
         command.Parameters.AddWithValue("versao", padraoVersaoId);
-        command.Parameters.AddWithValue("anterior", posicaoAnterior);
-        command.Parameters.AddWithValue("atual", posicaoAtual);
-        command.Parameters.AddWithValue("ultima_id", ultimaId);
-        command.Parameters.AddWithValue("ultima_ordem", ultimaOrdem);
-        command.Parameters.AddWithValue("baseline", baseline);
-        command.Parameters.AddWithValue("circular", circular);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        var crossed = new List<OcorrenciaParada>();
-        OcorrenciaParada? next = null;
-        OcorrenciaParada? terminal = null;
-        var id = baseline ? Guid.Empty : ultimaId;
-        var order = baseline ? 0 : ultimaOrdem;
+        var sequencia = new List<OcorrenciaParada>();
         while (await reader.ReadAsync(ct))
-        {
-            var status = (ViagemObservadaStatus)reader.GetInt32(0);
-            if (status != ViagemObservadaStatus.Updated) return new(status, ultimaId, ultimaOrdem, []);
-            if (reader.IsDBNull(1)) continue;
-            var occurrence = new OcorrenciaParada(reader.GetGuid(2), reader.GetGuid(3),
-                reader.GetGuid(4), reader.GetInt32(5), reader.GetDouble(6),
-                reader.GetDouble(7), reader.GetDouble(8));
-            switch (reader.GetInt32(1))
-            {
-                case 1: id = occurrence.Id; order = occurrence.Ordem; break;
-                case 2: crossed.Add(occurrence); break;
-                case 3: next = occurrence; break;
-                case 4: terminal = occurrence; break;
-            }
-        }
-        var houveWrap = !baseline && circular && posicaoAtual < posicaoAnterior;
-        if (houveWrap)
-        {
-            crossed = crossed
-                .OrderByDescending(x => x.PosicaoLinha > posicaoAnterior)
-                .ThenBy(x => x.Ordem)
-                .Select(x => x with { Volta = x.PosicaoLinha > posicaoAnterior ? volta : volta + 1 })
-                .ToList();
-        }
-        else
-            crossed = crossed.Select(x => x with { Volta = volta }).ToList();
-        return new(ViagemObservadaStatus.Updated, id, order, crossed, next, terminal,
-            volta + (houveWrap ? 1 : 0), houveWrap);
+            sequencia.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2),
+                reader.GetInt32(3), reader.GetDouble(4), reader.GetDouble(5),
+                reader.GetDouble(6)));
+        return [.. sequencia];
     }
 }
