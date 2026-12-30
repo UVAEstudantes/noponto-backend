@@ -61,11 +61,11 @@ public sealed class ViagemOutboxWorker(NpgsqlDataSource source, IHistoricoEvento
                 if (DateTimeOffset.UtcNow >= _nextCleanupUtc)
                 {
                     var cleanup = await ExecutarCleanupSeguroAsync(stoppingToken);
-                    // Saturado ou com backlog de retencao: volta em 1 min em
+                    // Saturado ou com backlog de retencao: volta em segundos em
                     // vez de esperar o intervalo cheio. Lote lento ja barrou
                     // a extensao adaptativa dentro da execucao.
                     var interval = cleanup is { Saturated: true } or { RetentionBacklogPresent: true }
-                        ? TimeSpan.FromMinutes(1)
+                        ? TimeSpan.FromSeconds(_options.CleanupSaturatedIntervalSeconds)
                         : TimeSpan.FromMinutes(_options.CleanupIntervalMinutes);
                     _nextCleanupUtc = DateTimeOffset.UtcNow.Add(interval);
                 }
@@ -327,10 +327,10 @@ public sealed class ViagemOutboxOptions
 {
     public int BatchSize { get; set; } = 250;
     public int DelayEntreBatchesMs { get; set; } = 500;
-    public int CleanupBatchSize { get; set; } = 1000;
+    public int CleanupBatchSize { get; set; } = 2500;
     public int CleanupMaxBatchesPerRun { get; set; } = 10;
     public int CleanupIntervalMinutes { get; set; } = 10;
-    public int CleanupDelayBetweenBatchesMs { get; set; } = 250;
+    public int CleanupDelayBetweenBatchesMs { get; set; } = 100;
     // Retencao das processadas: 48h. Replay alem disso perde a barreira
     // de payload da outbox, mas a chave unica de HistoricoPassagens
     // continua sendo a trava permanente da passagem. Pendente nunca expira
@@ -344,14 +344,24 @@ public sealed class ViagemOutboxOptions
     public int? RetentionDays { get; set; }
     public int RetentionHoursEffective =>
         RetentionHours ?? (RetentionDays is { } days ? days * 24 : 48);
-    // Teto adaptativo: o teto base (10 lotes/10 min = 1,44 milhao/dia) perdia
-    // da entrada (~1,47 milhao/dia). Se os lotes saem rapidos, a execucao
-    // continua ate o teto adaptativo; lote lento para a extensao na hora,
-    // para nao piorar o I/O de um disco saturado.
+    // Drenagem do backlog da retencao de 48h, medido em producao em
+    // 2026-12-30: 284 mil linhas em 28 min (18 runs saturadas de 10-20
+    // lotes de 1.000, 24-33s/run, volta em 1 min) com backlog de ~6,2M
+    // linhas: ~11h para drenar. O gargalo nao era o teto de lotes, era o
+    // ciclo: lote de 1.000 levava ~1,5-2,5s, a parada por lote lento
+    // (>2s) cortava a extensao e a espera de 1 min entre runs deixava o
+    // cleanup ocioso metade do tempo. Lote de 2.500 amortiza commit e
+    // pausa, threshold de 6s mantem a parada proporcional ao lote maior,
+    // duracao de 45s limita quanto o worker fica no cleanup (ele bloqueia
+    // o claim nesse tempo) e saturado volta em 20s. Ritmo esperado:
+    // ~25-40k linhas por ciclo de ~70s, drenagem em ~4-5h. Sem backlog o
+    // cleanup para no primeiro lote parcial e volta ao intervalo normal:
+    // no regime permanente apaga o mesmo volume de antes, em menos lotes.
     public bool CleanupAdaptiveEnabled { get; set; } = true;
-    public int CleanupAdaptiveMaxBatchesPerRun { get; set; } = 20;
-    public int CleanupMaxDurationSeconds { get; set; } = 60;
-    public int CleanupSlowBatchThresholdMs { get; set; } = 2000;
+    public int CleanupAdaptiveMaxBatchesPerRun { get; set; } = 24;
+    public int CleanupMaxDurationSeconds { get; set; } = 45;
+    public int CleanupSlowBatchThresholdMs { get; set; } = 6000;
+    public int CleanupSaturatedIntervalSeconds { get; set; } = 20;
 
     public bool Valid() => (RetentionHours is null or (> 0 and <= 8760))
         && (RetentionDays is null or (> 0 and <= 365))
@@ -362,5 +372,6 @@ public sealed class ViagemOutboxOptions
         && CleanupAdaptiveMaxBatchesPerRun >= CleanupMaxBatchesPerRun
         && CleanupAdaptiveMaxBatchesPerRun <= 600
         && CleanupMaxDurationSeconds is > 0 and <= 3600
-        && CleanupSlowBatchThresholdMs is > 0 and <= 60_000;
+        && CleanupSlowBatchThresholdMs is > 0 and <= 60_000
+        && CleanupSaturatedIntervalSeconds is >= 5 and <= 600;
 }
