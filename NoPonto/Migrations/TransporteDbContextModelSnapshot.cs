@@ -1062,12 +1062,6 @@ namespace NoPonto.Migrations
 
                     b.HasIndex("OcorrenciaParadaPadraoId");
 
-                    b.HasIndex("PadraoVersaoId");
-
-                    b.HasIndex("ParadaId");
-
-                    b.HasIndex("SentidoId");
-
                     b.HasIndex("CodigoLinha", "TimestampPassagem");
 
                     b.HasIndex("ViagemId", "OcorrenciaParadaPadraoId", "Volta")

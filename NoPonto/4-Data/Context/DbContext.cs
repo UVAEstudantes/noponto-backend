@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using NetTopologySuite;
 using NoPonto.Domain.Entities;
 
@@ -61,6 +62,21 @@ public class TransporteDbContext : DbContext
     public DbSet<RailSchedulePattern> RailSchedulePatterns => Set<RailSchedulePattern>();
     public DbSet<RailScheduledRun> RailScheduledRuns => Set<RailScheduledRun>();
     public DbSet<RailScheduledStop> RailScheduledStops => Set<RailScheduledStop>();
+
+    protected override void ConfigureConventions(
+        ModelConfigurationBuilder configurationBuilder)
+    {
+        // Mesma convenção de índice de FK, com a exceção escopada do
+        // HistoricoPassagens; ver HistoricoSemIndicesFkConvention.
+        configurationBuilder.Conventions.Remove(
+            typeof(Microsoft.EntityFrameworkCore.Metadata.Conventions
+                .ForeignKeyIndexConvention));
+        configurationBuilder.Conventions.Add(sp =>
+            new NoPonto.Data.Context.HistoricoSemIndicesFkConvention(
+                sp.GetRequiredService<
+                    Microsoft.EntityFrameworkCore.Metadata.Conventions
+                        .Infrastructure.ProviderConventionSetBuilderDependencies>()));
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -134,8 +150,8 @@ public class TransporteDbContext : DbContext
         // índices, com stats nunca resetadas. Só o único abaixo tinha
         // scans; os demais índices compostos de ML/diagnóstico somavam
         // ~9,3 GB com 0 scans e custavam escrita a cada passagem. Ficam
-        // o único (trava da passagem), linha+timestamp (adm/ML) e os
-        // índices simples de FK que o EF mantém por convenção.
+        // o único (trava da passagem), linha+timestamp (adm/ML) e o
+        // índice simples de OcorrenciaParadaPadraoId, que já existia.
         modelBuilder.Entity<HistoricoPassagem>()
             .HasIndex(h => new { h.ViagemId, h.OcorrenciaParadaPadraoId, h.Volta })
             .IsUnique().HasFilter("\"ViagemId\" IS NOT NULL AND \"OcorrenciaParadaPadraoId\" IS NOT NULL AND \"Volta\" IS NOT NULL");
@@ -146,6 +162,10 @@ public class TransporteDbContext : DbContext
             .HasForeignKey(h => h.PadraoVersaoId).OnDelete(DeleteBehavior.Restrict);
         modelBuilder.Entity<HistoricoPassagem>().HasOne<OcorrenciaParadaPadrao>().WithMany()
             .HasForeignKey(h => h.OcorrenciaParadaPadraoId).OnDelete(DeleteBehavior.Restrict);
+
+        // Os índices simples de FK que a convenção criaria no lugar dos
+        // compostos removidos são suprimidos só nesta entidade por
+        // HistoricoSemIndicesFkConvention; ver o porquê lá.
         modelBuilder.Entity<TelemetriaVeiculoMl>().Property(t => t.ObservacaoId).HasMaxLength(64);
         modelBuilder.Entity<TelemetriaVeiculoMl>().Property(t => t.Modal).HasMaxLength(20);
         modelBuilder.Entity<TelemetriaVeiculoMl>().Property(t => t.Provedor).HasMaxLength(40);
