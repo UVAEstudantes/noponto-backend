@@ -21,7 +21,12 @@ public sealed record ViagemOperacionalState(ViagemObservadaState Observada, stri
 
 public sealed record EstruturaViagem(Guid PadraoVersaoId, Guid LinhaId, Guid SentidoId,
     string CodigoLinha, bool SentidoInequivoco, Guid PadraoOperacionalId = default,
-    string Topologia = TopologiasPadrao.Linear);
+    string Topologia = TopologiasPadrao.Linear)
+{
+    // false = parte PostGIS (candidatos/azimute) ainda não calculada;
+    // SentidoInequivoco não pode ser consumido nesse estado.
+    internal bool SentidoInequivocoCalculado { get; init; } = true;
+}
 
 public sealed record EventoViagem(
     [property: JsonPropertyName("event_id")] string EventId,

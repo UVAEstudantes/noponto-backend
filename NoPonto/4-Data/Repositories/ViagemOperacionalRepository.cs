@@ -159,8 +159,16 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                 && previous?.Estado is EstadoViagem.Ativa or EstadoViagem.PossivelFim)
             {
                 await using var leituraMudanca = await source.OpenConnectionAsync(ct);
-                GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
                 estruturaObservacional = await EstruturaAsync(leituraMudanca, null, gps, ct);
+                // SentidoInequivoco só é consumido com candidato aberto ou
+                // operação divergente; continuidade simples não paga PostGIS.
+                if (estruturaObservacional is not null && (previous.Candidato is not null
+                    || estruturaObservacional.LinhaId != previous.LinhaId
+                    || estruturaObservacional.SentidoId != previous.SentidoId
+                    || estruturaObservacional.PadraoOperacionalId != previous.Observada.PadraoOperacionalId
+                    || estruturaObservacional.Topologia != previous.Observada.Topologia))
+                    estruturaObservacional = await GarantirSentidoInequivocoAsync(
+                        leituraMudanca, estruturaObservacional, gps, ct);
                 estruturaObservacionalConsultada = true;
                 var avaliacao = ViagemOperacionalRegra.AvaliarMudancaSeHabilitada(
                     options.Value, previous, estruturaObservacional, gps)!;
@@ -247,18 +255,20 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                     structure = estruturaObservacional;
                 }
                 else
-                {
-                    GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
                     structure = await EstruturaAsync(connection, null, gpsOperacional, ct);
-                }
                 if (structure is null) return new(ViagemObservadaStatus.InvalidSequence);
+                // Decidir só consome SentidoInequivoco em circular
+                // (âncora/integridade) e após finalizada (candidato).
+                if (structure.Topologia == "CIRCULAR"
+                    || previous?.Estado == EstadoViagem.Finalizada)
+                    structure = await GarantirSentidoInequivocoAsync(
+                        connection, structure, gpsOperacional, ct);
                 baseline = previous is null || previous.Estado == EstadoViagem.Finalizada
                     || previous.Observada.PadraoVersaoId != itinerary
                     || protegida
                     || continuidadeCircularPendente
                     || (previous.Candidato is not null && (options.Value.MudancaOperacionalHabilitada
                         || previous.Observada.Topologia == "CIRCULAR"));
-                GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
                 var posicaoInicialTransicao = protegida || (baseline && continuidadeCircularPendente
                         && previous!.Observada.Topologia == "CIRCULAR") ? p
                         : PosicaoInicialTransicao(previous, itinerary, p, baseline,
@@ -278,7 +288,6 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                     // Mesma execução: adotar o GPS atual não reabre ocorrências incorporadas.
                     // A consulta normal com p == p valida o cursor antigo e resolve o próximo
                     // alvo sem cruzamentos; baselines de uma nova execução não passam aqui.
-                    GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
                     transition = await OcorrenciaParadaRepository.BuscarTransicaoNaConexaoAsync(connection, null,
                         itinerary, p, p, previous.Observada.UltimaOcorrenciaParadaPadraoId,
                         previous.Observada.UltimaParadaOrdem, false, ct, structure.Topologia,
@@ -626,45 +635,70 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                 ? p.Value.GetString()! : p.Value.GetRawText());
     }
 
+    // Estrutura estática por versão imutável; SentidoInequivoco depende
+    // de posição/bearing e das versões atuais dos outros sentidos, por
+    // isso fica fora do cache e só é calculado quando consumido.
+    private static readonly CachePadraoVersao<EstruturaViagem> CacheEstruturas = new();
+
     private async Task<EstruturaViagem?> EstruturaAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
         PosicaoVeiculoDto gps, CancellationToken ct)
     {
+        var versao = gps.PadraoVersaoId!.Value;
+        if (CacheEstruturas.TentarObter(versao, out var cacheada)
+            && cacheada.CodigoLinha == gps.CodigoLinha)
+            return cacheada;
+        GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
         const string sql = """
-            WITH escolhida AS (
-                SELECT v."Id", s."LinhaId", s."Id" AS sentido, l."Codigo",
-                    p."Id" AS padrao, v."Topologia"
-                FROM "PadroesVersoes" v
-                JOIN "PadroesOperacionais" p ON p."Id" = v."PadraoOperacionalId"
-                JOIN "Sentidos" s ON s."Id" = p."SentidoId"
-                JOIN "Linhas" l ON l."Id" = s."LinhaId"
-                WHERE v."Id" = @id AND l."Codigo" = @codigo
-            ), candidatos AS (
+            SELECT v."Id", s."LinhaId", s."Id", l."Codigo", p."Id", v."Topologia"
+            FROM "PadroesVersoes" v
+            JOIN "PadroesOperacionais" p ON p."Id" = v."PadraoOperacionalId"
+            JOIN "Sentidos" s ON s."Id" = p."SentidoId"
+            JOIN "Linhas" l ON l."Id" = s."LinhaId"
+            WHERE v."Id" = @id AND l."Codigo" = @codigo
+            """;
+        await using var command = new NpgsqlCommand(sql, connection, transaction);
+        command.Parameters.AddWithValue("id", versao);
+        command.Parameters.AddWithValue("codigo", gps.CodigoLinha);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct)) return null;
+        var estrutura = new EstruturaViagem(reader.GetGuid(0), reader.GetGuid(1),
+            reader.GetGuid(2), reader.GetString(3), false, reader.GetGuid(4),
+            reader.GetString(5)) { SentidoInequivocoCalculado = false };
+        CacheEstruturas.Guardar(versao, estrutura);
+        return estrutura;
+    }
+
+    private async Task<EstruturaViagem> GarantirSentidoInequivocoAsync(
+        NpgsqlConnection connection, EstruturaViagem estrutura, PosicaoVeiculoDto gps,
+        CancellationToken ct)
+    {
+        if (estrutura.SentidoInequivocoCalculado) return estrutura;
+        var temBearing = gps.Bearing is { } b && double.IsFinite(b) && b is >= 0 and < 360;
+        if (!temBearing)
+            return estrutura with { SentidoInequivoco = false, SentidoInequivocoCalculado = true };
+        GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
+        const string sql = """
+            WITH candidatos AS (
                 SELECT DISTINCT s."Id" FROM "PadroesVersoes" v
                 JOIN "PadroesOperacionais" p ON p."VersaoAtualId" = v."Id"
-                JOIN "Sentidos" s ON s."Id" = p."SentidoId" JOIN escolhida e ON e."LinhaId" = s."LinhaId"
+                JOIN "Sentidos" s ON s."Id" = p."SentidoId" AND s."LinhaId" = @linha
                 CROSS JOIN LATERAL (SELECT ST_LineLocatePoint(v."Geometria", ST_SetSRID(ST_MakePoint(@lon,@lat),4326)) AS p) local
                 WHERE ST_DWithin(v."Geometria"::geography, ST_SetSRID(ST_MakePoint(@lon,@lat),4326)::geography,@dist)
                 AND abs(mod((degrees(ST_Azimuth(
                     ST_LineInterpolatePoint(v."Geometria",greatest(0,least(1,local.p-0.025)))::geography,
                     ST_LineInterpolatePoint(v."Geometria",greatest(0,least(1,local.p+0.025)))::geography)) - @bearing + 540)::numeric,360)-180) < 80
-            ) SELECT e."Id", e."LinhaId", e.sentido, e."Codigo", e.padrao, e."Topologia",
-                @tem_bearing AND (SELECT count(*) FROM candidatos) = 1
-                AND EXISTS (SELECT 1 FROM candidatos WHERE "Id" = e.sentido)
-            FROM escolhida e
+            ) SELECT (SELECT count(*) FROM candidatos) = 1
+                AND EXISTS (SELECT 1 FROM candidatos WHERE "Id" = @sentido)
             """;
-        await using var command = new NpgsqlCommand(sql, connection, transaction);
-        command.Parameters.AddWithValue("id", gps.PadraoVersaoId!.Value);
-        command.Parameters.AddWithValue("codigo", gps.CodigoLinha);
+        await using var command = new NpgsqlCommand(sql, connection);
+        command.Parameters.AddWithValue("linha", estrutura.LinhaId);
+        command.Parameters.AddWithValue("sentido", estrutura.SentidoId);
         command.Parameters.AddWithValue("lat", gps.Latitude);
         command.Parameters.AddWithValue("lon", gps.Longitude);
         command.Parameters.AddWithValue("dist", options.Value.DistanciaMaximaRotaMetros);
-        command.Parameters.AddWithValue("bearing", gps.Bearing ?? 0);
-        command.Parameters.AddWithValue("tem_bearing",
-            gps.Bearing is { } b && double.IsFinite(b) && b is >= 0 and < 360);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        return await reader.ReadAsync(ct)
-            ? new(reader.GetGuid(0), reader.GetGuid(1), reader.GetGuid(2),
-                reader.GetString(3), reader.GetBoolean(6), reader.GetGuid(4), reader.GetString(5)) : null;
+        command.Parameters.AddWithValue("bearing", gps.Bearing!.Value);
+        var inequivoco = await command.ExecuteScalarAsync(ct) is true;
+        return estrutura with { SentidoInequivoco = inequivoco, SentidoInequivocoCalculado = true };
     }
 
     private async Task<bool> TentarProjetarQuenteAsync(string ordem, ViagemOperacionalState previous,
