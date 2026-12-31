@@ -321,8 +321,13 @@ public sealed partial class RotaDiretaService(
         // Trechos a pe refinados pelo OSRM foot; null quando a
         // caminhada inteira ficou na reta estimada.
         public CaminhadaOpcao? Caminhada { get; init; }
+        // Caminhada pesa mais que o relogio no criterio (tempo
+        // exibido nao muda): sem isso, andar ate uma parada mais
+        // adiante na linha vence a parada perto por economizar
+        // poucos minutos de viagem, trocando onibus por rua.
         public double TempoCriterio => TempoTotalMinutos
-            - BonusLinhaPreferidaMinutos * PernasPreferidas;
+            + CaminhadaMetros / RotaDiretaService.CaminhadaMetrosPorMinuto * 0.75
+            - RotaDiretaService.BonusLinhaPreferidaMinutos * PernasPreferidas;
     }
 
     // Parada vizinha de um ponto de troca, lida do PostGIS para
