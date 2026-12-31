@@ -3,7 +3,10 @@ namespace NoPonto.Application.DTOs.Rotas;
 // Contrato das rotas multimodais em sombra no painel admin
 // (POST /admin/rotas/direta): direta, com uma ou com duas
 // baldeacoes, misturadas e ordenadas pelo criterio pedido. Tempos
-// sao estimados: caminhada em linha reta com fator de correcao,
+// sao estimados: caminhada pelas ruas via OSRM foot local quando ele responde
+// (trecho rotulado "pelas ruas, caminho real") e em linha reta
+// com fator de correcao quando nao responde (rotulado "linha
+// reta, sem caminho real"),
 // espera assumida e viagem por velocidade tipica. Nada aqui e
 // tempo real nem promessa de chegada. Os campos antigos continuam
 // valendo: numa baldeacao, linhaCodigo junta as linhas das pernas

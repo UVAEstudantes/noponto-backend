@@ -36,7 +36,8 @@ namespace NoPonto.Application.Rotas;
 // (geometriaAntesEmbarque e paradasAntesEmbarque, teto de
 // 12 km), para a tela mostrar o veiculo chegando; ele nao entra
 // em tempo, tarifa nem paradas da viagem.
-public sealed partial class RotaDiretaService(TransporteDbContext db)
+public sealed partial class RotaDiretaService(
+    TransporteDbContext db, CaminhadaRealService? caminhadaReal = null)
 {
     // Raio padrao de caminhada ate a parada/estacao: 1000 m.
     // Estacao de metro/trem/BRT tem espacamento grande e a mais
@@ -317,6 +318,9 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
         // uma vaga na resposta e as outras viram alternativas por
         // perna. Preenchido na selecao diversa.
         public IReadOnlyList<OpcaoRota> Equivalentes { get; init; } = [];
+        // Trechos a pe refinados pelo OSRM foot; null quando a
+        // caminhada inteira ficou na reta estimada.
+        public CaminhadaOpcao? Caminhada { get; init; }
         public double TempoCriterio => TempoTotalMinutos
             - BonusLinhaPreferidaMinutos * PernasPreferidas;
     }
@@ -509,6 +513,7 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             if (pool.Length == 0)
                 return Resposta([], MotivoSemRota(opcoes), opcoes);
         }
+        pool = await RefinarCaminhadaAsync(origem, destino, pool, ct);
         var escolhidas = SelecionarDiversas(pool, opcoes.Ordenacao, opcoes.Limite);
 
         // Alternativas por perna de cada representante, com teto
@@ -567,7 +572,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 pernas.Select(ParadasDe).ToArray(),
                 escolhida.LinhasPreferidasAtendidas, alternativas,
                 pernas.Select(AntesDe).ToArray(),
-                pernas.Select(ParadasAntesDe).ToArray()));
+                pernas.Select(ParadasAntesDe).ToArray(),
+                escolhida.Caminhada));
         }
         return Resposta(rotas, null, opcoes);
     }
@@ -1377,11 +1383,22 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
 
     private static EtapaRotaResposta EtapaCaminhada(
         string descricao, ParadaProxima de, ParadaProxima para,
-        double distanciaLinhaRetaMetros) => new(
+        double distanciaLinhaRetaMetros,
+        CaminhadaRealService.TrechoCaminhada? real = null) => new(
         "caminhada", descricao,
-        Arredondar(TempoCaminhada(distanciaLinhaRetaMetros)),
-        Arredondar(distanciaLinhaRetaMetros * FatorCaminhadaLinhaReta),
+        Arredondar(real?.TempoMinutos
+            ?? TempoCaminhada(distanciaLinhaRetaMetros)),
+        Arredondar(real?.DistanciaMetros
+            ?? distanciaLinhaRetaMetros * FatorCaminhadaLinhaReta),
         [[de.Latitude, de.Longitude], [para.Latitude, para.Longitude]]);
+
+    // Rotulo honesto do trecho a pe: rua real do OSRM ou reta
+    // estimada, para a tela nao vender precisao que nao tem.
+    private static string RotuloCaminhada(
+        CaminhadaRealService.TrechoCaminhada? real) =>
+        real is null
+            ? "linha reta, sem caminho real"
+            : "pelas ruas, caminho real";
 
     private static EtapaRotaResposta EtapaEspera(ParadaProxima parada, string modalChave = "onibus") => new(
         "espera",
@@ -1439,7 +1456,8 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             alternativasPorPerna = null,
         IReadOnlyList<double[][]>? geometriasAntesEmbarque = null,
         IReadOnlyList<IReadOnlyList<ParadaRotaResposta>>?
-            paradasAntesPorPerna = null)
+            paradasAntesPorPerna = null,
+        CaminhadaOpcao? caminhada = null)
     {
         var pernas = pernasCandidatas.Select((perna, i) => MontarPerna(
             perna, geometrias[i], tarifas[i], paradasPorPerna[i],
@@ -1463,9 +1481,10 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             Nome = destino.Nome, Latitude = destino.Latitude, Longitude = destino.Longitude
         };
         etapas.Add(EtapaCaminhada(
-            $"Caminhada estimada de {origem.Nome} até {pernasCandidatas[0].ParadaEmbarque.Nome} (linha reta, sem caminho real).",
+            $"Caminhada de {origem.Nome} até {pernasCandidatas[0].ParadaEmbarque.Nome} ({RotuloCaminhada(caminhada?.Inicio)}).",
             origemParada, pernasCandidatas[0].ParadaEmbarque,
-            pernasCandidatas[0].ParadaEmbarque.DistanciaMetros));
+            pernasCandidatas[0].ParadaEmbarque.DistanciaMetros,
+            caminhada?.Inicio));
         for (var i = 0; i < pernas.Length; i++)
         {
             if (i > 0)
@@ -1475,9 +1494,14 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 var paradaTrocaA = pernasCandidatas[i - 1].ParadaDesembarque;
                 var paradaTrocaB = pernasCandidatas[i].ParadaEmbarque;
                 var mesmaParada = paradaTrocaA.ParadaId == paradaTrocaB.ParadaId;
-                var caminhadaTrocaMetros = distanciasTrocaMetros[i - 1]
-                    * FatorCaminhadaLinhaReta;
-                var tempoCaminhadaTroca = TempoCaminhada(distanciasTrocaMetros[i - 1]);
+                var trechoTroca = caminhada is not null
+                        && i - 1 < caminhada.Trocas.Count
+                    ? caminhada.Trocas[i - 1] : null;
+                var caminhadaTrocaMetros = trechoTroca?.DistanciaMetros
+                    ?? distanciasTrocaMetros[i - 1]
+                        * FatorCaminhadaLinhaReta;
+                var tempoCaminhadaTroca = trechoTroca?.TempoMinutos
+                    ?? TempoCaminhada(distanciasTrocaMetros[i - 1]);
                 trocas.Add(new TrocaRotaResposta(
                     anterior.Desembarque, atual.Embarque, mesmaParada,
                     Arredondar(caminhadaTrocaMetros),
@@ -1487,7 +1511,7 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
                 etapas.Add(new EtapaRotaResposta("baldeacao",
                     mesmaParada
                         ? $"Baldeação em {paradaTrocaA.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao} na mesma parada. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida."
-                        : $"Baldeação com caminhada estimada de {caminhadaTrocaMetros:0} m (linha reta, sem caminho real) de {paradaTrocaA.Nome} até {paradaTrocaB.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao}. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida.",
+                        : $"Baldeação com caminhada de {caminhadaTrocaMetros:0} m ({RotuloCaminhada(trechoTroca)}) de {paradaTrocaA.Nome} até {paradaTrocaB.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao}. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida.",
                     Arredondar(PenalidadeTrocaMinutos + tempoCaminhadaTroca),
                     Arredondar(caminhadaTrocaMetros),
                     mesmaParada
@@ -1499,13 +1523,31 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             etapas.Add(EtapaViagem(pernas[i]));
         }
         etapas.Add(EtapaCaminhada(
-            $"Caminhada estimada de {pernasCandidatas[^1].ParadaDesembarque.Nome} até {destino.Nome} (linha reta, sem caminho real).",
+            $"Caminhada de {pernasCandidatas[^1].ParadaDesembarque.Nome} até {destino.Nome} ({RotuloCaminhada(caminhada?.Fim)}).",
             pernasCandidatas[^1].ParadaDesembarque, destinoParada,
-            pernasCandidatas[^1].ParadaDesembarque.DistanciaMetros));
+            pernasCandidatas[^1].ParadaDesembarque.DistanciaMetros,
+            caminhada?.Fim));
 
-        var caminhadaLinhaReta = pernasCandidatas[0].ParadaEmbarque.DistanciaMetros
-            + distanciasTrocaMetros.Sum()
-            + pernasCandidatas[^1].ParadaDesembarque.DistanciaMetros;
+        // Totais a pe somam trecho a trecho: real onde o OSRM
+        // respondeu, reta com fator onde nao respondeu.
+        var trechosCaminhada = new[] { caminhada?.Inicio }
+            .Concat(caminhada?.Trocas
+                ?? distanciasTrocaMetros.Select(
+                    _ => (CaminhadaRealService.TrechoCaminhada?)null))
+            .Append(caminhada?.Fim).ToArray();
+        var retasCaminhada = new[]
+            {
+                pernasCandidatas[0].ParadaEmbarque.DistanciaMetros
+            }
+            .Concat(distanciasTrocaMetros)
+            .Append(pernasCandidatas[^1].ParadaDesembarque.DistanciaMetros)
+            .ToArray();
+        var caminhadaDistanciaTotal = trechosCaminhada
+            .Select((trecho, i) => trecho?.DistanciaMetros
+                ?? retasCaminhada[i] * FatorCaminhadaLinhaReta).Sum();
+        var caminhadaTempoTotal = trechosCaminhada
+            .Select((trecho, i) => trecho?.TempoMinutos
+                ?? TempoCaminhada(retasCaminhada[i])).Sum();
         // Bolinhas de todas as pernas, sem duplicar a parada da
         // troca quando desce e embarca no mesmo ponto.
         var paradas = new List<ParadaRotaResposta>();
@@ -1523,10 +1565,10 @@ public sealed partial class RotaDiretaService(TransporteDbContext db)
             string.Join(" + ", pernas.Select(x => x.SentidoNome)),
             pernas[0].Modal,
             Arredondar(tempoTotalMinutos),
-            Arredondar(TempoCaminhada(caminhadaLinhaReta)),
+            Arredondar(caminhadaTempoTotal),
             Arredondar(pernas.Sum(x => EsperaModal(x.Modal))),
             Arredondar(pernas.Sum(x => x.TempoViagemMinutos)),
-            Arredondar(caminhadaLinhaReta * FatorCaminhadaLinhaReta),
+            Arredondar(caminhadaDistanciaTotal),
             tarifas.All(x => x is not null) ? tarifas.Sum(x => x!.Value) : null,
             pernas[0].Embarque, pernas[^1].Desembarque,
             etapas,

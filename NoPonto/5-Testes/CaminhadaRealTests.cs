@@ -1,0 +1,189 @@
+using System.Net;
+using Microsoft.Extensions.Configuration;
+using NoPonto.Application.Rotas;
+using Xunit;
+
+namespace NoPonto.Tests;
+
+// Caminhada real via OSRM foot: matriz /table em lote, cache,
+// fallback para a reta quando o OSRM falha ou esta desligado e
+// guarda de plausibilidade contra snap em rua errada.
+public sealed class CaminhadaRealTests
+{
+    private sealed class Manipulador(
+        Func<HttpRequestMessage, HttpResponseMessage> responder)
+        : HttpMessageHandler
+    {
+        public int Chamadas;
+        public string? UltimaUrl;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage pedido, CancellationToken ct)
+        {
+            Chamadas++;
+            UltimaUrl = pedido.RequestUri!.ToString();
+            return Task.FromResult(responder(pedido));
+        }
+    }
+
+    private sealed class Fabrica(HttpMessageHandler manipulador)
+        : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string nome) =>
+            new(manipulador, disposeHandler: false);
+    }
+
+    private static CaminhadaRealService Servico(
+        Manipulador manipulador, bool habilitado = true)
+    {
+        CaminhadaRealService.LimparEstadoParaTeste();
+        var configuracao = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Osrm:Habilitado"] = habilitado.ToString(),
+                ["Osrm:BaseUrl"] = "http://osrm-teste:5000"
+            }).Build();
+        return new CaminhadaRealService(
+            new Fabrica(manipulador), configuracao);
+    }
+
+    private static HttpResponseMessage Ok(string json) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(json)
+    };
+
+    [Fact]
+    public async Task MatrizLeDuracaoEDistanciaDoTable()
+    {
+        var manipulador = new Manipulador(_ => Ok(
+            """{"code":"Ok","durations":[[0,1340],[600,null]],"distances":[[0,1855.6],[800,null]]}"""));
+        var servico = Servico(manipulador);
+
+        var matriz = await servico.MatrizAsync(
+            [(-22.9035, -43.2096), (-22.91, -43.20)],
+            [(-22.9035, -43.2096), (-22.91, -43.20)],
+            CancellationToken.None);
+
+        Assert.Equal(1855.6, matriz[0, 1]!.DistanciaMetros);
+        Assert.Equal(1340.0 / 60, matriz[0, 1]!.TempoMinutos, 6);
+        Assert.True(matriz[0, 1]!.Real);
+        // Sem rota entre os pontos: null, trecho fica na reta.
+        Assert.Null(matriz[1, 1]);
+        Assert.Contains("sources=0;1", manipulador.UltimaUrl);
+        Assert.Contains("destinations=2;3", manipulador.UltimaUrl);
+        Assert.Contains("annotations=duration,distance",
+            manipulador.UltimaUrl);
+    }
+
+    [Fact]
+    public async Task SegundaChamadaUsaCacheSemHttp()
+    {
+        var manipulador = new Manipulador(_ => Ok(
+            """{"code":"Ok","durations":[[300]],"distances":[[400]]}"""));
+        var servico = Servico(manipulador);
+        (double, double)[] origem = [(-22.90, -43.20)];
+        (double, double)[] destino = [(-22.91, -43.21)];
+
+        await servico.MatrizAsync(origem, destino, CancellationToken.None);
+        var matriz = await servico.MatrizAsync(
+            origem, destino, CancellationToken.None);
+
+        Assert.Equal(1, manipulador.Chamadas);
+        Assert.Equal(400, matriz[0, 0]!.DistanciaMetros);
+    }
+
+    [Fact]
+    public async Task FalhaDoOsrmDevolveNullEEntraEmCooldown()
+    {
+        var manipulador = new Manipulador(_ =>
+            new HttpResponseMessage(HttpStatusCode.BadGateway));
+        var servico = Servico(manipulador);
+        (double, double)[] origem = [(-22.90, -43.20)];
+        (double, double)[] destino = [(-22.91, -43.21)];
+
+        var matriz = await servico.MatrizAsync(
+            origem, destino, CancellationToken.None);
+        await servico.MatrizAsync(origem, destino, CancellationToken.None);
+
+        Assert.Null(matriz[0, 0]);
+        // Cooldown: a segunda busca nao paga outra chamada.
+        Assert.Equal(1, manipulador.Chamadas);
+    }
+
+    [Fact]
+    public async Task DesligadoNaoChamaHttp()
+    {
+        var manipulador = new Manipulador(_ => Ok(
+            """{"code":"Ok","durations":[[300]],"distances":[[400]]}"""));
+        var servico = Servico(manipulador, habilitado: false);
+
+        var matriz = await servico.MatrizAsync(
+            [(-22.90, -43.20)], [(-22.91, -43.21)],
+            CancellationToken.None);
+
+        Assert.Null(matriz[0, 0]);
+        Assert.Equal(0, manipulador.Chamadas);
+    }
+
+    [Fact]
+    public void PlausibilidadeRejeitaSnapErradoEVoltaAbsurda()
+    {
+        var trecho = new CaminhadaRealService.TrechoCaminhada(
+            650, 8, true);
+        Assert.NotNull(RotaDiretaService.Plausivel(trecho, 500));
+        // Rua real nao encurta a reta em mais de 20%.
+        Assert.Null(RotaDiretaService.Plausivel(
+            trecho with { DistanciaMetros = 300 }, 500));
+        // Nem multiplica por mais de quatro com folga.
+        Assert.Null(RotaDiretaService.Plausivel(
+            trecho with { DistanciaMetros = 3000 }, 500));
+        Assert.Null(RotaDiretaService.Plausivel(null, 500));
+    }
+
+    [Fact]
+    public void MontarRotaUsaTrechoRealNosTotaisENoRotulo()
+    {
+        var embarque = new RotaDiretaService.ParadaProxima
+        {
+            ParadaId = Guid.NewGuid(), Nome = "Embarque",
+            Latitude = -22.90, Longitude = -43.20,
+            DistanciaMetros = 400
+        };
+        var desembarque = new RotaDiretaService.ParadaProxima
+        {
+            ParadaId = Guid.NewGuid(), Nome = "Desembarque",
+            Latitude = -22.91, Longitude = -43.21,
+            DistanciaMetros = 200
+        };
+        var ocorrenciaEmbarque = new RotaDiretaService
+            .OcorrenciaCandidata(
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                "884", "Linha 884", "Sentido Centro", Guid.NewGuid(),
+                embarque.ParadaId, 1, 0.1, 0);
+        var ocorrenciaDesembarque = ocorrenciaEmbarque with
+        {
+            ParadaId = desembarque.ParadaId, Ordem = 5,
+            PosicaoTracado = 0.9, DistanciaAcumuladaMetros = 3000
+        };
+        var perna = new RotaDiretaService.PernaCandidata(
+            ocorrenciaEmbarque, ocorrenciaDesembarque,
+            embarque, desembarque, 3000);
+        var caminhada = new RotaDiretaService.CaminhadaOpcao(
+            new CaminhadaRealService.TrechoCaminhada(650, 8, true),
+            [], null);
+
+        var rota = RotaDiretaService.MontarRotaPernas(
+            (-22.899, -43.199, "Origem"),
+            (-22.911, -43.211, "Destino"),
+            [perna], [], 30, [null], [null], [[]],
+            caminhada: caminhada);
+
+        // Inicio real 650 m/8 min + fim na reta 200 m x 1,25.
+        Assert.Equal(900, rota.DistanciaCaminhadaMetros);
+        Assert.Equal(11.1, rota.TempoCaminhadaMinutos, 3);
+        Assert.Contains("pelas ruas, caminho real",
+            rota.Etapas[0].Descricao);
+        Assert.Contains("linha reta, sem caminho real",
+            rota.Etapas[^1].Descricao);
+    }
+}

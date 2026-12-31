@@ -130,6 +130,10 @@ NoPonto.API.Extensions.RadarRegistration.AddRadar(builder.Services, builder.Conf
 builder.Services.AddScoped<NoPonto.Data.Tarifas.TarifasStore>();
 builder.Services.AddScoped<NoPonto.Application.Tarifas.TarifaService>();
 builder.Services.AddScoped<NoPonto.Application.AdminEstrutura.AdminEstruturaService>();
+builder.Services.AddScoped<NoPonto.Application.Rotas.CaminhadaRealService>();
+builder.Services.AddHttpClient(
+    NoPonto.Application.Rotas.CaminhadaRealService.NomeClienteHttp,
+    cliente => cliente.Timeout = TimeSpan.FromSeconds(3));
 builder.Services.AddScoped<NoPonto.Application.Rotas.RotaDiretaService>();
 builder.Services.AddScoped<NoPonto.Application.Rotas.BuscaLugaresService>();
 builder.Services.AddHttpClient("nominatim-lugares", cliente =>
