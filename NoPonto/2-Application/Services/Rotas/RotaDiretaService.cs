@@ -1397,7 +1397,7 @@ public sealed partial class RotaDiretaService(
     private static string RotuloCaminhada(
         CaminhadaRealService.TrechoCaminhada? real) =>
         real is null
-            ? "linha reta, sem caminho real"
+            ? "estimada em linha reta, sem caminho real"
             : "pelas ruas, caminho real";
 
     private static EtapaRotaResposta EtapaEspera(ParadaProxima parada, string modalChave = "onibus") => new(
