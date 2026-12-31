@@ -514,7 +514,9 @@ public sealed partial class RotaDiretaService(
                 return Resposta([], MotivoSemRota(opcoes), opcoes);
         }
         pool = await RefinarCaminhadaAsync(origem, destino, pool, ct);
-        var escolhidas = SelecionarDiversas(pool, opcoes.Ordenacao, opcoes.Limite);
+        var escolhidas = await AnexarGeometriasCaminhadaAsync(
+            origem, destino,
+            SelecionarDiversas(pool, opcoes.Ordenacao, opcoes.Limite), ct);
 
         // Alternativas por perna de cada representante, com teto
         // total na resposta: geometria e paradas so sao lidas
@@ -1390,7 +1392,10 @@ public sealed partial class RotaDiretaService(
             ?? TempoCaminhada(distanciaLinhaRetaMetros)),
         Arredondar(real?.DistanciaMetros
             ?? distanciaLinhaRetaMetros * FatorCaminhadaLinhaReta),
-        [[de.Latitude, de.Longitude], [para.Latitude, para.Longitude]]);
+        real is { Geometria.Length: >= 2 }
+            ? real.Geometria
+            : [[de.Latitude, de.Longitude],
+               [para.Latitude, para.Longitude]]);
 
     // Rotulo honesto do trecho a pe: rua real do OSRM ou reta
     // estimada, para a tela nao vender precisao que nao tem.
@@ -1516,8 +1521,12 @@ public sealed partial class RotaDiretaService(
                     Arredondar(caminhadaTrocaMetros),
                     mesmaParada
                         ? [[paradaTrocaA.Latitude, paradaTrocaA.Longitude]]
-                        : [[paradaTrocaA.Latitude, paradaTrocaA.Longitude],
-                           [paradaTrocaB.Latitude, paradaTrocaB.Longitude]]));
+                        : trechoTroca is { Geometria.Length: >= 2 }
+                            ? trechoTroca.Geometria
+                            : [[paradaTrocaA.Latitude,
+                                paradaTrocaA.Longitude],
+                               [paradaTrocaB.Latitude,
+                                paradaTrocaB.Longitude]]));
             }
             etapas.Add(EtapaEspera(pernasCandidatas[i].ParadaEmbarque, pernas[i].Modal));
             etapas.Add(EtapaViagem(pernas[i]));

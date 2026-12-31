@@ -142,6 +142,52 @@ public sealed class CaminhadaRealTests
     }
 
     [Fact]
+    public async Task GeometriaLeRouteGeoJsonSimplificado()
+    {
+        var manipulador = new Manipulador(_ => Ok(
+            """{"code":"Ok","routes":[{"geometry":{"type":"LineString","coordinates":[[-43.2001,-22.9001],[-43.205,-22.905],[-43.2099,-22.9099]]}}]}"""));
+        var servico = Servico(manipulador);
+
+        var geometrias = await servico.GeometriasAsync(
+            [((-22.90, -43.20), (-22.91, -43.21))],
+            CancellationToken.None);
+        // Segunda vez sai do cache, sem HTTP novo.
+        await servico.GeometriasAsync(
+            [((-22.90, -43.20), (-22.91, -43.21))],
+            CancellationToken.None);
+
+        Assert.Contains("/route/v1/foot/-43.200000,-22.900000;"
+            + "-43.210000,-22.910000?overview=simplified"
+            + "&geometries=geojson", manipulador.UltimaUrl);
+        Assert.Equal(1, manipulador.Chamadas);
+        var pontos = geometrias[0];
+        // Pontas pedidas ligadas ao snap, meio pelas ruas, tudo
+        // em [latitude, longitude].
+        Assert.Equal(5, pontos.Length);
+        Assert.Equal([-22.90, -43.20], pontos[0]);
+        Assert.Equal([-22.905, -43.205], pontos[2]);
+        Assert.Equal([-22.91, -43.21], pontos[^1]);
+    }
+
+    [Fact]
+    public async Task GeometriaSemRotaOuFalhaVoltaVazia()
+    {
+        var semRota = Servico(new Manipulador(_ => Ok(
+            """{"code":"NoRoute","routes":[]}""")));
+        var geometrias = await semRota.GeometriasAsync(
+            [((-22.90, -43.20), (-22.91, -43.21))],
+            CancellationToken.None);
+        Assert.Empty(geometrias[0]);
+
+        var falhando = Servico(new Manipulador(_ =>
+            new HttpResponseMessage(HttpStatusCode.BadGateway)));
+        geometrias = await falhando.GeometriasAsync(
+            [((-22.90, -43.20), (-22.91, -43.21))],
+            CancellationToken.None);
+        Assert.Empty(geometrias[0]);
+    }
+
+    [Fact]
     public void PlausibilidadeRejeitaSnapErradoEVoltaAbsurda()
     {
         var trecho = new CaminhadaRealService.TrechoCaminhada(
@@ -185,7 +231,11 @@ public sealed class CaminhadaRealTests
             ocorrenciaEmbarque, ocorrenciaDesembarque,
             embarque, desembarque, 3000);
         var caminhada = new RotaDiretaService.CaminhadaOpcao(
-            new CaminhadaRealService.TrechoCaminhada(650, 8, true),
+            new CaminhadaRealService.TrechoCaminhada(650, 8, true)
+            {
+                Geometria = [[-22.899, -43.199], [-22.8995, -43.1998],
+                    [-22.90, -43.20]]
+            },
             [], null);
 
         var rota = RotaDiretaService.MontarRotaPernas(
@@ -201,5 +251,9 @@ public sealed class CaminhadaRealTests
             rota.Etapas[0].Descricao);
         Assert.Contains("linha reta, sem caminho real",
             rota.Etapas[^1].Descricao);
+        // Etapa real desenha o tracado pelas ruas; a reta do
+        // fim continua com dois pontos.
+        Assert.Equal(3, rota.Etapas[0].Geometria.Length);
+        Assert.Equal(2, rota.Etapas[^1].Geometria.Length);
     }
 }
