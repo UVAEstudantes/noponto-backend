@@ -1569,16 +1569,40 @@ public sealed partial class RotaDiretaService(
     private static EtapaRotaResposta EtapaCaminhada(
         string descricao, ParadaProxima de, ParadaProxima para,
         double distanciaLinhaRetaMetros,
-        CaminhadaRealService.TrechoCaminhada? real = null) => new(
-        "caminhada", descricao,
-        Arredondar(real?.TempoMinutos
-            ?? TempoCaminhada(distanciaLinhaRetaMetros)),
-        Arredondar(real?.DistanciaMetros
-            ?? distanciaLinhaRetaMetros * FatorCaminhadaLinhaReta),
-        real is { Geometria.Length: >= 2 }
-            ? real.Geometria
-            : [[de.Latitude, de.Longitude],
-               [para.Latitude, para.Longitude]]);
+        CaminhadaRealService.TrechoCaminhada? real = null,
+        bool acessoNoDestino = false)
+    {
+        // Sem tracado real, a reta termina no acesso da
+        // estacao quando ele foi a ponta do trecho, nao na
+        // plataforma dentro da via.
+        var pontoDe = !acessoNoDestino
+                && real is { AcessoLatitude: { } latDe,
+                    AcessoLongitude: { } lonDe }
+            ? new[] { latDe, lonDe }
+            : [de.Latitude, de.Longitude];
+        var pontoPara = acessoNoDestino
+                && real is { AcessoLatitude: { } latPara,
+                    AcessoLongitude: { } lonPara }
+            ? new[] { latPara, lonPara }
+            : [para.Latitude, para.Longitude];
+        return new(
+            "caminhada", descricao,
+            Arredondar(real?.TempoMinutos
+                ?? TempoCaminhada(distanciaLinhaRetaMetros)),
+            Arredondar(real?.DistanciaMetros
+                ?? distanciaLinhaRetaMetros
+                    * FatorCaminhadaLinhaReta),
+            real is { Geometria.Length: >= 2 }
+                ? real.Geometria
+                : [pontoDe, pontoPara]);
+    }
+
+    // " pelo Acesso C da estacao ..." quando a ponta do
+    // trecho foi a entrada/saida mapeada da estacao.
+    private static string ViaAcesso(
+        CaminhadaRealService.TrechoCaminhada? trecho) =>
+        trecho?.AcessoNome is { Length: > 0 } nome
+            ? $" pelo {nome}" : "";
 
     // Rotulo honesto do trecho a pe: rua real do OSRM ou reta
     // estimada, para a tela nao vender precisao que nao tem.
@@ -1672,10 +1696,10 @@ public sealed partial class RotaDiretaService(
             Nome = destino.Nome, Latitude = destino.Latitude, Longitude = destino.Longitude
         };
         etapas.Add(EtapaCaminhada(
-            $"Caminhada de {origem.Nome} até {pernasCandidatas[0].ParadaEmbarque.Nome} ({RotuloCaminhada(caminhada?.Inicio)}).",
+            $"Caminhada de {origem.Nome} até {pernasCandidatas[0].ParadaEmbarque.Nome}{ViaAcesso(caminhada?.Inicio)} ({RotuloCaminhada(caminhada?.Inicio)}).",
             origemParada, pernasCandidatas[0].ParadaEmbarque,
             pernasCandidatas[0].ParadaEmbarque.DistanciaMetros,
-            caminhada?.Inicio));
+            caminhada?.Inicio, acessoNoDestino: true));
         for (var i = 0; i < pernas.Length; i++)
         {
             if (i > 0)
@@ -1713,7 +1737,7 @@ public sealed partial class RotaDiretaService(
                         ? $"Baldeação na mesma estação ({paradaTrocaA.Nome}): desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao} sem sair da estação, sem caminhada e sem penalidade de troca; só a espera assumida."
                         : mesmaParada
                         ? $"Baldeação em {paradaTrocaA.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao} na mesma parada. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida."
-                        : $"Baldeação com caminhada de {caminhadaTrocaMetros:0} m ({RotuloCaminhada(trechoTroca)}) de {paradaTrocaA.Nome} até {paradaTrocaB.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao}. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida.",
+                        : $"Baldeação com caminhada de {caminhadaTrocaMetros:0} m ({RotuloCaminhada(trechoTroca)}) de {paradaTrocaA.Nome}{ViaAcesso(trechoTroca)} até {paradaTrocaB.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao}. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida.",
                     Arredondar(penalidade + tempoCaminhadaTroca),
                     Arredondar(caminhadaTrocaMetros),
                     mesmaParada
@@ -1729,7 +1753,7 @@ public sealed partial class RotaDiretaService(
             etapas.Add(EtapaViagem(pernas[i]));
         }
         etapas.Add(EtapaCaminhada(
-            $"Caminhada de {pernasCandidatas[^1].ParadaDesembarque.Nome} até {destino.Nome} ({RotuloCaminhada(caminhada?.Fim)}).",
+            $"Caminhada de {pernasCandidatas[^1].ParadaDesembarque.Nome}{ViaAcesso(caminhada?.Fim)} até {destino.Nome} ({RotuloCaminhada(caminhada?.Fim)}).",
             pernasCandidatas[^1].ParadaDesembarque, destinoParada,
             pernasCandidatas[^1].ParadaDesembarque.DistanciaMetros,
             caminhada?.Fim));
@@ -2158,8 +2182,10 @@ LIMIT {LimiteParadasCandidatas};";
         if (!double.IsFinite(raio) || raio <= 0 || raio > RaioMaximoMetros)
             throw new ArgumentException(
                 $"raioCaminhadaMetros deve ser maior que 0 e no máximo {RaioMaximoMetros:0}.");
-        return (ValidarLugar(pedido.Origem, "origem"),
-            ValidarLugar(pedido.Destino, "destino"), raio,
+        return (AplicarEntradaCurada(
+                ValidarLugar(pedido.Origem, "origem")),
+            AplicarEntradaCurada(
+                ValidarLugar(pedido.Destino, "destino")), raio,
             ValidarOpcoes(pedido));
     }
 
