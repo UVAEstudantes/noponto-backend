@@ -273,4 +273,39 @@ public sealed class CaminhadaRealTests
         Assert.Equal(3, rota.Etapas[0].Geometria.Length);
         Assert.Equal(2, rota.Etapas[^1].Geometria.Length);
     }
+
+    [Fact]
+    public void EntradaSaoCristovaoCuradaVencePlataforma()
+    {
+        // Desembarque do trem em Sao Cristovao indo para a
+        // Veiga: mesmo sem POI de acesso na base, o Acesso C
+        // curado do OSM e a ponta da caminhada.
+        var entrada = RotaDiretaService.EscolherEntrada(
+            "São Cristóvão", -22.9095, -43.2225,
+            -22.911929, -43.221592, []);
+        Assert.NotNull(entrada);
+        Assert.Contains("Acesso C", entrada.Nome);
+        Assert.Equal(-22.910394, entrada.Latitude);
+    }
+
+    [Fact]
+    public void EntradaLongeDaEstacaoNaoEntra()
+    {
+        var entrada = RotaDiretaService.EscolherEntrada(
+            "Central", -22.9035, -43.1910,
+            -22.9100, -43.2000,
+            [new RotaDiretaService.EntradaEstacao(
+                "Acesso longe", -22.9200, -43.2100)]);
+        Assert.Null(entrada);
+    }
+
+    [Fact]
+    public void VeigaDestinoViraEntradaIbituruna()
+    {
+        var lugar = RotaDiretaService.AplicarEntradaCurada(
+            (-22.911151, -43.220605,
+                "Universidade Veiga de Almeida"));
+        Assert.Equal(-22.911929, lugar.Latitude);
+        Assert.Equal(-43.221592, lugar.Longitude);
+    }
 }

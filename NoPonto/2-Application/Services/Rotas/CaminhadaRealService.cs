@@ -46,6 +46,15 @@ public sealed class CaminhadaRealService(
         // escolhidas buscam) ou quando o /route nao respondeu:
         // a etapa entao desenha a reta entre as pontas.
         public double[][] Geometria { get; init; } = [];
+
+        // Entrada/saida da estacao usada como ponta do trecho
+        // no lugar do ponto da plataforma, quando o OSM tem o
+        // acesso mapeado. Nome vai para a descricao da etapa
+        // ("saia pelo Acesso C") e o ponto ancora o tracado e
+        // a reta de fallback na porta da estacao.
+        public string? AcessoNome { get; init; }
+        public double? AcessoLatitude { get; init; }
+        public double? AcessoLongitude { get; init; }
     }
 
     private static readonly ConcurrentDictionary<string,

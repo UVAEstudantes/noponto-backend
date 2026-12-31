@@ -28,13 +28,56 @@ public sealed partial class RotaDiretaService
             return pool;
 
         var pernasPorOpcao = pool.Select(PernasDaOpcao).ToArray();
-        var embarques = pernasPorOpcao
-            .Select(x => (x[0].ParadaEmbarque.Latitude,
-                x[0].ParadaEmbarque.Longitude))
+        // Estacao de trem/metro: a ponta da caminhada e a
+        // entrada/saida mapeada no OSM quando existe perto,
+        // nao a plataforma. E nela que a passarela liga.
+        var estacoesPool = pernasPorOpcao
+            .SelectMany(x => x.SelectMany(perna => new[]
+            {
+                (Parada: perna.ParadaEmbarque,
+                    Modal: perna.Embarque.ModalNome),
+                (Parada: perna.ParadaDesembarque,
+                    Modal: perna.Desembarque.ModalNome)
+            }))
+            .Where(x => ModalDeEstacao(x.Modal))
+            .Select(x => x.Parada)
+            .GroupBy(x => x.ParadaId).Select(x => x.First())
+            .ToArray();
+        var entradas = await EntradasDoPoolAsync(estacoesPool, ct);
+        (double Latitude, double Longitude) PontoCaminhada(
+            ParadaProxima parada, string modalNome,
+            (double Latitude, double Longitude) outro,
+            out EntradaEstacao? entrada)
+        {
+            entrada = ModalDeEstacao(modalNome)
+                ? EscolherEntrada(parada.Nome, parada.Latitude,
+                    parada.Longitude, outro.Latitude,
+                    outro.Longitude, entradas)
+                : null;
+            return entrada is null
+                ? (parada.Latitude, parada.Longitude)
+                : (entrada.Latitude, entrada.Longitude);
+        }
+        ((double Latitude, double Longitude) Ponto,
+            EntradaEstacao? Entrada) PontoComEntrada(
+            ParadaProxima parada, string modalNome,
+            (double Latitude, double Longitude) outro)
+        {
+            var ponto = PontoCaminhada(parada, modalNome, outro,
+                out var entrada);
+            return (ponto, entrada);
+        }
+        var pontosInicio = pernasPorOpcao.Select(x =>
+            PontoComEntrada(x[0].ParadaEmbarque,
+                x[0].Embarque.ModalNome,
+                (origem.Latitude, origem.Longitude))).ToArray();
+        var pontosFim = pernasPorOpcao.Select(x =>
+            PontoComEntrada(x[^1].ParadaDesembarque,
+                x[^1].Desembarque.ModalNome,
+                (destino.Latitude, destino.Longitude))).ToArray();
+        var embarques = pontosInicio.Select(x => x.Ponto)
             .Distinct().ToArray();
-        var desembarques = pernasPorOpcao
-            .Select(x => (x[^1].ParadaDesembarque.Latitude,
-                x[^1].ParadaDesembarque.Longitude))
+        var desembarques = pontosFim.Select(x => x.Ponto)
             .Distinct().ToArray();
         // Troca na mesma estacao de BRT nao tem trecho a pe e
         // nem entra na matriz do OSRM.
@@ -43,14 +86,25 @@ public sealed partial class RotaDiretaService
                 .Where(i => !MesmaEstacaoBrt(x[i], x[i + 1]))
                 .Select(i => (Anterior: x[i], Seguinte: x[i + 1])))
             .ToArray();
-        var trocaDesembarques = trocasAPe
-            .Select(x => (x.Anterior.ParadaDesembarque.Latitude,
-                x.Anterior.ParadaDesembarque.Longitude))
-            .Distinct().ToArray();
-        var trocaEmbarques = trocasAPe
-            .Select(x => (x.Seguinte.ParadaEmbarque.Latitude,
-                x.Seguinte.ParadaEmbarque.Longitude))
-            .Distinct().ToArray();
+        var pontosTroca = trocasAPe.Select(x => (
+            Desembarque: PontoCaminhada(
+                x.Anterior.ParadaDesembarque,
+                x.Anterior.Desembarque.ModalNome,
+                (x.Seguinte.ParadaEmbarque.Latitude,
+                    x.Seguinte.ParadaEmbarque.Longitude),
+                out var entradaDesembarque),
+            EntradaDesembarque: entradaDesembarque,
+            Embarque: PontoCaminhada(
+                x.Seguinte.ParadaEmbarque,
+                x.Seguinte.Embarque.ModalNome,
+                (x.Anterior.ParadaDesembarque.Latitude,
+                    x.Anterior.ParadaDesembarque.Longitude),
+                out var entradaEmbarque),
+            EntradaEmbarque: entradaEmbarque)).ToArray();
+        var trocaDesembarques = pontosTroca
+            .Select(x => x.Desembarque).Distinct().ToArray();
+        var trocaEmbarques = pontosTroca
+            .Select(x => x.Embarque).Distinct().ToArray();
 
         var inicio = await caminhadaReal.MatrizAsync(
             [(origem.Latitude, origem.Longitude)], embarques, ct);
@@ -63,28 +117,64 @@ public sealed partial class RotaDiretaService
 
         int Indice(
             (double Latitude, double Longitude)[] lista,
-            ParadaProxima parada) => Array.IndexOf(lista,
-                (parada.Latitude, parada.Longitude));
+            (double Latitude, double Longitude) ponto) =>
+            Array.IndexOf(lista, ponto);
+        // Trecho real carrega o acesso usado na ponta da
+        // estacao, para a etapa nomear a saida/entrada e o
+        // tracado ancorar nela.
+        CaminhadaRealService.TrechoCaminhada? ComAcesso(
+            CaminhadaRealService.TrechoCaminhada? trecho,
+            EntradaEstacao? entrada) =>
+            trecho is null || entrada is null ? trecho
+            : trecho with
+            {
+                AcessoNome = entrada.Nome,
+                AcessoLatitude = entrada.Latitude,
+                AcessoLongitude = entrada.Longitude
+            };
 
         return pool.Select((opcao, indice) =>
         {
             var pernas = pernasPorOpcao[indice];
-            var trechoInicio = Plausivel(
-                inicio[0, Indice(embarques, pernas[0].ParadaEmbarque)],
-                pernas[0].ParadaEmbarque.DistanciaMetros);
-            var trechoFim = Plausivel(
-                fim[Indice(desembarques, pernas[^1].ParadaDesembarque), 0],
-                pernas[^1].ParadaDesembarque.DistanciaMetros);
+            var trechoInicio = ComAcesso(Plausivel(
+                inicio[0, Indice(embarques,
+                    pontosInicio[indice].Ponto)],
+                DistanciaMetros(origem.Latitude, origem.Longitude,
+                    pontosInicio[indice].Ponto.Latitude,
+                    pontosInicio[indice].Ponto.Longitude)),
+                pontosInicio[indice].Entrada);
+            var trechoFim = ComAcesso(Plausivel(
+                fim[Indice(desembarques, pontosFim[indice].Ponto), 0],
+                DistanciaMetros(destino.Latitude, destino.Longitude,
+                    pontosFim[indice].Ponto.Latitude,
+                    pontosFim[indice].Ponto.Longitude)),
+                pontosFim[indice].Entrada);
             var distanciasTroca = DistanciasTrocaDaOpcao(opcao);
             var trechosTroca = distanciasTroca.Select((reta, i) =>
-                MesmaEstacaoBrt(pernas[i], pernas[i + 1])
-                    ? null
-                    : Plausivel(
-                        trocas[Indice(trocaDesembarques,
-                                pernas[i].ParadaDesembarque),
-                            Indice(trocaEmbarques,
-                                pernas[i + 1].ParadaEmbarque)],
-                        reta)).ToArray();
+            {
+                if (MesmaEstacaoBrt(pernas[i], pernas[i + 1]))
+                    return null;
+                var pontoDesembarque = PontoCaminhada(
+                    pernas[i].ParadaDesembarque,
+                    pernas[i].Desembarque.ModalNome,
+                    (pernas[i + 1].ParadaEmbarque.Latitude,
+                        pernas[i + 1].ParadaEmbarque.Longitude),
+                    out var entradaTroca);
+                var pontoEmbarque = PontoCaminhada(
+                    pernas[i + 1].ParadaEmbarque,
+                    pernas[i + 1].Embarque.ModalNome,
+                    (pernas[i].ParadaDesembarque.Latitude,
+                        pernas[i].ParadaDesembarque.Longitude),
+                    out _);
+                return ComAcesso(Plausivel(
+                    trocas[Indice(trocaDesembarques, pontoDesembarque),
+                        Indice(trocaEmbarques, pontoEmbarque)],
+                    DistanciaMetros(pontoDesembarque.Latitude,
+                        pontoDesembarque.Longitude,
+                        pontoEmbarque.Latitude,
+                        pontoEmbarque.Longitude)),
+                    entradaTroca);
+            }).ToArray();
 
             var trechos = new[] { trechoInicio }
                 .Concat(trechosTroca).Append(trechoFim).ToArray();
@@ -143,6 +233,15 @@ public sealed partial class RotaDiretaService
             }
             return indice;
         }
+        // Ponta da estacao do trecho: acesso usado no
+        // refinamento, ou o ponto da parada sem acesso.
+        (double, double) Ponta(
+            CaminhadaRealService.TrechoCaminhada? trecho,
+            ParadaProxima parada) =>
+            trecho is { AcessoLatitude: { } lat,
+                    AcessoLongitude: { } lon }
+                ? (lat, lon)
+                : (parada.Latitude, parada.Longitude);
         // Indices por opcao: inicio, trocas..., fim (-1 = reta).
         var indices = escolhidas.Select(opcao =>
         {
@@ -151,22 +250,22 @@ public sealed partial class RotaDiretaService
             {
                 opcao.Caminhada?.Inicio is null ? -1 : Registrar(
                     (origem.Latitude, origem.Longitude),
-                    (pernas[0].ParadaEmbarque.Latitude,
-                        pernas[0].ParadaEmbarque.Longitude))
+                    Ponta(opcao.Caminhada.Inicio,
+                        pernas[0].ParadaEmbarque))
             };
             for (var i = 0; i + 1 < pernas.Length; i++)
                 lista.Add(opcao.Caminhada is not null
                         && i < opcao.Caminhada.Trocas.Count
                         && opcao.Caminhada.Trocas[i] is not null
                     ? Registrar(
-                        (pernas[i].ParadaDesembarque.Latitude,
-                            pernas[i].ParadaDesembarque.Longitude),
+                        Ponta(opcao.Caminhada.Trocas[i],
+                            pernas[i].ParadaDesembarque),
                         (pernas[i + 1].ParadaEmbarque.Latitude,
                             pernas[i + 1].ParadaEmbarque.Longitude))
                     : -1);
             lista.Add(opcao.Caminhada?.Fim is null ? -1 : Registrar(
-                (pernas[^1].ParadaDesembarque.Latitude,
-                    pernas[^1].ParadaDesembarque.Longitude),
+                Ponta(opcao.Caminhada.Fim,
+                    pernas[^1].ParadaDesembarque),
                 (destino.Latitude, destino.Longitude)));
             return lista;
         }).ToArray();
