@@ -64,6 +64,7 @@
     "NoPonto.Tests.ConquistasContaTests",
     "NoPonto.Tests.Sn884VelocidadeRegraCongeladaTests",
     "NoPonto.Tests.RotaDiretaTests",
+    "NoPonto.Tests.CaminhadaRealTests",
     "NoPonto.Tests.BuscaLugaresTests",
     "NoPonto.Tests.RotasPublicasTests",
     "NoPonto.Tests.EmergenciaDiscoTests",
