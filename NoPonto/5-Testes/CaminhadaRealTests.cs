@@ -142,7 +142,7 @@ public sealed class CaminhadaRealTests
     }
 
     [Fact]
-    public async Task GeometriaLeRouteGeoJsonSimplificado()
+    public async Task GeometriaLeRouteGeoJsonCompleto()
     {
         var manipulador = new Manipulador(_ => Ok(
             """{"code":"Ok","routes":[{"geometry":{"type":"LineString","coordinates":[[-43.2001,-22.9001],[-43.205,-22.905],[-43.2099,-22.9099]]}}]}"""));
@@ -157,7 +157,7 @@ public sealed class CaminhadaRealTests
             CancellationToken.None);
 
         Assert.Contains("/route/v1/foot/-43.200000,-22.900000;"
-            + "-43.210000,-22.910000?overview=simplified"
+            + "-43.210000,-22.910000?overview=full"
             + "&geometries=geojson", manipulador.UltimaUrl);
         Assert.Equal(1, manipulador.Chamadas);
         var pontos = geometrias[0];
@@ -167,6 +167,23 @@ public sealed class CaminhadaRealTests
         Assert.Equal([-22.90, -43.20], pontos[0]);
         Assert.Equal([-22.905, -43.205], pontos[2]);
         Assert.Equal([-22.91, -43.21], pontos[^1]);
+    }
+
+    [Fact]
+    public async Task GeometriaNaoLigaRetaAtePontoLongeDoSnap()
+    {
+        // Destino tipo centro de campus: snap na rua de acesso,
+        // ponto pedido bem longe. Tracado termina no snap, sem
+        // reta atravessando a quadra ate o lado oposto.
+        var manipulador = new Manipulador(_ => Ok(
+            """{"code":"Ok","routes":[{"geometry":{"type":"LineString","coordinates":[[-43.2001,-22.9001],[-43.205,-22.905],[-43.2099,-22.9099]]}}]}"""));
+        var servico = Servico(manipulador);
+
+        var geometrias = await servico.GeometriasAsync(
+            [((-22.90, -43.20), (-22.911, -43.218))],
+            CancellationToken.None);
+
+        Assert.Equal([-22.9099, -43.2099], geometrias[0][^1]);
     }
 
     [Fact]
