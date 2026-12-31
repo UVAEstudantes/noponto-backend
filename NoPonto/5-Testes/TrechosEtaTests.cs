@@ -41,13 +41,15 @@ public sealed class TrechosEtaTests
     }
 
     private static EventoParadaDto Evento(DateTimeOffset estimada, int ordemAlvo,
-        double progresso, string linha = "838") => new(
+        double progresso, string linha = "838", double? velocidadeKmh = null) => new(
         $"road:B58147:{Ocorrencias[ordemAlvo - 1]:D}", TiposEventoParada.Arrival,
         Guid.NewGuid(), linha, "onibus", "onibus", Sentido, Guid.NewGuid(), Versao,
         Guid.NewGuid(), Ocorrencias[ordemAlvo - 1], "B58147", null, null, "B58147",
         null, null, estimada, (long)(estimada - Agora).TotalSeconds,
         "PhysicalCausal", "estimativa_fisica", Agora, true,
-        PosicaoNaRotaVeiculo: progresso);
+        PosicaoNaRotaVeiculo: progresso,
+        VelocidadeVeiculoKmh: velocidadeKmh,
+        VelocidadeVeiculoConfiavel: velocidadeKmh.HasValue);
 
     [Fact]
     public void CapturaTrechoConsecutivoDaMesmaViagem()
@@ -216,5 +218,64 @@ public sealed class TrechosEtaTests
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         Assert.DoesNotContain("posicaoNaRotaVeiculo", json);
         Assert.Contains("estimatedAt", json);
+    }
+
+    [Fact]
+    public void HibridoPertoPesaVelocidadeELongePesaTabela()
+    {
+        // Perto: candidato 120 s, velocidade daria 60 s, peso 0,8 -> 72 s.
+        var perto = TrechosEtaService.EstimarHibrido(
+            Evento(Agora.AddMinutes(2), 4, 0, velocidadeKmh: 36),
+            new EstimativaCandidatoTrechos(Agora.AddSeconds(120), 1, 1, 1, 600, 120),
+            Agora);
+        Assert.Equal(72, (perto!.Value - Agora).TotalSeconds, precision: 0);
+        // Longe: candidato 1200 s, velocidade daria 600 s, peso 0,2 -> 1080 s.
+        var longe = TrechosEtaService.EstimarHibrido(
+            Evento(Agora.AddMinutes(20), 4, 0, velocidadeKmh: 36),
+            new EstimativaCandidatoTrechos(Agora.AddSeconds(1200), 1, 3, 3, 6000, 1200),
+            Agora);
+        Assert.Equal(1080, (longe!.Value - Agora).TotalSeconds, precision: 0);
+        // Sem velocidade confiavel nao ha hibrido.
+        Assert.Null(TrechosEtaService.EstimarHibrido(
+            Evento(Agora.AddMinutes(2), 4, 0),
+            new EstimativaCandidatoTrechos(Agora.AddSeconds(120), 1, 1, 1, 600, 120),
+            Agora));
+    }
+
+    [Fact]
+    public void PareadoFechaTresMetodosNaMesmaPrevisao()
+    {
+        var opcoes = Opcoes();
+        var trechos = TrechosComEstrutura(opcoes);
+        var servico = new EtaShadowService(opcoes, trechos);
+        // Atual promete 10 min; candidato sem tabela: 3000 m a 20 km/h = 9 min;
+        // hibrido com 36 km/h mistura e fica entre os dois.
+        servico.Capturar([Evento(Agora.AddMinutes(10), 4, 0, velocidadeKmh: 36)], Agora);
+        var viagem = Guid.NewGuid();
+        servico.Fechar([Passagem(viagem, 4, Agora.AddMinutes(9))]);
+        var pareado = Assert.Single(servico.DrenarPareado());
+        Assert.Equal(1, pareado.Capturadas);
+        Assert.Equal(1, pareado.Comparacoes);
+        Assert.Equal(0, pareado.SemDesfecho);
+        Assert.Equal(-60, pareado.SomaErroAtual);
+        Assert.Equal(0, pareado.SomaErroCandidato, precision: 0);
+        Assert.True(pareado.SomaAbsHibrido < pareado.SomaAbsAtual);
+        Assert.Equal(1, pareado.VitoriasCandidato);
+        Assert.Equal(0, pareado.VitoriasAtual + pareado.VitoriasHibrido);
+        var celulas = servico.Drenar();
+        Assert.Equal(1, celulas.Single(c => c.Metodo == "hibrido").Fechadas);
+    }
+
+    [Fact]
+    public void PareadoExpiraSemDesfecho()
+    {
+        var opcoes = Opcoes();
+        var trechos = TrechosComEstrutura(opcoes);
+        var servico = new EtaShadowService(opcoes, trechos);
+        servico.Capturar([Evento(Agora.AddMinutes(10), 4, 0, velocidadeKmh: 36)], Agora);
+        Assert.Equal(1, servico.Expirar(Agora.AddMinutes(21)));
+        var pareado = Assert.Single(servico.DrenarPareado());
+        Assert.Equal(1, pareado.SemDesfecho);
+        Assert.Equal(0, pareado.Comparacoes);
     }
 }
