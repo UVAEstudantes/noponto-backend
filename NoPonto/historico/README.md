@@ -21,3 +21,4 @@ sobrescrever as anteriores. Este índice resume cada dia em uma linha.
 - [2026-12-28](2026-12-28.md) — SN884 operacional, velocidade ausente/implausivel sem descartar posicao, regra congelada da ponte em sombra e permanencia no terminal.
 - [2026-12-29](2026-12-29.md) — rotas multimodais públicas, cadeia de até 6 linhas forçadas, raio padrão de 1000 m e paradas antes do embarque.
 - [2026-12-30](2026-12-30.md) — drop do journal e do shadow de posição com SSD em 50% e correção da migration de índices mortos do histórico.
+- [2026-12-31](2026-12-31.md) — caminhada real nas rotas via OSRM foot local, com fallback para a reta rotulada.
