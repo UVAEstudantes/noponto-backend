@@ -400,7 +400,7 @@ public sealed class RotaDiretaTests
             null, null, 4.70m, null);
         Assert.False(rota.Troca!.MesmaParada);
         Assert.True(rota.Troca.DistanciaCaminhadaMetros > 0);
-        Assert.Contains("caminhada estimada", rota.Etapas[3].Descricao);
+        Assert.Contains("linha reta, sem caminho real", rota.Etapas[3].Descricao);
         // Tarifa de uma perna desconhecida nao vira soma parcial.
         Assert.Null(rota.Tarifa);
     }
