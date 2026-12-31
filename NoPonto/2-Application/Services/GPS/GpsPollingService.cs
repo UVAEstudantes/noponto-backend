@@ -880,6 +880,8 @@ public sealed class GpsPollingService : BackgroundService
                 "viagem_skipped_durable_writes={viagem_skipped_durable_writes} " +
                 "viagem_outbox_events={viagem_outbox_events} viagem_transacoes={viagem_transacoes} " +
                 "viagem_advisory_locks={viagem_advisory_locks} " +
+                "viagem_lotes={viagem_lotes} viagem_lote_itens={viagem_lote_itens} " +
+                "viagem_lote_fallbacks={viagem_lote_fallbacks} " +
                 "viagem_semantico_evento={viagem_semantico_evento} " +
                 "viagem_semantico_candidato={viagem_semantico_candidato} " +
                 "viagem_semantico_integridade={viagem_semantico_integridade} " +
@@ -1023,6 +1025,8 @@ public sealed class GpsPollingService : BackgroundService
                 performance.ViagemCheckpointWrites, performance.ViagemSemanticWrites,
                 performance.ViagemSkippedDurableWrites, performance.ViagemOutboxEvents,
                 performance.ViagemTransacoes, performance.ViagemAdvisoryLocks,
+                performance.ViagemLotes, performance.ViagemLoteItens,
+                performance.ViagemLoteFallbacks,
                 performance.ViagemSemanticoEvento, performance.ViagemSemanticoCandidato,
                 performance.ViagemSemanticoIntegridade, performance.ViagemSemanticoEstado,
                 performance.ViagemSemanticoConfirmacao, performance.ViagemSemanticoOutro,
