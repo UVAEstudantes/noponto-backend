@@ -37,7 +37,18 @@ public sealed record EstruturaPadraoTrechos(
 // velocidade padrao). Fracao 0 e candidato igual a fallback puro.
 public sealed record EstimativaCandidatoTrechos(
     DateTimeOffset EstimadaPara, double FracaoDistanciaComTabela,
-    int Trechos, int TrechosComTabela);
+    int Trechos, int TrechosComTabela,
+    double DistanciaRestanteMetros = 0, double Segundos = 0);
+
+// Agregado da comparacao pareada: mesma previsao, mesma chegada real, tres
+// metodos. Uma linha por dia/linha/horizonte/faixa/tipo de dia; vitoria e
+// menor erro absoluto na mesma previsao, empate nao conta para ninguem.
+public sealed record EtaPareadoPonto(
+    DateOnly Dia, string CodigoLinha, string Horizonte, string TipoDia, string Faixa,
+    long Capturadas, long Comparacoes, long SemDesfecho,
+    double SomaErroAtual, double SomaAbsAtual, long Acerto2Atual, long Acerto5Atual, long VitoriasAtual,
+    double SomaErroCandidato, double SomaAbsCandidato, long Acerto2Candidato, long Acerto5Candidato, long VitoriasCandidato,
+    double SomaErroHibrido, double SomaAbsHibrido, long Acerto2Hibrido, long Acerto5Hibrido, long VitoriasHibrido);
 
 // Ponto da serie por dia (horario do Rio) da comparacao nas mesmas
 // previsoes: metodo atual, candidato_trechos e vies_longe dividem a mesma
@@ -292,8 +303,33 @@ public sealed class TrechosEtaService(EtaShadowOptions options)
             return new EstimativaCandidatoTrechos(
                 agora.AddSeconds(segundos),
                 distanciaTotal > 0 ? distanciaComTabela / distanciaTotal : 0,
-                trechos, trechosComTabela);
+                trechos, trechosComTabela, distanciaTotal, segundos);
         }
+    }
+
+    // Hibrido em sombra: perto pesa a velocidade do veiculo, longe pesa a
+    // tabela de trechos. Peso da velocidade cai de 0,8 ate 2 min de
+    // horizonte para 0,2 a partir de 10 min, transicao linear entre os dois.
+    // Sem velocidade confiavel nao ha hibrido: cobertura honesta, sem fingir
+    // mistura com fallback.
+    public static DateTimeOffset? EstimarHibrido(EventoParadaDto evento,
+        EstimativaCandidatoTrechos candidato, DateTimeOffset agora)
+    {
+        if (!evento.VelocidadeVeiculoConfiavel
+            || evento.VelocidadeVeiculoKmh is not { } kmh
+            || !double.IsFinite(kmh) || kmh is < 1 or > 80
+            || candidato.DistanciaRestanteMetros <= 0
+            || candidato.Segundos <= 0)
+            return null;
+        var segundosVelocidade = candidato.DistanciaRestanteMetros / (kmh / 3.6);
+        var horizonteMin = candidato.Segundos / 60;
+        var pesoVelocidade = horizonteMin <= 2 ? 0.8
+            : horizonteMin >= 10 ? 0.2
+            : 0.8 - (horizonteMin - 2) / 8 * 0.6;
+        var segundos = pesoVelocidade * segundosVelocidade
+            + (1 - pesoVelocidade) * candidato.Segundos;
+        return double.IsFinite(segundos) && segundos > 0
+            ? agora.AddSeconds(segundos) : null;
     }
 
     // Drena os deltas de trecho para gravacao em lote no flush do shadow.
