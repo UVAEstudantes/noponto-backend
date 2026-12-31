@@ -36,15 +36,20 @@ public sealed partial class RotaDiretaService
             .Select(x => (x[^1].ParadaDesembarque.Latitude,
                 x[^1].ParadaDesembarque.Longitude))
             .Distinct().ToArray();
-        var trocaDesembarques = pernasPorOpcao
-            .SelectMany(x => x.SkipLast(1)
-                .Select(p => (p.ParadaDesembarque.Latitude,
-                    p.ParadaDesembarque.Longitude)))
+        // Troca na mesma estacao de BRT nao tem trecho a pe e
+        // nem entra na matriz do OSRM.
+        var trocasAPe = pernasPorOpcao
+            .SelectMany(x => Enumerable.Range(0, x.Length - 1)
+                .Where(i => !MesmaEstacaoBrt(x[i], x[i + 1]))
+                .Select(i => (Anterior: x[i], Seguinte: x[i + 1])))
+            .ToArray();
+        var trocaDesembarques = trocasAPe
+            .Select(x => (x.Anterior.ParadaDesembarque.Latitude,
+                x.Anterior.ParadaDesembarque.Longitude))
             .Distinct().ToArray();
-        var trocaEmbarques = pernasPorOpcao
-            .SelectMany(x => x.Skip(1)
-                .Select(p => (p.ParadaEmbarque.Latitude,
-                    p.ParadaEmbarque.Longitude)))
+        var trocaEmbarques = trocasAPe
+            .Select(x => (x.Seguinte.ParadaEmbarque.Latitude,
+                x.Seguinte.ParadaEmbarque.Longitude))
             .Distinct().ToArray();
 
         var inicio = await caminhadaReal.MatrizAsync(
@@ -72,12 +77,14 @@ public sealed partial class RotaDiretaService
                 pernas[^1].ParadaDesembarque.DistanciaMetros);
             var distanciasTroca = DistanciasTrocaDaOpcao(opcao);
             var trechosTroca = distanciasTroca.Select((reta, i) =>
-                Plausivel(
-                    trocas[Indice(trocaDesembarques,
-                            pernas[i].ParadaDesembarque),
-                        Indice(trocaEmbarques,
-                            pernas[i + 1].ParadaEmbarque)],
-                    reta)).ToArray();
+                MesmaEstacaoBrt(pernas[i], pernas[i + 1])
+                    ? null
+                    : Plausivel(
+                        trocas[Indice(trocaDesembarques,
+                                pernas[i].ParadaDesembarque),
+                            Indice(trocaEmbarques,
+                                pernas[i + 1].ParadaEmbarque)],
+                        reta)).ToArray();
 
             var trechos = new[] { trechoInicio }
                 .Concat(trechosTroca).Append(trechoFim).ToArray();

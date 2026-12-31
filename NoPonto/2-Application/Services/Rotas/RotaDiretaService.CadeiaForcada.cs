@@ -137,8 +137,10 @@ public sealed partial class RotaDiretaService
 
     // Combina a cadeia posicao a posicao: a primeira perna sai
     // das paradas da origem, a ultima chega nas do destino e
-    // cada troca e na mesma parada ou com caminhada de ate
-    // RaioTrocaMetros, igual a busca comum. Sem corte pela reta
+    // cada troca e na mesma parada, na mesma estacao de BRT
+    // (sem caminhada nem penalidade, alem do raio) ou com
+    // caminhada de ate RaioTrocaMetros, igual a busca comum.
+    // Sem corte pela reta
     // origem-destino: desvio em cadeia forcada e escolha de quem
     // pediu as linhas. Dominancia e teto de parciais entre
     // posicoes mantem o custo limitado mesmo com 6 pernas.
@@ -181,11 +183,26 @@ public sealed partial class RotaDiretaService
                 ocorrenciasPorPosicao[i + 1]
                     .Select(ParadaDaTroca).DistinctBy(x => x.ParadaId),
                 x => (x.Latitude, x.Longitude));
-        bool AlcancaSeguinte(int posicao, double latitude, double longitude) =>
+        // Chaves de estacao das paradas de BRT da posicao
+        // seguinte, para o desembarque na mesma estacao nascer
+        // mesmo alem do raio de troca a pe.
+        var estacoesSeguinte = new HashSet<string>?[total];
+        for (var i = 0; i < total - 1; i++)
+            estacoesSeguinte[i] = ocorrenciasPorPosicao[i + 1]
+                .Where(x => ModalChave(x.Ocorrencia.ModalNome) == "brt")
+                .SelectMany(x => ChavesEstacao(ParadaDaTroca(x)))
+                .ToHashSet();
+        bool AlcancaSeguinte(int posicao, OcorrenciaTroca desembarque) =>
             gradesSeguinte[posicao] is not { } grade
-            || VizinhosGrade(grade, latitude, longitude).Any(parada =>
-                DistanciaMetros(latitude, longitude,
-                    parada.Latitude, parada.Longitude) <= RaioTrocaMetros);
+            || VizinhosGrade(grade, desembarque.Latitude,
+                    desembarque.Longitude).Any(parada =>
+                    DistanciaMetros(desembarque.Latitude,
+                        desembarque.Longitude, parada.Latitude,
+                        parada.Longitude) <= RaioTrocaMetros)
+            || (ModalChave(desembarque.Ocorrencia.ModalNome) == "brt"
+                && estacoesSeguinte[posicao] is { } estacoes
+                && ChavesEstacao(ParadaDaTroca(desembarque))
+                    .Any(estacoes.Contains));
 
         // Primeira posicao: embarque perto da origem.
         var parciais = new List<ParcialCadeia>();
@@ -199,7 +216,7 @@ public sealed partial class RotaDiretaService
                 foreach (var desembarque in padrao.Where(x =>
                     x.Ocorrencia.Ordem > embarque.Ocorrencia.Ordem
                     && x.Ocorrencia.ParadaId != embarque.Ocorrencia.ParadaId
-                    && AlcancaSeguinte(0, x.Latitude, x.Longitude)))
+                    && AlcancaSeguinte(0, x)))
                 {
                     var paradaDesembarque = ParadaDaTroca(desembarque);
                     var distancia = DistanciaViagem(embarque.Ocorrencia,
@@ -239,6 +256,10 @@ public sealed partial class RotaDiretaService
                 .ToArray();
             var gradeEmbarques = GradeParadas(embarquesPorParada,
                 x => (x.Parada.Latitude, x.Parada.Longitude));
+            var estacoesEmbarques = IndiceEstacoes(embarquesPorParada,
+                x => x.Parada,
+                x => x.Entradas.Any(e => ModalChave(
+                    e.Embarque.Ocorrencia.ModalNome) == "brt"));
             // Linha repetida em posicoes vizinhas so quando a
             // pessoa pediu a mesma linha duas vezes seguidas.
             var repetidaPedida = forcadas[posicao].Modal
@@ -248,13 +269,10 @@ public sealed partial class RotaDiretaService
             foreach (var parcial in parciais)
             {
                 var desembarqueAnterior = parcial.Pernas[^1].ParadaDesembarque;
-                foreach (var (paradaEmbarque, entradas) in VizinhosGrade(
-                    gradeEmbarques, desembarqueAnterior.Latitude,
-                    desembarqueAnterior.Longitude))
+                foreach (var (paradaEmbarque, entradas) in CandidatosTroca(
+                    gradeEmbarques, estacoesEmbarques,
+                    desembarqueAnterior, x => x.Parada))
                 {
-                    var distanciaTroca = DistanciaTroca(
-                        desembarqueAnterior, paradaEmbarque);
-                    if (distanciaTroca > RaioTrocaMetros) continue;
                     foreach (var (padrao, embarque) in entradas)
                     {
                         if (!repetidaPedida
@@ -268,8 +286,7 @@ public sealed partial class RotaDiretaService
                             && (ultima
                                 ? destinoPorParada.ContainsKey(
                                     x.Ocorrencia.ParadaId)
-                                : AlcancaSeguinte(posicao,
-                                    x.Latitude, x.Longitude))))
+                                : AlcancaSeguinte(posicao, x))))
                         {
                             var paradaDesembarque = ultima
                                 ? destinoPorParada[
@@ -285,8 +302,13 @@ public sealed partial class RotaDiretaService
                                 embarque.Ocorrencia,
                                 desembarque.Ocorrencia, paradaEmbarque,
                                 paradaDesembarque, distancia);
+                            var distanciaTroca = DistanciaTroca(
+                                parcial.Pernas[^1], perna);
+                            if (distanciaTroca > RaioTrocaMetros)
+                                continue;
                             var tempo = parcial.TempoParcial
-                                + PenalidadeTrocaMinutos
+                                + PenalidadeTroca(
+                                    parcial.Pernas[^1], perna)
                                 + TempoCaminhada(distanciaTroca)
                                 + EsperaModal(ModalChave(
                                     embarque.Ocorrencia.ModalNome))
