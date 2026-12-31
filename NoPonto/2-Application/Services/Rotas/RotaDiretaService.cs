@@ -579,12 +579,14 @@ public sealed partial class RotaDiretaService(
             var escolhida = escolhidas[i];
             var pernas = PernasDaOpcao(escolhida);
             var alternativas = alternativasPorRota[i]
-                .Select(daPerna => (IReadOnlyList<AlternativaPernaRotaResposta>)
+                .Select((daPerna, indicePerna) =>
+                    (IReadOnlyList<AlternativaPernaRotaResposta>)
                     daPerna.Select(perna => MontarAlternativa(perna,
                         GeometriaDe(perna),
                         // Alternativa na segunda perna de BRT da
                         // mesma estacao tambem nao paga de novo.
-                        i > 0 && MesmaEstacaoBrt(pernas[i - 1], perna)
+                        indicePerna > 0 && MesmaEstacaoBrt(
+                            pernas[indicePerna - 1], perna)
                             ? 0m : TarifaDe(perna),
                         ParadasDe(perna), AntesDe(perna),
                         ParadasAntesDe(perna))).ToArray())
