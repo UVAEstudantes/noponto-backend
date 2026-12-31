@@ -11,26 +11,38 @@ namespace NoPonto.Application.Rotas;
 // caminhada comeca/termina nela, que e onde a passarela e o
 // caminho interno (footway) ligam na rua. Sem entrada perto,
 // fica o ponto da parada, como antes.
+//
+// Entrada e do modal: subway_entrance e porta do metro, e
+// quem desce do trem nao pode sair por ela sem pagar o metro
+// (Sao Cristovao Acesso C e do metro; o trem sai pela
+// passarela). Entrada de outro modal nunca entra.
 public sealed partial class RotaDiretaService
 {
+    // Modal null e entrada generica (entrance nomeado sem
+    // dono claro); "metro"/"trem" so serve aquele modal.
     internal sealed record EntradaEstacao(
-        string Nome, double Latitude, double Longitude);
+        string Nome, double Latitude, double Longitude,
+        string? Modal = null);
 
     // Entrada precisa estar perto da estacao para ser dela:
     // alem disso e entrada de outro lugar.
     internal const double RaioEntradaEstacaoMetros = 600;
 
     // Acessos conhecidos que a base de POIs pode nao ter com
-    // nome de acesso. Sao Cristovao Acesso C vem do OSM
-    // (node railway=subway_entrance "Acesso C (Estacao Sao
-    // Cristovao)"); a passarela footway dele cruza a via e
-    // liga na Av. Maracana, caminho da Veiga.
+    // nome de acesso, um por modal. Sao Cristovao: Acesso C
+    // vem do OSM (node railway=subway_entrance) e e porta do
+    // metro; o trem sai pela passarela footway que cruza a
+    // via e desce na Av. Maracana, caminho da Veiga. Quem
+    // desce do trem nao usa o Acesso C sem pagar o metro.
     private static readonly (string Estacao, EntradaEstacao Entrada)[]
         EntradasCuradas =
         [
             ("sao cristovao", new EntradaEstacao(
                 "Acesso C da estação São Cristóvão",
-                -22.910394, -43.220010))
+                -22.910394, -43.220010, "metro")),
+            ("sao cristovao", new EntradaEstacao(
+                "passarela da estação São Cristóvão",
+                -22.910646, -43.221808, "trem"))
         ];
 
     // Entrada curada de lugar: destino no meio do campus faz a
@@ -42,8 +54,12 @@ public sealed partial class RotaDiretaService
         AplicarEntradaCurada(
             (double Latitude, double Longitude, string Nome) lugar)
     {
-        if (BuscaLugaresService.Normalizar(lugar.Nome)
-                .Contains("veiga de almeida")
+        var nome = BuscaLugaresService.Normalizar(lugar.Nome);
+        // Lugar salvo como "UVA" e o mesmo campus: sem o nome
+        // inteiro a entrada curada nao entrava e a caminhada
+        // final caia na reta ate o meio do campus.
+        if ((nome.Contains("veiga de almeida")
+                || nome.Split(' ').Contains("uva"))
             && DistanciaMetros(lugar.Latitude, lugar.Longitude,
                 -22.911929, -43.221592) <= 1500)
             return (-22.911929, -43.221592, lugar.Nome);
@@ -56,15 +72,19 @@ public sealed partial class RotaDiretaService
     // a parada, para nao trocar a plataforma por uma entrada
     // longe so porque ela aponta para o destino.
     internal static EntradaEstacao? EscolherEntrada(
-        string nomeParada, double latitudeParada,
+        string nomeParada, string modalNome, double latitudeParada,
         double longitudeParada, double latitudeOutro,
         double longitudeOutro,
         IReadOnlyList<EntradaEstacao> candidatas)
     {
         var nomeNormalizado = BuscaLugaresService.Normalizar(nomeParada);
-        var todas = candidatas.Concat(EntradasCuradas
-            .Where(x => nomeNormalizado.Contains(x.Estacao))
-            .Select(x => x.Entrada));
+        var modal = ModalChave(modalNome);
+        var todas = candidatas
+            .Where(x => x.Modal is null || x.Modal == modal)
+            .Concat(EntradasCuradas
+                .Where(x => nomeNormalizado.Contains(x.Estacao)
+                    && x.Entrada.Modal == modal)
+                .Select(x => x.Entrada));
         return todas
             .Select(entrada => (Entrada: entrada,
                 AteParada: DistanciaMetros(latitudeParada,
@@ -95,7 +115,7 @@ public sealed partial class RotaDiretaService
         var leste = estacoes.Max(x => x.Longitude) + margem;
         try
         {
-            return await db.Pois.AsNoTracking()
+            return (await db.Pois.AsNoTracking()
                 .Where(x => x.StatusCuradoria
                         == StatusCuradoriaPoi.Ativo
                     && x.Localizacao.Y >= sul
@@ -105,9 +125,17 @@ public sealed partial class RotaDiretaService
                     && (EF.Functions.ILike(x.Nome, "%acesso%")
                         || EF.Functions.ILike(x.Nome, "%entrada%")))
                 .Take(200)
+                .Select(x => new
+                {
+                    x.Nome, x.Categoria,
+                    Latitude = x.Localizacao.Y,
+                    Longitude = x.Localizacao.X
+                })
+                .ToListAsync(ct))
                 .Select(x => new EntradaEstacao(
-                    x.Nome, x.Localizacao.Y, x.Localizacao.X))
-                .ToListAsync(ct);
+                    x.Nome, x.Latitude, x.Longitude,
+                    ModalDaEntradaPoi(x.Nome, x.Categoria)))
+                .ToList();
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
@@ -115,6 +143,21 @@ public sealed partial class RotaDiretaService
             // da parada, como antes; busca nao quebra por isso.
             return [];
         }
+    }
+
+    // Dono da entrada importada: subway_entrance vira POI de
+    // categoria "Entrada do Metro" e so serve o metro; nome
+    // ou categoria de trem/supervia so serve o trem. O resto
+    // e entrance generico, sem dono claro.
+    internal static string? ModalDaEntradaPoi(
+        string nome, string? categoria)
+    {
+        var texto = BuscaLugaresService.Normalizar(
+            $"{nome} {categoria}");
+        if (texto.Contains("metro")) return "metro";
+        if (texto.Contains("trem") || texto.Contains("supervia"))
+            return "trem";
+        return null;
     }
 
     private static bool ModalDeEstacao(string modalNome) =>
