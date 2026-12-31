@@ -150,8 +150,9 @@ public sealed partial class ViagemOperacionalRepository
         {
             await using var connection = await source.OpenConnectionAsync(item.Ct);
             var gravacao = await GravarIndividualAsync(connection, item.Preparada, item.Ct);
-            var resultado = gravacao.Conflito
-                ?? await PosCommitAsync(item.Preparada, gravacao.Durable,
+            var resultado = gravacao.Conflito is { } conflito
+                ? conflito
+                : await PosCommitAsync(item.Preparada, gravacao.Durable,
                     gravacao.NextVersion, item.Ct);
             item.Conclusao.TrySetResult(resultado);
         }

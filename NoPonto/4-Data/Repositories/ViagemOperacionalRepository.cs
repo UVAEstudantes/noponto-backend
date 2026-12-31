@@ -376,7 +376,7 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                 return await EnfileirarLoteAsync(preparada, ct);
             }
             var gravacao = await GravarIndividualAsync(connection, preparada, ct);
-            if (gravacao.Conflito is not null) return gravacao.Conflito;
+            if (gravacao.Conflito is { } conflito) return conflito;
             return await PosCommitAsync(preparada, gravacao.Durable, gravacao.NextVersion, ct);
         }
         catch (FormatException ex)
