@@ -115,7 +115,7 @@ public sealed partial class RotaDiretaService
         var leste = estacoes.Max(x => x.Longitude) + margem;
         try
         {
-            return await db.Pois.AsNoTracking()
+            return (await db.Pois.AsNoTracking()
                 .Where(x => x.StatusCuradoria
                         == StatusCuradoriaPoi.Ativo
                     && x.Localizacao.Y >= sul
