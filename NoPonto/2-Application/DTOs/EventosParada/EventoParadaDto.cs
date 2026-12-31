@@ -55,7 +55,11 @@ public sealed record EventoParadaDto(
     DateTimeOffset? PredictionValidUntilUtc = null,
     // Progresso do veiculo no tracado, so para o candidato de ETA em
     // sombra somar os trechos restantes. Fora do contrato HTTP.
-    [property: JsonIgnore] double? PosicaoNaRotaVeiculo = null);
+    [property: JsonIgnore] double? PosicaoNaRotaVeiculo = null,
+    // Velocidade do veiculo para o hibrido do ETA em sombra. Fora do
+    // contrato HTTP, como o progresso acima.
+    [property: JsonIgnore] double? VelocidadeVeiculoKmh = null,
+    [property: JsonIgnore] bool VelocidadeVeiculoConfiavel = false);
 
 public interface IEventosParadaService
 {

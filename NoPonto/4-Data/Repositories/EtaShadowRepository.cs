@@ -267,7 +267,7 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
             SELECT pg_total_relation_size('"EtaShadowAgregados"')
                  + pg_total_relation_size('"EtaShadowSerieHora"')
                  + pg_total_relation_size('"EtaTrechosAgregados"')
-                 + pg_total_relation_size('"EtaCandidatoSerieDia"'), count(*),
+                 + pg_total_relation_size('"EtaCandidatoSerieDia"') + pg_total_relation_size('"EtaPareadoAgregados"'), count(*),
                 extract(epoch FROM max("AtualizadoEmUtc"))
             FROM "EtaShadowAgregados"
             """);
@@ -471,7 +471,7 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
                     "OcorrenciaOrigemId","OcorrenciaDestinoId")),
                 coalesce(sum("Contagem"),0), count(DISTINCT "CodigoLinha"),
                 pg_total_relation_size('"EtaTrechosAgregados"')
-                    + pg_total_relation_size('"EtaCandidatoSerieDia"'),
+                    + pg_total_relation_size('"EtaCandidatoSerieDia"') + pg_total_relation_size('"EtaPareadoAgregados"'),
                 extract(epoch FROM max("AtualizadoEmUtc"))
             FROM "EtaTrechosAgregados"
             """);
@@ -594,6 +594,121 @@ public sealed class EtaShadowRepository(NpgsqlDataSource source)
         }
         return porVersao.Select(par => new EstruturaPadraoTrechos(
             par.Key, par.Value.Comprimento, par.Value.Ocorrencias)).ToArray();
+    }
+
+    // Grava os deltas pareados, aditivo como os demais agregados.
+    public async Task GravarPareadoAsync(
+        IReadOnlyList<EtaPareadoPonto> pontos, CancellationToken ct)
+    {
+        if (pontos.Count == 0) return;
+        await using var connection = await source.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        foreach (var ponto in pontos)
+        {
+            await using var command = new NpgsqlCommand("""
+                INSERT INTO "EtaPareadoAgregados" (
+                    "Dia","CodigoLinha","Horizonte","TipoDia","Faixa","Capturadas",
+                    "Comparacoes","SemDesfecho",
+                    "SomaErroAtual","SomaAbsAtual","Acerto2Atual","Acerto5Atual","VitoriasAtual",
+                    "SomaErroCandidato","SomaAbsCandidato","Acerto2Candidato","Acerto5Candidato","VitoriasCandidato",
+                    "SomaErroHibrido","SomaAbsHibrido","Acerto2Hibrido","Acerto5Hibrido","VitoriasHibrido",
+                    "AtualizadoEmUtc")
+                VALUES (@dia,@linha,@horizonte,@tipoDia,@faixa,@capturadas,
+                    @comparacoes,@semDesfecho,
+                    @somaErroAtual,@somaAbsAtual,@acerto2Atual,@acerto5Atual,@vitoriasAtual,
+                    @somaErroCandidato,@somaAbsCandidato,@acerto2Candidato,@acerto5Candidato,@vitoriasCandidato,
+                    @somaErroHibrido,@somaAbsHibrido,@acerto2Hibrido,@acerto5Hibrido,@vitoriasHibrido,
+                    now())
+                ON CONFLICT ("Dia","CodigoLinha","Horizonte","TipoDia","Faixa") DO UPDATE SET
+                    "Capturadas"="EtaPareadoAgregados"."Capturadas"+EXCLUDED."Capturadas",
+                    "Comparacoes"="EtaPareadoAgregados"."Comparacoes"+EXCLUDED."Comparacoes",
+                    "SemDesfecho"="EtaPareadoAgregados"."SemDesfecho"+EXCLUDED."SemDesfecho",
+                    "SomaErroAtual"="EtaPareadoAgregados"."SomaErroAtual"+EXCLUDED."SomaErroAtual",
+                    "SomaAbsAtual"="EtaPareadoAgregados"."SomaAbsAtual"+EXCLUDED."SomaAbsAtual",
+                    "Acerto2Atual"="EtaPareadoAgregados"."Acerto2Atual"+EXCLUDED."Acerto2Atual",
+                    "Acerto5Atual"="EtaPareadoAgregados"."Acerto5Atual"+EXCLUDED."Acerto5Atual",
+                    "VitoriasAtual"="EtaPareadoAgregados"."VitoriasAtual"+EXCLUDED."VitoriasAtual",
+                    "SomaErroCandidato"="EtaPareadoAgregados"."SomaErroCandidato"+EXCLUDED."SomaErroCandidato",
+                    "SomaAbsCandidato"="EtaPareadoAgregados"."SomaAbsCandidato"+EXCLUDED."SomaAbsCandidato",
+                    "Acerto2Candidato"="EtaPareadoAgregados"."Acerto2Candidato"+EXCLUDED."Acerto2Candidato",
+                    "Acerto5Candidato"="EtaPareadoAgregados"."Acerto5Candidato"+EXCLUDED."Acerto5Candidato",
+                    "VitoriasCandidato"="EtaPareadoAgregados"."VitoriasCandidato"+EXCLUDED."VitoriasCandidato",
+                    "SomaErroHibrido"="EtaPareadoAgregados"."SomaErroHibrido"+EXCLUDED."SomaErroHibrido",
+                    "SomaAbsHibrido"="EtaPareadoAgregados"."SomaAbsHibrido"+EXCLUDED."SomaAbsHibrido",
+                    "Acerto2Hibrido"="EtaPareadoAgregados"."Acerto2Hibrido"+EXCLUDED."Acerto2Hibrido",
+                    "Acerto5Hibrido"="EtaPareadoAgregados"."Acerto5Hibrido"+EXCLUDED."Acerto5Hibrido",
+                    "VitoriasHibrido"="EtaPareadoAgregados"."VitoriasHibrido"+EXCLUDED."VitoriasHibrido",
+                    "AtualizadoEmUtc"=now()
+                """, connection, transaction);
+            command.Parameters.AddWithValue("dia", ponto.Dia);
+            command.Parameters.AddWithValue("linha", ponto.CodigoLinha);
+            command.Parameters.AddWithValue("horizonte", ponto.Horizonte);
+            command.Parameters.AddWithValue("tipoDia", ponto.TipoDia);
+            command.Parameters.AddWithValue("faixa", ponto.Faixa);
+            command.Parameters.AddWithValue("capturadas", ponto.Capturadas);
+            command.Parameters.AddWithValue("comparacoes", ponto.Comparacoes);
+            command.Parameters.AddWithValue("semDesfecho", ponto.SemDesfecho);
+            command.Parameters.AddWithValue("somaErroAtual", ponto.SomaErroAtual);
+            command.Parameters.AddWithValue("somaAbsAtual", ponto.SomaAbsAtual);
+            command.Parameters.AddWithValue("acerto2Atual", ponto.Acerto2Atual);
+            command.Parameters.AddWithValue("acerto5Atual", ponto.Acerto5Atual);
+            command.Parameters.AddWithValue("vitoriasAtual", ponto.VitoriasAtual);
+            command.Parameters.AddWithValue("somaErroCandidato", ponto.SomaErroCandidato);
+            command.Parameters.AddWithValue("somaAbsCandidato", ponto.SomaAbsCandidato);
+            command.Parameters.AddWithValue("acerto2Candidato", ponto.Acerto2Candidato);
+            command.Parameters.AddWithValue("acerto5Candidato", ponto.Acerto5Candidato);
+            command.Parameters.AddWithValue("vitoriasCandidato", ponto.VitoriasCandidato);
+            command.Parameters.AddWithValue("somaErroHibrido", ponto.SomaErroHibrido);
+            command.Parameters.AddWithValue("somaAbsHibrido", ponto.SomaAbsHibrido);
+            command.Parameters.AddWithValue("acerto2Hibrido", ponto.Acerto2Hibrido);
+            command.Parameters.AddWithValue("acerto5Hibrido", ponto.Acerto5Hibrido);
+            command.Parameters.AddWithValue("vitoriasHibrido", ponto.VitoriasHibrido);
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        await transaction.CommitAsync(ct);
+    }
+
+    // Poda pareado alem da retencao, no mesmo flush da serie.
+    public async Task PodarPareadoAsync(int retencaoDias, CancellationToken ct)
+    {
+        await using var command = source.CreateCommand(
+            "DELETE FROM \"EtaPareadoAgregados\" WHERE \"Dia\" < (now() AT TIME ZONE 'America/Sao_Paulo')::date - @dias");
+        command.Parameters.AddWithValue("dias", retencaoDias);
+        await command.ExecuteNonQueryAsync(ct);
+    }
+
+    // Agregados pareados desde o dia, filtro opcional de linha.
+    public async Task<IReadOnlyList<EtaPareadoPonto>> ListarPareadoAsync(
+        DateOnly desde, CancellationToken ct, string? linha = null)
+    {
+        await using var command = source.CreateCommand("""
+            SELECT "Dia","CodigoLinha","Horizonte","TipoDia","Faixa","Capturadas",
+                "Comparacoes","SemDesfecho",
+                "SomaErroAtual","SomaAbsAtual","Acerto2Atual","Acerto5Atual","VitoriasAtual",
+                "SomaErroCandidato","SomaAbsCandidato","Acerto2Candidato","Acerto5Candidato","VitoriasCandidato",
+                "SomaErroHibrido","SomaAbsHibrido","Acerto2Hibrido","Acerto5Hibrido","VitoriasHibrido"
+            FROM "EtaPareadoAgregados"
+            WHERE "Dia" >= @desde
+              AND (@linha IS NULL OR upper("CodigoLinha") = upper(@linha))
+            ORDER BY "Dia","CodigoLinha","Horizonte","Faixa"
+            LIMIT 20000
+            """);
+        command.Parameters.AddWithValue("desde", desde);
+        command.Parameters.Add(ParametroTexto("linha", linha));
+        var resultado = new List<EtaPareadoPonto>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            resultado.Add(new EtaPareadoPonto(
+                reader.GetFieldValue<DateOnly>(0), reader.GetString(1),
+                reader.GetString(2), reader.GetString(3), reader.GetString(4),
+                reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7),
+                reader.GetDouble(8), reader.GetDouble(9), reader.GetInt64(10),
+                reader.GetInt64(11), reader.GetInt64(12),
+                reader.GetDouble(13), reader.GetDouble(14), reader.GetInt64(15),
+                reader.GetInt64(16), reader.GetInt64(17),
+                reader.GetDouble(18), reader.GetDouble(19), reader.GetInt64(20),
+                reader.GetInt64(21), reader.GetInt64(22)));
+        return resultado;
     }
 
     private static NpgsqlParameter ParametroTexto(string nome, string? valor) => new()

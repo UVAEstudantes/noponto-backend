@@ -58,6 +58,10 @@ public sealed class EtaShadowOptions
     // depois de fechar a leitura da coleta em andamento.
     public bool CapturaTrechos { get; set; }
     public bool CandidatoTrechos { get; set; }
+    // Comparacao pareada atual x candidato x hibrido nas mesmas previsoes
+    // das linhas piloto. Nasce ligada junto do candidato: sem candidato
+    // nao ha pareado, e desligar aqui para so a terceira coluna.
+    public bool ComparacaoPareada { get; set; } = true;
     // Contagem minima para um trecho sair do fallback e precificar pelo
     // tempo medio observado.
     public int TrechosMinContagem { get; set; } = 3;
@@ -197,6 +201,7 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
         // ou sem estrutura para estimar. DiaCaptura e o dia no Rio da
         // captura, para a serie por dia do candidato.
         DateTimeOffset? EstimadaCandidato = null, DateTimeOffset? EstimadaVies = null,
+        DateTimeOffset? EstimadaHibrido = null,
         double FracaoDistanciaComTabela = 0, DateOnly DiaCaptura = default);
 
     // Ultima observacao do veiculo no fluxo de identidade, so para classificar
@@ -236,6 +241,26 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
     private readonly Dictionary<string, (bool ComSentido, DateTimeOffset Desde, DateTimeOffset UltimaObservacaoEm)> _identidade = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, EstadoRegua> _regua = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(DateOnly, string, string, string), AcumuladorDia> _candidatoDia = new();
+    private readonly Dictionary<(DateOnly, string, string, string, string), AcumuladorPareado> _pareado = new();
+
+    private sealed class AcumuladorPareado
+    {
+        public long Capturadas, Comparacoes, SemDesfecho;
+        public double SomaErroAtual, SomaAbsAtual, SomaErroCandidato, SomaAbsCandidato;
+        public double SomaErroHibrido, SomaAbsHibrido;
+        public long Acerto2Atual, Acerto5Atual, VitoriasAtual;
+        public long Acerto2Candidato, Acerto5Candidato, VitoriasCandidato;
+        public long Acerto2Hibrido, Acerto5Hibrido, VitoriasHibrido;
+    }
+
+    private AcumuladorPareado Pareado(DateOnly dia, string linha, string horizonte,
+        string tipoDia, string faixa)
+    {
+        var chave = (dia, linha, horizonte, tipoDia, faixa);
+        if (!_pareado.TryGetValue(chave, out var acumulador))
+            _pareado[chave] = acumulador = new AcumuladorPareado();
+        return acumulador;
+    }
 
     private sealed class AcumuladorDia
     {
@@ -486,6 +511,7 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                 // estrutura carregada, a previsao segue sem candidato.
                 DateTimeOffset? estimadaCandidato = null;
                 DateTimeOffset? estimadaVies = null;
+                DateTimeOffset? estimadaHibrido = null;
                 var fracaoComTabela = 0.0;
                 var diaCaptura = default(DateOnly);
                 if (options.CandidatoTrechos && trechos is not null
@@ -508,6 +534,16 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                     // A linha "atual" da serie por dia so conta previsao que
                     // tambem teve candidato: comparacao nas mesmas previsoes.
                     Dia(diaCaptura, "atual", evento.CodigoLinha, horizonte).Capturadas++;
+                    if (options.ComparacaoPareada
+                        && TrechosEtaService.EstimarHibrido(evento, candidato, agora)
+                            is { } hibrido)
+                    {
+                        estimadaHibrido = hibrido;
+                        Celula(evento.CodigoLinha, horizonte, tipoDia, faixa,
+                            "hibrido").Capturadas++;
+                        Pareado(diaCaptura, evento.CodigoLinha, horizonte,
+                            tipoDia, faixa).Capturadas++;
+                    }
                     if (horizonteMin >= options.ViesHorizonteMinimoMinutos)
                     {
                         estimadaVies = agora.AddSeconds(
@@ -529,7 +565,8 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                     options.ReguaHonesta ? evento.SentidoId : Guid.Empty,
                     options.ReguaHonesta
                         && evento.StationRole == PapeisEstacaoEvento.Destination,
-                    estimadaCandidato, estimadaVies, fracaoComTabela, diaCaptura));
+                    estimadaCandidato, estimadaVies, estimadaHibrido,
+                    fracaoComTabela, diaCaptura));
             }
         }
     }
@@ -597,6 +634,39 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                     }
                     if (pendente.EstimadaVies is { } estimadaVies)
                         FecharSombra(pendente, "vies_longe", estimadaVies, cruzamento);
+                    if (pendente.EstimadaCandidato is { } candPareado
+                        && pendente.EstimadaHibrido is { } hibPareado)
+                    {
+                        FecharSombra(pendente, "hibrido", hibPareado, cruzamento);
+                        var erroCandidato = (cruzamento - candPareado).TotalSeconds;
+                        var erroHibrido = (cruzamento - hibPareado).TotalSeconds;
+                        var pareado = Pareado(pendente.DiaCaptura, pendente.CodigoLinha,
+                            pendente.Horizonte, pendente.TipoDia, pendente.Faixa);
+                        pareado.Comparacoes++;
+                        pareado.SomaErroAtual += erro;
+                        pareado.SomaAbsAtual += Math.Abs(erro);
+                        pareado.SomaErroCandidato += erroCandidato;
+                        pareado.SomaAbsCandidato += Math.Abs(erroCandidato);
+                        pareado.SomaErroHibrido += erroHibrido;
+                        pareado.SomaAbsHibrido += Math.Abs(erroHibrido);
+                        if (Math.Abs(erro) <= 120) pareado.Acerto2Atual++;
+                        if (Math.Abs(erro) <= 300) pareado.Acerto5Atual++;
+                        if (Math.Abs(erroCandidato) <= 120) pareado.Acerto2Candidato++;
+                        if (Math.Abs(erroCandidato) <= 300) pareado.Acerto5Candidato++;
+                        if (Math.Abs(erroHibrido) <= 120) pareado.Acerto2Hibrido++;
+                        if (Math.Abs(erroHibrido) <= 300) pareado.Acerto5Hibrido++;
+                        var menor = Math.Min(Math.Abs(erro),
+                            Math.Min(Math.Abs(erroCandidato), Math.Abs(erroHibrido)));
+                        var vencedores = (Math.Abs(erro) == menor ? 1 : 0)
+                            + (Math.Abs(erroCandidato) == menor ? 1 : 0)
+                            + (Math.Abs(erroHibrido) == menor ? 1 : 0);
+                        if (vencedores == 1)
+                        {
+                            if (Math.Abs(erro) == menor) pareado.VitoriasAtual++;
+                            else if (Math.Abs(erroCandidato) == menor) pareado.VitoriasCandidato++;
+                            else pareado.VitoriasHibrido++;
+                        }
+                    }
                 }
             }
         }
@@ -645,6 +715,14 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                         pendente.Horizonte).SemDesfecho++;
                     Dia(pendente.DiaCaptura, "atual", pendente.CodigoLinha,
                         pendente.Horizonte).SemDesfecho++;
+                }
+                if (pendente.EstimadaHibrido is not null)
+                {
+                    Celula(pendente.CodigoLinha, pendente.Horizonte, pendente.TipoDia,
+                        pendente.Faixa, "hibrido").SemDesfecho++;
+                    Pareado(pendente.DiaCaptura, pendente.CodigoLinha,
+                        pendente.Horizonte, pendente.TipoDia,
+                        pendente.Faixa).SemDesfecho++;
                 }
                 if (pendente.EstimadaVies is not null)
                 {
@@ -828,6 +906,27 @@ public sealed class EtaShadowService(EtaShadowOptions options, TrechosEtaService
                 par.Value.ExpiradasDesconhecida,
                 (long[])par.Value.HistogramaPerda.Clone())).ToArray();
             _serie.Clear();
+            return resultado;
+        }
+    }
+
+    // Drena os deltas pareados para gravacao em lote.
+    public IReadOnlyList<EtaPareadoPonto> DrenarPareado()
+    {
+        lock (_gate)
+        {
+            var resultado = _pareado.Select(par => new EtaPareadoPonto(
+                par.Key.Item1, par.Key.Item2, par.Key.Item3, par.Key.Item4, par.Key.Item5,
+                par.Value.Capturadas, par.Value.Comparacoes, par.Value.SemDesfecho,
+                par.Value.SomaErroAtual, par.Value.SomaAbsAtual,
+                par.Value.Acerto2Atual, par.Value.Acerto5Atual, par.Value.VitoriasAtual,
+                par.Value.SomaErroCandidato, par.Value.SomaAbsCandidato,
+                par.Value.Acerto2Candidato, par.Value.Acerto5Candidato,
+                par.Value.VitoriasCandidato,
+                par.Value.SomaErroHibrido, par.Value.SomaAbsHibrido,
+                par.Value.Acerto2Hibrido, par.Value.Acerto5Hibrido,
+                par.Value.VitoriasHibrido)).ToArray();
+            _pareado.Clear();
             return resultado;
         }
     }
