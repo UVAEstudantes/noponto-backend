@@ -26,6 +26,16 @@ public sealed class GpsPollingOptions
     public int    CommitDelayViagemMicrossegundos { get; set; } = 10_000;
     /// <summary>Transações ativas mínimas para o Postgres aplicar o delay.</summary>
     public int    CommitSiblingsViagem            { get; set; } = 2;
+    /// <summary>
+    /// Batch writer: escritas duraveis ja decididas de varios veiculos
+    /// compartilham uma transacao/commit. Rollback sem deploy via
+    /// GpsPolling__BatchViagemHabilitado=false.
+    /// </summary>
+    public bool   BatchViagemHabilitado           { get; set; } = true;
+    /// <summary>Veiculos por transacao do batch writer.</summary>
+    public int    TamanhoLoteViagem               { get; set; } = 50;
+    /// <summary>Janela para juntar veiculos no lote, em ms.</summary>
+    public int    JanelaLoteViagemMs              { get; set; } = 25;
     public int    MaxIdadeGpsSegundos             { get; set; } = 300;
     /// <summary>
     /// Intervalo máximo entre snapshots duráveis não semânticos da viagem.

@@ -38,6 +38,11 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
     private readonly SemaphoreSlim _transacoesDuraveis = new(
         GroupCommitViagemPolicy.MaxTransacoes(options.Value), GroupCommitViagemPolicy.MaxTransacoes(options.Value));
     private int _groupCommitSemPrivilegioAvisado;
+    // Batch writer: fila de escritas duraveis ja decididas aguardando
+    // compartilhar uma transacao. Singleton, vale para o processo inteiro.
+    private readonly object _loteLock = new();
+    private readonly List<ItemLoteViagem> _lotePendente = [];
+    private bool _loteFlushAgendado;
 
     public Task<ViagemObservadaResultado> TentarAtualizarAsync(string ordem, Guid padraoVersaoId,
         DateTimeOffset timestampGps, double posicaoNaRota, CancellationToken ct) =>
@@ -110,7 +115,8 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
 
     private async Task<ViagemObservadaResultado> TentarAtualizarInternoAsync(
         PosicaoVeiculoDto gps, ContextoOperacional? contexto,
-        ResultadoProjecaoOperacional projecao, bool snapshotFornecido, CancellationToken ct)
+        ResultadoProjecaoOperacional projecao, bool snapshotFornecido, CancellationToken ct,
+        bool forcarIndividual = false)
     {
         var semMatching = gps.PadraoVersaoId is null || gps.PosicaoNaRota is null;
         var itinerary = gps.PadraoVersaoId.GetValueOrDefault();
@@ -350,90 +356,28 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
                 }
             }
 
-            EstadoDuravel? durable;
-            long nextVersion;
-            // Breakdown observacional: espera na fila do semáforo separada
-            // da duração segurando o semáforo (transação + fsync).
-            var esperaInicio = Stopwatch.GetTimestamp();
-            await _transacoesDuraveis.WaitAsync(ct);
-            GpsCommitPerformanceContext.Current?.RegistrarViagemSemaforoEspera(
-                Stopwatch.GetElapsedTime(esperaInicio));
-            var transacaoInicio = Stopwatch.GetTimestamp();
-            try
-            {
-            await using var transaction = await connection.BeginTransactionAsync(
-                System.Data.IsolationLevel.ReadCommitted, ct);
-            GpsCommitPerformanceContext.Current?.RegistrarViagemTransacao();
-            GpsCommitPerformanceContext.Current?.RegistrarViagemCommitDelay(
-                await ConfigurarGroupCommitAsync(connection, transaction, ct));
-            // Lock por veiculo cobre inclusive a primeira insercao, sem lock global.
-            await using (var advisory = new NpgsqlCommand(
-                "SELECT pg_advisory_xact_lock(hashtextextended(@ordem, 0))", connection, transaction))
-            {
-                advisory.Parameters.AddWithValue("ordem", gps.Ordem);
-                await advisory.ExecuteNonQueryAsync(ct);
-                GpsCommitPerformanceContext.Current?.RegistrarViagemAdvisoryLock();
-            }
-
-            durable = await LerDuravelAsync(connection, transaction, gps.Ordem, true, ct);
-            GpsCommitPerformanceContext.Current?.RegistrarViagemPgRead();
-            if (snapshotFornecido && VersaoContexto(contexto) != (durable?.Versao ?? 0))
-                return durable?.Estado.Observada is { } atualDuravel
-                    && gps.TimestampGps <= atualDuravel.TimestampUltimaAtualizacao
-                    ? new(ViagemObservadaStatus.RejectedOlderOrEqual, atualDuravel)
-                    : new(ViagemObservadaStatus.Conflict, durable?.Estado.Observada ?? contexto?.Observada);
-            if (previous?.Integridade != durable?.Estado.Integridade)
-                return new(ViagemObservadaStatus.Conflict,durable?.Estado.Observada);
             var encoded = ViagemOperacionalCodec.Encode(decision.Estado);
             decision.Estado.Integridade?.Validar(decision.Estado);
             _ = ViagemOperacionalCodec.Decode(ViagemOperacionalCodec.Names.Zip(encoded)
                 .ToDictionary(x => x.First, x => x.Second), gps.Ordem);
             foreach (var evento in decision.Eventos) EventoViagemValidator.Validar(evento);
-            nextVersion = (durable?.Versao ?? 0) + 1;
-            await GravarEstadoAsync(connection, transaction, gps.Ordem, encoded, nextVersion,
-                decision.Estado.Integridade, ct);
-            if (AfterDurableStateWriteAsync is not null)
-                await AfterDurableStateWriteAsync();
-            await InserirOutboxAsync(connection, transaction, decision.Eventos, ct);
-            if (AfterDurableOutboxWriteAsync is not null)
-                await AfterDurableOutboxWriteAsync();
-            await transaction.CommitAsync(ct);
-            }
-            finally
+            var preparada = new EscritaDuravelPreparada(gps, contexto, snapshotFornecido,
+                previous, decision, transition, baseline, motivo, encoded,
+                GpsCommitPerformanceContext.Current,
+                GpsCommitPerformanceContext.DiagnosticCurrent);
+            if (!forcarIndividual && BatchViagemPolicy.Habilitado(options.Value)
+                && BeforeDurableProjectionAsync is null
+                && AfterDurableStateWriteAsync is null
+                && AfterDurableOutboxWriteAsync is null)
             {
-                GpsCommitPerformanceContext.Current?.RegistrarViagemTransacaoDuracao(
-                    Stopwatch.GetElapsedTime(transacaoInicio));
-                _transacoesDuraveis.Release();
+                // Libera a conexao de leitura antes de esperar o lote: a
+                // transacao do lote abre a propria conexao.
+                await connection.DisposeAsync();
+                return await EnfileirarLoteAsync(preparada, ct);
             }
-            GpsCommitPerformanceContext.DiagnosticCurrent?.RegistrarEventosCommit(decision.Eventos);
-            if (decision.Estado.Integridade?.Continuidade == ContinuidadeCircular.Ambigua
-                && previous?.Integridade?.Continuidade != ContinuidadeCircular.Ambigua)
-                logger.LogWarning("Viagem circular {viagem} de {ordem} protegida: {motivo}.",
-                    decision.Estado.Observada.ViagemId, gps.Ordem, decision.Estado.Integridade.Motivo);
-            else if (previous?.Integridade?.Continuidade == ContinuidadeCircular.Ambigua
-                && ViagemOperacionalRegra.IdentidadeConfiavel(decision.Estado))
-                logger.LogInformation("Continuidade de {ordem} recuperada: execução {anterior} -> {atual}, volta {volta}.",
-                    gps.Ordem,previous.Observada.ViagemId,decision.Estado.Observada.ViagemId,decision.Estado.Observada.Volta);
-            var checkpointUtc = UtcNow();
-            GpsCommitPerformanceContext.Current?.RegistrarViagemDurableWrite(
-                motivo == MotivoPersistenciaViagem.Checkpoint, decision.Eventos.Count,
-                motivo == MotivoPersistenciaViagem.Semantica
-                    ? PersistenciaViagemOperacional.ClassificarSemantico(
-                        previous, decision.Estado, decision.Eventos)
-                    : null);
-            if (BeforeDurableProjectionAsync is not null)
-                await BeforeDurableProjectionAsync();
-            await ProjetarRedisAsync(gps.Ordem, decision.Estado, decision.Eventos,
-                nextVersion, checkpointUtc, ct);
-            var status = durable is null ? ViagemObservadaStatus.Created : ViagemObservadaStatus.Updated;
-            return new(status, decision.Estado.Observada)
-            {
-                PersistidoDuravelmente = true,
-                EstadoOperacional = decision.Estado,
-                OcorrenciasUltrapassadas = status == ViagemObservadaStatus.Updated && !baseline
-                    && previous?.Estado != EstadoViagem.Finalizada ? transition.Ultrapassadas : [],
-                ProximaOcorrenciaOperacional = transition.Proxima,
-            };
+            var gravacao = await GravarIndividualAsync(connection, preparada, ct);
+            if (gravacao.Conflito is { } conflito) return conflito;
+            return await PosCommitAsync(preparada, gravacao.Durable, gravacao.NextVersion, ct);
         }
         catch (FormatException ex)
         {
@@ -472,20 +416,26 @@ public sealed partial class ViagemOperacionalRepository(IConnectionMultiplexer r
         await using var command = new NpgsqlCommand(sql, connection, transaction);
         command.Parameters.AddWithValue("ordem", ordem);
         await using var reader = await command.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct)) return null;
-        var values = JsonSerializer.Deserialize<string[]>(reader.GetString(0))
+        return await reader.ReadAsync(ct) ? ParseDuravel(reader, ordem, 0) : null;
+    }
+
+    private static EstadoDuravel ParseDuravel(NpgsqlDataReader reader, string ordem, int offset)
+    {
+        var values = JsonSerializer.Deserialize<string[]>(reader.GetString(offset))
             ?? throw new FormatException("Estado duravel vazio.");
         if (values.Length != ViagemOperacionalCodec.Names.Length)
             throw new FormatException("Versao desconhecida do estado duravel.");
         var state = ViagemOperacionalCodec.Decode(ViagemOperacionalCodec.Names.Take(values.Length).Zip(values)
             .ToDictionary(x => x.First, x => x.Second), ordem);
-        if (!reader.IsDBNull(3))
+        if (!reader.IsDBNull(offset + 3))
         {
-            state = state with { Integridade = JsonSerializer.Deserialize<IntegridadeCircular>(reader.GetString(3))
+            state = state with { Integridade = JsonSerializer.Deserialize<IntegridadeCircular>(
+                reader.GetString(offset + 3))
                 ?? throw new FormatException("Integridade circular vazia.") };
             state.Integridade.Validar(state);
         }
-        return new(state, reader.GetInt64(1), reader.GetFieldValue<DateTimeOffset>(2));
+        return new(state, reader.GetInt64(offset + 1),
+            reader.GetFieldValue<DateTimeOffset>(offset + 2));
     }
 
     private static async Task GravarEstadoAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

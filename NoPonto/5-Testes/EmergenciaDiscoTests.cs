@@ -67,6 +67,34 @@ public sealed class EmergenciaDiscoTests
     }
 
     [Fact]
+    public void BatchWriterViagem_DefaultsClampsERollback()
+    {
+        var options = new GpsPollingOptions();
+        Assert.True(BatchViagemPolicy.Habilitado(options));
+        Assert.Equal(50, BatchViagemPolicy.Tamanho(options));
+        Assert.Equal(25, BatchViagemPolicy.JanelaMs(options));
+        Assert.False(BatchViagemPolicy.Habilitado(
+            new GpsPollingOptions { BatchViagemHabilitado = false }));
+        Assert.False(BatchViagemPolicy.Habilitado(
+            new GpsPollingOptions { TamanhoLoteViagem = 1 }));
+        Assert.Equal(100, BatchViagemPolicy.Tamanho(
+            new GpsPollingOptions { TamanhoLoteViagem = 999 }));
+        Assert.Equal(0, BatchViagemPolicy.JanelaMs(
+            new GpsPollingOptions { JanelaLoteViagemMs = -5 }));
+        Assert.Equal(200, BatchViagemPolicy.JanelaMs(
+            new GpsPollingOptions { JanelaLoteViagemMs = 9999 }));
+    }
+
+    [Fact]
+    public void BatchWriterViagem_OrdemFixaSemDuplicadoNoLote()
+    {
+        var (lote, duplicados) = BatchViagemPolicy.OrdenarSemDuplicados(
+            ["B2", "A1", "B2", "C3", "A1"], ordem => ordem);
+        Assert.Equal(["A1", "B2", "C3"], lote);
+        Assert.Equal(["A1", "B2"], duplicados);
+    }
+
+    [Fact]
     public void MotivoSemantico_ClassificaBreakdownSemMudarDecisao()
     {
         var agora = DateTimeOffset.UtcNow;
