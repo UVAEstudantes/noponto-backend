@@ -110,6 +110,78 @@ public sealed partial class RotaDiretaService
         }).ToArray();
     }
 
+
+    // Busca o tracado pelas ruas so dos trechos reais das
+    // opcoes escolhidas (inicio, trocas e fim distintos) e
+    // anexa em cada trecho. Trecho na reta nao busca: etapa
+    // desenha a reta rotulada. Falha do /route mantem tempo e
+    // distancia reais e so o desenho volta para a reta.
+    private async Task<IReadOnlyList<OpcaoRota>> AnexarGeometriasCaminhadaAsync(
+        (double Latitude, double Longitude, string Nome) origem,
+        (double Latitude, double Longitude, string Nome) destino,
+        IReadOnlyList<OpcaoRota> escolhidas, CancellationToken ct)
+    {
+        if (caminhadaReal is null || !caminhadaReal.Habilitado)
+            return escolhidas;
+        var pares = new List<((double, double), (double, double))>();
+        var indicePorPar = new Dictionary<string, int>();
+        int Registrar((double, double) de, (double, double) para)
+        {
+            var chave = $"{de}>{para}";
+            if (!indicePorPar.TryGetValue(chave, out var indice))
+            {
+                indice = pares.Count;
+                indicePorPar[chave] = indice;
+                pares.Add((de, para));
+            }
+            return indice;
+        }
+        // Indices por opcao: inicio, trocas..., fim (-1 = reta).
+        var indices = escolhidas.Select(opcao =>
+        {
+            var pernas = PernasDaOpcao(opcao);
+            var lista = new List<int>
+            {
+                opcao.Caminhada?.Inicio is null ? -1 : Registrar(
+                    (origem.Latitude, origem.Longitude),
+                    (pernas[0].ParadaEmbarque.Latitude,
+                        pernas[0].ParadaEmbarque.Longitude))
+            };
+            for (var i = 0; i + 1 < pernas.Length; i++)
+                lista.Add(opcao.Caminhada is not null
+                        && i < opcao.Caminhada.Trocas.Count
+                        && opcao.Caminhada.Trocas[i] is not null
+                    ? Registrar(
+                        (pernas[i].ParadaDesembarque.Latitude,
+                            pernas[i].ParadaDesembarque.Longitude),
+                        (pernas[i + 1].ParadaEmbarque.Latitude,
+                            pernas[i + 1].ParadaEmbarque.Longitude))
+                    : -1);
+            lista.Add(opcao.Caminhada?.Fim is null ? -1 : Registrar(
+                (pernas[^1].ParadaDesembarque.Latitude,
+                    pernas[^1].ParadaDesembarque.Longitude),
+                (destino.Latitude, destino.Longitude)));
+            return lista;
+        }).ToArray();
+        if (pares.Count == 0) return escolhidas;
+        var geometrias = await caminhadaReal.GeometriasAsync(pares, ct);
+        CaminhadaRealService.TrechoCaminhada? ComGeometria(
+            CaminhadaRealService.TrechoCaminhada? trecho, int indice) =>
+            trecho is null || indice < 0
+                || geometrias[indice].Length < 2
+                ? trecho
+                : trecho with { Geometria = geometrias[indice] };
+        return escolhidas.Select((opcao, i) =>
+            opcao.Caminhada is null ? opcao : opcao with
+            {
+                Caminhada = new CaminhadaOpcao(
+                    ComGeometria(opcao.Caminhada.Inicio, indices[i][0]),
+                    opcao.Caminhada.Trocas.Select((trecho, j) =>
+                        ComGeometria(trecho, indices[i][j + 1])).ToArray(),
+                    ComGeometria(opcao.Caminhada.Fim, indices[i][^1]))
+            }).ToList();
+    }
+
     // Resposta do OSRM fora do plausivel para a reta conhecida
     // (snap em rua errada, volta absurda) nao entra: fica a
     // reta estimada, que erra menos que um caminho errado.

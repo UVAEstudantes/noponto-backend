@@ -39,10 +39,22 @@ public sealed class CaminhadaRealService(
     // Trecho a pe refinado: distancia e tempo pelas ruas. Real
     // false e a reta com fator de correcao, rotulada estimativa.
     internal sealed record TrechoCaminhada(
-        double DistanciaMetros, double TempoMinutos, bool Real);
+        double DistanciaMetros, double TempoMinutos, bool Real)
+    {
+        // Tracado pelas ruas em [latitude, longitude], vindo do
+        // /route simplificado. Vazio ate buscar (so as opcoes
+        // escolhidas buscam) ou quando o /route nao respondeu:
+        // a etapa entao desenha a reta entre as pontas.
+        public double[][] Geometria { get; init; } = [];
+    }
 
     private static readonly ConcurrentDictionary<string,
         (DateTimeOffset Expira, TrechoCaminhada? Trecho)> Cache = new();
+    private static readonly ConcurrentDictionary<string,
+        (DateTimeOffset Expira, double[][] Geometria)> CacheGeometria = new();
+    // Teto de pontos do tracado a pe na resposta: simplified do
+    // OSRM ja enxuga, o teto protege payload em caminhada longa.
+    internal const int MaximoPontosGeometria = 300;
     private static DateTimeOffset _cooldownAte = DateTimeOffset.MinValue;
 
     public bool Habilitado =>
@@ -133,6 +145,120 @@ public sealed class CaminhadaRealService(
         return resultado;
     }
 
+
+    // Tracados pelas ruas dos pares pedidos, na mesma ordem.
+    // So as opcoes escolhidas chamam (ate ~10 rotas, pares
+    // distintos), nunca o pool inteiro: /route e uma chamada
+    // por par, em paralelo com teto e mesmo orcamento/cooldown
+    // do /table. Par sem resposta volta vazio e a etapa desenha
+    // a reta; tempo/distancia reais do /table nao mudam.
+    internal async Task<double[][][]> GeometriasAsync(
+        IReadOnlyList<((double Latitude, double Longitude) De,
+            (double Latitude, double Longitude) Para)> pares,
+        CancellationToken ct)
+    {
+        var resultado = pares.Select(_ => Array.Empty<double[]>())
+            .ToArray();
+        if (!Habilitado || pares.Count == 0) return resultado;
+        var faltando = new List<int>();
+        for (var i = 0; i < pares.Count; i++)
+        {
+            if (CacheGeometria.TryGetValue(
+                    Chave(pares[i].De, pares[i].Para), out var emCache)
+                && emCache.Expira > DateTimeOffset.UtcNow)
+                resultado[i] = emCache.Geometria;
+            else
+                faltando.Add(i);
+        }
+        if (faltando.Count == 0
+            || DateTimeOffset.UtcNow < _cooldownAte)
+            return resultado;
+        using var orcamento = CancellationTokenSource
+            .CreateLinkedTokenSource(ct);
+        orcamento.CancelAfter(OrcamentoTotal);
+        using var semaforo = new SemaphoreSlim(8);
+        try
+        {
+            await Task.WhenAll(faltando.Select(async i =>
+            {
+                await semaforo.WaitAsync(orcamento.Token);
+                try
+                {
+                    resultado[i] = await ChamarRouteAsync(
+                        pares[i].De, pares[i].Para, orcamento.Token);
+                    if (CacheGeometria.Count > CacheTeto)
+                        CacheGeometria.Clear();
+                    CacheGeometria[Chave(pares[i].De, pares[i].Para)] =
+                        (DateTimeOffset.UtcNow + CacheValidade,
+                            resultado[i]);
+                }
+                finally { semaforo.Release(); }
+            }));
+        }
+        catch (Exception ex) when (ex is HttpRequestException
+            or TaskCanceledException or JsonException
+            or InvalidOperationException)
+        {
+            if (ct.IsCancellationRequested) throw;
+            _cooldownAte = DateTimeOffset.UtcNow + CooldownFalha;
+        }
+        return resultado;
+    }
+
+    private async Task<double[][]> ChamarRouteAsync(
+        (double Latitude, double Longitude) de,
+        (double Latitude, double Longitude) para,
+        CancellationToken ct)
+    {
+        string Coord((double Latitude, double Longitude) p) =>
+            string.Create(CultureInfo.InvariantCulture,
+                $"{p.Longitude:F6},{p.Latitude:F6}");
+        var url = $"{BaseUrl}/route/v1/foot/{Coord(de)};{Coord(para)}"
+            + "?overview=simplified&geometries=geojson";
+        var cliente = httpFactory.CreateClient(NomeClienteHttp);
+        using var resposta = await cliente.GetAsync(url, ct);
+        resposta.EnsureSuccessStatusCode();
+        using var documento = JsonDocument.Parse(
+            await resposta.Content.ReadAsStringAsync(ct));
+        var raiz = documento.RootElement;
+        if (raiz.GetProperty("code").GetString() != "Ok")
+            return [];
+        var rotas = raiz.GetProperty("routes");
+        if (rotas.GetArrayLength() == 0) return [];
+        var coordenadas = rotas[0].GetProperty("geometry")
+            .GetProperty("coordinates");
+        var pontos = new List<double[]>();
+        foreach (var coordenada in coordenadas.EnumerateArray())
+        {
+            // GeoJSON e [longitude, latitude]; a resposta da rota
+            // usa [latitude, longitude] em toda geometria.
+            var ponto = new[]
+            {
+                coordenada[1].GetDouble(), coordenada[0].GetDouble()
+            };
+            if (pontos.Count == 0
+                || pontos[^1][0] != ponto[0]
+                || pontos[^1][1] != ponto[1])
+                pontos.Add(ponto);
+        }
+        if (pontos.Count < 2) return [];
+        // Liga o tracado as pontas pedidas (o OSRM comeca/termina
+        // no snap da rua mais proxima, a poucos metros).
+        if (pontos[0][0] != de.Latitude
+            || pontos[0][1] != de.Longitude)
+            pontos.Insert(0, [de.Latitude, de.Longitude]);
+        if (pontos[^1][0] != para.Latitude
+            || pontos[^1][1] != para.Longitude)
+            pontos.Add([para.Latitude, para.Longitude]);
+        if (pontos.Count <= MaximoPontosGeometria)
+            return pontos.ToArray();
+        var passo = (double)(pontos.Count - 1)
+            / (MaximoPontosGeometria - 1);
+        return Enumerable.Range(0, MaximoPontosGeometria)
+            .Select(i => pontos[(int)Math.Round(i * passo)])
+            .ToArray();
+    }
+
     private async Task<TrechoCaminhada?[,]> ChamarTableAsync(
         IReadOnlyList<(double Latitude, double Longitude)> origens,
         IReadOnlyList<(double Latitude, double Longitude)> destinos,
@@ -199,6 +325,7 @@ public sealed class CaminhadaRealService(
     internal static void LimparEstadoParaTeste()
     {
         Cache.Clear();
+        CacheGeometria.Clear();
         _cooldownAte = DateTimeOffset.MinValue;
     }
 }
