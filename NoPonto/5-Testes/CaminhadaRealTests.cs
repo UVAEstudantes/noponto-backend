@@ -34,14 +34,15 @@ public sealed class CaminhadaRealTests
     }
 
     private static CaminhadaRealService Servico(
-        Manipulador manipulador, bool habilitado = true)
+        Manipulador manipulador, bool habilitado = true,
+        string? baseUrl = "http://osrm-teste:5000")
     {
         CaminhadaRealService.LimparEstadoParaTeste();
         var configuracao = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Osrm:Habilitado"] = habilitado.ToString(),
-                ["Osrm:BaseUrl"] = "http://osrm-teste:5000"
+                ["Osrm:BaseUrl"] = baseUrl
             }).Build();
         return new CaminhadaRealService(
             new Fabrica(manipulador), configuracao);
@@ -72,6 +73,21 @@ public sealed class CaminhadaRealTests
         Assert.Contains("sources=0;1", manipulador.UltimaUrl);
         Assert.Contains("destinations=2;3", manipulador.UltimaUrl);
         Assert.Contains("annotations=duration,distance",
+            manipulador.UltimaUrl);
+    }
+
+    [Fact]
+    public async Task SemBaseUrlUsaOsrmNaRedeInterna()
+    {
+        var manipulador = new Manipulador(_ => Ok(
+            """{"code":"Ok","durations":[[300]],"distances":[[400]]}"""));
+        var servico = Servico(manipulador, baseUrl: null);
+
+        await servico.MatrizAsync(
+            [(-22.90, -43.20)], [(-22.91, -43.21)],
+            CancellationToken.None);
+
+        Assert.StartsWith("http://osrm:5000/table/v1/foot/",
             manipulador.UltimaUrl);
     }
 

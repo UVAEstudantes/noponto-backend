@@ -16,10 +16,9 @@ namespace NoPonto.Application.Rotas;
 //
 // Configuracao por ambiente, sem segredo:
 //   Osrm__Habilitado=true|false (padrao true)
-//   Osrm__BaseUrl=http://host.docker.internal:5001 (padrao)
-// O container da API precisa alcancar o OSRM: host.docker.internal
-// exige extra_hosts host-gateway no compose, ou aponte BaseUrl
-// para o container do OSRM na mesma rede (ex.: http://osrm:5000).
+//   Osrm__BaseUrl=http://osrm:5000 (padrao)
+// O container do OSRM roda na mesma rede Docker da API
+// (noponto_default) com alias osrm, sem exposicao externa.
 // Falha entra em cooldown de 60 s para nao pagar timeout em toda
 // busca enquanto o OSRM estiver fora.
 public sealed class CaminhadaRealService(
@@ -52,7 +51,7 @@ public sealed class CaminhadaRealService(
 
     private string BaseUrl =>
         (configuracao["Osrm:BaseUrl"] is { Length: > 0 } url
-            ? url : "http://host.docker.internal:5001").TrimEnd('/');
+            ? url : "http://osrm:5000").TrimEnd('/');
 
     // Matriz de trechos a pe de cada origem para cada destino,
     // na mesma ordem das listas. Posicao null e trecho sem
