@@ -124,6 +124,26 @@ public sealed class AdminEtaShadowController(EtaShadowService shadow,
         }
     }
 
+    /// <summary>Comparacao pareada atual x candidato x hibrido nas mesmas previsoes.</summary>
+    /// <param name="dias">Janela em dias (1 a 90).</param>
+    /// <param name="linha">Filtra por linha piloto, ex.: 884.</param>
+    /// <param name="ct">Cancelamento da requisicao.</param>
+    [HttpGet("pareado")]
+    [ProducesResponseType<EtaPareadoDto>(200)]
+    [ProducesResponseType(401)]
+    [ProducesResponseType(503)]
+    public async Task<ActionResult<EtaPareadoDto>> Pareado(
+        [FromQuery] int dias, [FromQuery] string? linha, CancellationToken ct)
+    {
+        var janela = Math.Clamp(dias <= 0 ? 7 : dias, 1, 90);
+        var hojeRio = EtaShadowService.DiaRioDe(DateTimeOffset.UtcNow);
+        var desde = hojeRio.AddDays(-(janela - 1));
+        var pontos = await repository.ListarPareadoAsync(desde, ct, Limpar(linha));
+        return Ok(EtaPareadoDto.De(
+            shadow.Options.CandidatoTrechos && shadow.Options.ComparacaoPareada,
+            janela, desde, Limpar(linha), pontos));
+    }
+
     /// <summary>Resumao em uma tela: coleta viva, erro, cobertura e identidade.</summary>
     /// <param name="linha">Filtra por linha, ex.: 838. Sem filtro, rede amostrada.</param>
     /// <param name="ct">Cancelamento da requisicao.</param>
@@ -1339,5 +1359,108 @@ public sealed record TrechoMapaDto(
             && (posicaoDestino - posicaoOrigem) * celula.ComprimentoPadraoMetros > 0)
             return (posicaoDestino - posicaoOrigem) * celula.ComprimentoPadraoMetros.Value;
         return null;
+    }
+}
+
+// Comparacao pareada: mesma previsao, mesma chegada real, tres metodos.
+// So entra previsao que teve candidato e hibrido; vitoria e menor erro
+// absoluto na mesma previsao, empate nao conta para ninguem.
+public sealed record EtaPareadoMetodoDto(
+    double? ErroAbsolutoMedioSegundos, double? ErroMedioSegundos,
+    double? Acerto2MinPercentual, double? Acerto5MinPercentual,
+    long Vitorias, double? VitoriasPercentual);
+
+public sealed record EtaPareadoMetodosDto(
+    EtaPareadoMetodoDto Atual, EtaPareadoMetodoDto Candidato,
+    EtaPareadoMetodoDto Hibrido);
+
+public sealed record EtaPareadoHorizonteDto(
+    string Horizonte, long Comparacoes,
+    EtaPareadoMetodoDto Atual, EtaPareadoMetodoDto Candidato,
+    EtaPareadoMetodoDto Hibrido);
+
+public sealed record EtaPareadoLinhaDto(
+    string CodigoLinha, long Comparacoes,
+    EtaPareadoMetodoDto Atual, EtaPareadoMetodoDto Candidato,
+    EtaPareadoMetodoDto Hibrido);
+
+public sealed record EtaPareadoFaixaDto(
+    string Faixa, long Comparacoes,
+    EtaPareadoMetodoDto Atual, EtaPareadoMetodoDto Candidato,
+    EtaPareadoMetodoDto Hibrido);
+
+public sealed record EtaPareadoDto(
+    bool Habilitado, int Dias, string Desde, string? Linha,
+    long Capturadas, long Comparacoes, long SemDesfecho,
+    double? CoberturaPercentual, EtaPareadoMetodosDto Metodos,
+    IReadOnlyList<EtaPareadoHorizonteDto> PorHorizonte,
+    IReadOnlyList<EtaPareadoLinhaDto> PorLinha,
+    IReadOnlyList<EtaPareadoFaixaDto> PorFaixa)
+{
+    private static readonly string[] OrdemHorizonte =
+        ["0-2", "2-5", "5-10", "10-20", "20+"];
+
+    public static EtaPareadoDto De(bool habilitado, int dias, DateOnly desde,
+        string? linha, IReadOnlyList<EtaPareadoPonto> pontos)
+    {
+        var capturadas = pontos.Sum(p => p.Capturadas);
+        var comparacoes = pontos.Sum(p => p.Comparacoes);
+        var semDesfecho = pontos.Sum(p => p.SemDesfecho);
+        return new EtaPareadoDto(
+            habilitado, dias, desde.ToString("yyyy-MM-dd"), linha,
+            capturadas, comparacoes, semDesfecho,
+            comparacoes + semDesfecho > 0
+                ? Math.Round(100.0 * comparacoes / (comparacoes + semDesfecho), 2)
+                : null,
+            MontarMetodos(pontos),
+            pontos.GroupBy(p => p.Horizonte)
+                .OrderBy(g => Array.IndexOf(OrdemHorizonte, g.Key))
+                .Select(g => { var m = MontarMetodos(g.ToArray());
+                    return new EtaPareadoHorizonteDto(g.Key,
+                        g.Sum(p => p.Comparacoes), m.Atual, m.Candidato, m.Hibrido); })
+                .ToArray(),
+            pontos.GroupBy(p => p.CodigoLinha).OrderBy(g => g.Key)
+                .Select(g => { var m = MontarMetodos(g.ToArray());
+                    return new EtaPareadoLinhaDto(g.Key,
+                        g.Sum(p => p.Comparacoes), m.Atual, m.Candidato, m.Hibrido); })
+                .ToArray(),
+            pontos.GroupBy(p => p.Faixa).OrderBy(g => g.Key)
+                .Select(g => { var m = MontarMetodos(g.ToArray());
+                    return new EtaPareadoFaixaDto(g.Key,
+                        g.Sum(p => p.Comparacoes), m.Atual, m.Candidato, m.Hibrido); })
+                .ToArray());
+    }
+
+    private static EtaPareadoMetodosDto MontarMetodos(
+        IReadOnlyList<EtaPareadoPonto> pontos)
+    {
+        var comparacoes = pontos.Sum(p => p.Comparacoes);
+        EtaPareadoMetodoDto Metodo(Func<EtaPareadoPonto, double> somaErro,
+            Func<EtaPareadoPonto, double> somaAbs,
+            Func<EtaPareadoPonto, long> acerto2,
+            Func<EtaPareadoPonto, long> acerto5,
+            Func<EtaPareadoPonto, long> vitorias)
+        {
+            static double? Media(double soma, long total) =>
+                total > 0 ? Math.Round(soma / total, 1) : null;
+            static double? Percentual(long parte, long total) =>
+                total > 0 ? Math.Round(100.0 * parte / total, 2) : null;
+            return new EtaPareadoMetodoDto(
+                Media(pontos.Sum(somaAbs), comparacoes),
+                Media(pontos.Sum(somaErro), comparacoes),
+                Percentual(pontos.Sum(acerto2), comparacoes),
+                Percentual(pontos.Sum(acerto5), comparacoes),
+                pontos.Sum(vitorias),
+                Percentual(pontos.Sum(vitorias), comparacoes));
+        }
+        return new EtaPareadoMetodosDto(
+            Metodo(p => p.SomaErroAtual, p => p.SomaAbsAtual,
+                p => p.Acerto2Atual, p => p.Acerto5Atual, p => p.VitoriasAtual),
+            Metodo(p => p.SomaErroCandidato, p => p.SomaAbsCandidato,
+                p => p.Acerto2Candidato, p => p.Acerto5Candidato,
+                p => p.VitoriasCandidato),
+            Metodo(p => p.SomaErroHibrido, p => p.SomaAbsHibrido,
+                p => p.Acerto2Hibrido, p => p.Acerto5Hibrido,
+                p => p.VitoriasHibrido));
     }
 }
