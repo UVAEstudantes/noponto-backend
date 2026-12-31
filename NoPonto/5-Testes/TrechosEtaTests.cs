@@ -249,8 +249,8 @@ public sealed class TrechosEtaTests
         var trechos = TrechosComEstrutura(opcoes);
         var servico = new EtaShadowService(opcoes, trechos);
         // Atual promete 10 min; candidato sem tabela: 3000 m a 20 km/h = 9 min;
-        // hibrido com 36 km/h mistura e fica entre os dois.
-        servico.Capturar([Evento(Agora.AddMinutes(10), 4, 0, velocidadeKmh: 36)], Agora);
+        // hibrido com 24 km/h mistura e fica entre os dois.
+        servico.Capturar([Evento(Agora.AddMinutes(10), 4, 0, velocidadeKmh: 24)], Agora);
         var viagem = Guid.NewGuid();
         servico.Fechar([Passagem(viagem, 4, Agora.AddMinutes(9))]);
         var pareado = Assert.Single(servico.DrenarPareado());
