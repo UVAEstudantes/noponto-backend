@@ -134,7 +134,17 @@ public sealed class BuscaLugaresService(
                 .ToListAsync(ct));
         }
 
-        var (osm, aviso) = await BuscarOsmAsync(termo, ct);
+        // Entrada conhecida difere do ponto do POI (meio do campus):
+        // rota a pe tem que terminar na porta, nao atravessar a
+        // quadra pelo lado oposto. UVA: entrada Rua Ibituruna, 108.
+        var (osmBruto, aviso) = await BuscarOsmAsync(termo, ct);
+        LugarBuscaResposta Entrada(LugarBuscaResposta lugar) =>
+            Normalizar(lugar.Nome).Contains("veiga de almeida")
+                ? lugar with
+                { Latitude = -22.911929, Longitude = -43.221592 }
+                : lugar;
+        for (var i = 0; i < pois.Count; i++) pois[i] = Entrada(pois[i]);
+        var osm = osmBruto.Select(Entrada).ToArray();
         LugaresBuscaResposta resposta = new(
             Combinar(termo, Deduplicar(pois), Deduplicar(paradas), osm), aviso);
         if (aviso is null)
