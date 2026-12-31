@@ -156,6 +156,9 @@ internal sealed partial class GpsCicloPerformance(DateTimeOffset inicio, long in
     private int _viagemSkippedDurableWrites;
     private int _viagemOutboxEvents;
     private int _viagemTransacoes;
+    private int _viagemLotes;
+    private int _viagemLoteItens;
+    private int _viagemLoteFallbacks;
     private int _viagemAdvisoryLocks;
     private int _viagemSemanticoEvento;
     private int _viagemSemanticoCandidato;
@@ -390,6 +393,9 @@ internal sealed partial class GpsCicloPerformance(DateTimeOffset inicio, long in
     public int ViagemSkippedDurableWrites => Volatile.Read(ref _viagemSkippedDurableWrites);
     public int ViagemOutboxEvents => Volatile.Read(ref _viagemOutboxEvents);
     public int ViagemTransacoes => Volatile.Read(ref _viagemTransacoes);
+    public int ViagemLotes => Volatile.Read(ref _viagemLotes);
+    public int ViagemLoteItens => Volatile.Read(ref _viagemLoteItens);
+    public int ViagemLoteFallbacks => Volatile.Read(ref _viagemLoteFallbacks);
     public int ViagemAdvisoryLocks => Volatile.Read(ref _viagemAdvisoryLocks);
     public int ViagemSemanticoEvento => Volatile.Read(ref _viagemSemanticoEvento);
     public int ViagemSemanticoCandidato => Volatile.Read(ref _viagemSemanticoCandidato);
@@ -761,6 +767,12 @@ internal sealed partial class GpsCicloPerformance(DateTimeOffset inicio, long in
     public void RegistrarViagemRedisContextHit() => Interlocked.Increment(ref _viagemRedisContextHits);
     public void RegistrarViagemDurableWriteSkipped() => Interlocked.Increment(ref _viagemSkippedDurableWrites);
     public void RegistrarViagemTransacao() => Interlocked.Increment(ref _viagemTransacoes);
+    public void RegistrarViagemLote(int itens)
+    {
+        Interlocked.Increment(ref _viagemLotes);
+        Interlocked.Add(ref _viagemLoteItens, itens);
+    }
+    public void RegistrarViagemLoteFallback() => Interlocked.Increment(ref _viagemLoteFallbacks);
     public void RegistrarViagemAdvisoryLock() => Interlocked.Increment(ref _viagemAdvisoryLocks);
     public void RegistrarViagemRedisProjectionPreservedNewer() =>
         Interlocked.Increment(ref _viagemRedisProjectionPreservedNewer);
