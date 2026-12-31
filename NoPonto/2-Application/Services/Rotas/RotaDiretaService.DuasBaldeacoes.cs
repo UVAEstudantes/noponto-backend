@@ -52,10 +52,18 @@ public sealed partial class RotaDiretaService
     }
 
     // Paradas com linha ativa a ate RaioTrocaMetros de cada ponto
-    // de troca de referencia. ST_DWithin em geometry (graus) usa o
-    // indice GiST das paradas; a distancia exata e conferida aqui
-    // com as coordenadas devolvidas. Ids sao Guid gerados pelo
-    // banco e formatados sem texto livre, sem injecao possivel.
+    // de troca de referencia, mais as plataformas da mesma
+    // estacao da referencia (mesmo ParadaPaiId, mae/filha ou
+    // mesmo nome sem a plataforma), que podem ficar alem do
+    // raio: sem elas a perna do meio de BRT nao e descoberta
+    // quando a troca e dentro da estacao. ST_DWithin em geometry
+    // (graus) usa o indice GiST das paradas; a distancia exata e
+    // conferida aqui com as coordenadas devolvidas. A parte da
+    // estacao vai em consulta separada, com igualdade no
+    // ParadaPaiId (indexado) e no nome normalizado, para nao
+    // quebrar o uso do GiST da parte geografica com um OR.
+    // Ids sao Guid gerados pelo banco e formatados sem texto
+    // livre, sem injecao possivel.
     private async Task<List<ParadaVizinha>> ParadasVizinhasAsync(
         Guid[] referencias, CancellationToken ct)
     {
@@ -63,48 +71,107 @@ public sealed partial class RotaDiretaService
         foreach (var lote in referencias.Chunk(500))
         {
             var ids = string.Join(",", lote.Select(x => $"'{x}'"));
-            var sql = $"""
-                SELECT ref."Id" AS "ReferenciaId", p."Id" AS "ParadaId",
+            var colunas = """
+                ref."Id" AS "ReferenciaId", p."Id" AS "ParadaId",
+                    p."ParadaPaiId" AS "ParadaPaiId",
                     p."Nome" AS "Nome",
                     ST_Y(p."Localizacao") AS "Latitude",
                     ST_X(p."Localizacao") AS "Longitude",
+                    ref."Nome" AS "ReferenciaNome",
+                    ref."ParadaPaiId" AS "ReferenciaParadaPaiId",
                     ST_Y(ref."Localizacao") AS "ReferenciaLatitude",
                     ST_X(ref."Localizacao") AS "ReferenciaLongitude"
-                FROM "Paradas" ref
-                JOIN "Paradas" p
-                    ON ST_DWithin(p."Localizacao", ref."Localizacao", 0.0055)
-                WHERE ref."Id" IN ({ids})
-                  AND EXISTS (SELECT 1 FROM "OcorrenciasParadasPadroes" o
+                """;
+            var ativa = """
+                EXISTS (SELECT 1 FROM "OcorrenciasParadasPadroes" o
                       JOIN "PadroesVersoes" v ON v."Id" = o."PadraoVersaoId"
                       JOIN "PadroesOperacionais" po
                           ON po."Id" = v."PadraoOperacionalId"
                           AND po."VersaoAtualId" = v."Id"
                       WHERE o."ParadaId" = p."Id")
+                """;
+            var sql = $"""
+                SELECT {colunas}
+                FROM "Paradas" ref
+                JOIN "Paradas" p
+                    ON ST_DWithin(p."Localizacao", ref."Localizacao", 0.0055)
+                WHERE ref."Id" IN ({ids}) AND {ativa}
                 LIMIT 30000;
+                """;
+            // Mesma estacao: mae/filha ou plataformas da mesma
+            // mae, e nome igual sem o sufixo de plataforma
+            // ("Terminal Alvorada :: Plataforma A16/A18" ou
+            // "Alvorada A16/A18"). O nome so expande quando um
+            // dos lados tem cara de plataforma, para parada
+            // comum de mesmo nome longe nao entrar.
+            var sqlEstacao = $"""
+                SELECT {colunas}
+                FROM "Paradas" ref
+                JOIN "Paradas" p
+                    ON (p."ParadaPaiId" IS NOT NULL
+                        AND (p."ParadaPaiId" = ref."ParadaPaiId"
+                            OR p."ParadaPaiId" = ref."Id"))
+                    OR ref."ParadaPaiId" = p."Id"
+                WHERE ref."Id" IN ({ids}) AND {ativa}
+                UNION ALL
+                SELECT {colunas}
+                FROM "Paradas" ref
+                JOIN "Paradas" p
+                    ON regexp_replace(
+                        lower(trim(split_part(p."Nome", '::', 1))),
+                        '\s*[-]?\s*(plataforma\s+)?[a-z][0-9][0-9]?$', '')
+                    = regexp_replace(
+                        lower(trim(split_part(ref."Nome", '::', 1))),
+                        '\s*[-]?\s*(plataforma\s+)?[a-z][0-9][0-9]?$', '')
+                WHERE ref."Id" IN ({ids}) AND {ativa}
+                  AND (p."Nome" LIKE '%::%' OR ref."Nome" LIKE '%::%'
+                    OR p."Nome" ~* '(plataforma\s+)?[a-z][0-9][0-9]?$'
+                    OR ref."Nome" ~* '(plataforma\s+)?[a-z][0-9][0-9]?$')
+                LIMIT 5000;
                 """;
             var linhas = await db.Database
                 .SqlQueryRaw<ParadaVizinhaLinha>(sql).ToListAsync(ct);
+            linhas.AddRange(await db.Database
+                .SqlQueryRaw<ParadaVizinhaLinha>(sqlEstacao)
+                .ToListAsync(ct));
             resultado.AddRange(linhas
                 .Where(x => DistanciaMetros(x.Latitude, x.Longitude,
-                    x.ReferenciaLatitude, x.ReferenciaLongitude)
-                    <= RaioTrocaMetros)
+                        x.ReferenciaLatitude, x.ReferenciaLongitude)
+                        <= RaioTrocaMetros
+                    || MesmaEstacaoParadas(
+                        new ParadaProxima
+                        {
+                            ParadaId = x.ReferenciaId,
+                            ParadaPaiId = x.ReferenciaParadaPaiId,
+                            Nome = x.ReferenciaNome
+                        },
+                        new ParadaProxima
+                        {
+                            ParadaId = x.ParadaId,
+                            ParadaPaiId = x.ParadaPaiId, Nome = x.Nome
+                        }))
                 .Select(x => new ParadaVizinha
                 {
                     ReferenciaId = x.ReferenciaId, ParadaId = x.ParadaId,
+                    ParadaPaiId = x.ParadaPaiId,
                     Nome = x.Nome, Latitude = x.Latitude,
                     Longitude = x.Longitude
                 }));
         }
-        return resultado;
+        return resultado
+            .DistinctBy(x => (x.ReferenciaId, x.ParadaId)).ToList();
     }
 
     internal sealed class ParadaVizinhaLinha
     {
         public Guid ReferenciaId { get; set; }
         public Guid ParadaId { get; set; }
+        public Guid? ParadaPaiId { get; set; }
         public string Nome { get; set; } = "";
         public double Latitude { get; set; }
         public double Longitude { get; set; }
+        public string ReferenciaNome { get; set; } = "";
+        public Guid? ReferenciaParadaPaiId { get; set; }
         public double ReferenciaLatitude { get; set; }
         public double ReferenciaLongitude { get; set; }
     }
@@ -130,7 +197,8 @@ public sealed partial class RotaDiretaService
                     x.ParadaId, x.Ordem, x.PosicaoTracado,
                     x.DistanciaAcumuladaMetros,
                     x.PadraoVersao.PadraoOperacional.Sentido.Linha.Modal.Nome),
-                x.Parada.Nome, x.Parada.Localizacao.Y, x.Parada.Localizacao.X))
+                x.Parada.Nome, x.Parada.Localizacao.Y, x.Parada.Localizacao.X,
+                x.Parada.ParadaPaiId))
             .ToListAsync(ct);
 
     // Pontos de troca que servem de referencia para descobrir a
@@ -281,19 +349,42 @@ public sealed partial class RotaDiretaService
             || modaisPermitidos.Contains(ModalChave(x.ModalNome));
 
         // Paradas do meio que podem embarcar (perto de desembarque
-        // da primeira) e desembarcar (perto de embarque da ultima).
-        var paradasA = entradasA.Select(x => x.Perna.ParadaDesembarque)
-            .DistinctBy(x => x.ParadaId).ToArray();
-        var paradasB = entradasB.Select(x => x.Perna.ParadaEmbarque)
-            .DistinctBy(x => x.ParadaId).ToArray();
-        var gradeA = GradeParadas(paradasA, x => (x.Latitude, x.Longitude));
-        var gradeB = GradeParadas(paradasB, x => (x.Latitude, x.Longitude));
+        // da primeira) e desembarcar (perto de embarque da ultima),
+        // ou na mesma estacao de BRT de um desses pontos, alem do
+        // raio de troca.
+        var paradasA = entradasA
+            .GroupBy(x => x.Perna.ParadaDesembarque.ParadaId)
+            .Select(g => (Parada: g.First().Perna.ParadaDesembarque,
+                Brt: g.Any(x => ModalChave(
+                    x.Perna.Embarque.ModalNome) == "brt"))).ToArray();
+        var paradasB = entradasB
+            .GroupBy(x => x.Perna.ParadaEmbarque.ParadaId)
+            .Select(g => (Parada: g.First().Perna.ParadaEmbarque,
+                Brt: g.Any(x => ModalChave(
+                    x.Perna.Embarque.ModalNome) == "brt"))).ToArray();
+        var gradeA = GradeParadas(paradasA,
+            x => (x.Parada.Latitude, x.Parada.Longitude));
+        var gradeB = GradeParadas(paradasB,
+            x => (x.Parada.Latitude, x.Parada.Longitude));
+        var estacoesA = IndiceEstacoes(paradasA, x => x.Parada,
+            x => x.Brt);
+        var estacoesB = IndiceEstacoes(paradasB, x => x.Parada,
+            x => x.Brt);
         bool PertoDeAlguma(
-            Dictionary<(long, long), List<ParadaProxima>> grade,
-            double latitude, double longitude) =>
-            VizinhosGrade(grade, latitude, longitude).Any(parada =>
-                DistanciaMetros(latitude, longitude,
-                    parada.Latitude, parada.Longitude) <= RaioTrocaMetros);
+            Dictionary<(long, long), List<(ParadaProxima Parada, bool Brt)>> grade,
+            Dictionary<string, List<(ParadaProxima Parada, bool Brt)>> estacoes,
+            OcorrenciaTroca ocorrencia)
+        {
+            if (VizinhosGrade(grade, ocorrencia.Latitude,
+                    ocorrencia.Longitude).Any(x =>
+                    DistanciaMetros(ocorrencia.Latitude,
+                        ocorrencia.Longitude, x.Parada.Latitude,
+                        x.Parada.Longitude) <= RaioTrocaMetros))
+                return true;
+            return ModalChave(ocorrencia.Ocorrencia.ModalNome) == "brt"
+                && ChavesEstacao(ParadaDaTroca(ocorrencia))
+                    .Any(estacoes.ContainsKey);
+        }
 
         var pernasMeio = new List<EntradaTroca>();
         foreach (var padrao in ocorrenciasMeio
@@ -306,9 +397,9 @@ public sealed partial class RotaDiretaService
                 .Select(g => g.OrderBy(x => x.Ocorrencia.Ordem).First())
                 .OrderBy(x => x.Ocorrencia.Ordem).ToArray();
             var embarquesMeio = ocorrencias.Where(x =>
-                PertoDeAlguma(gradeA, x.Latitude, x.Longitude)).ToArray();
+                PertoDeAlguma(gradeA, estacoesA, x)).ToArray();
             var desembarquesMeio = ocorrencias.Where(x =>
-                PertoDeAlguma(gradeB, x.Latitude, x.Longitude)).ToArray();
+                PertoDeAlguma(gradeB, estacoesB, x)).ToArray();
             foreach (var embarque in embarquesMeio)
             foreach (var desembarque in desembarquesMeio)
             {
@@ -354,22 +445,26 @@ public sealed partial class RotaDiretaService
             .ToArray();
         var gradeMeio = GradeParadas(meioPorParada,
             x => (x.Parada.Latitude, x.Parada.Longitude));
+        var estacoesMeio = IndiceEstacoes(meioPorParada, x => x.Parada,
+            x => x.Entradas.Any(e =>
+                ModalChave(e.Perna.Embarque.ModalNome) == "brt"));
         var parciais = new List<(
             PernaCandidata Primeira, PernaCandidata Segunda,
             double DistanciaTroca1, double TempoParcial)>();
         foreach (var grupoA in entradasA.GroupBy(x => x.Perna.ParadaDesembarque.ParadaId))
         {
             var paradaA = grupoA.First().Perna.ParadaDesembarque;
-            foreach (var (paradaMeio, entradasMeio) in VizinhosGrade(
-                gradeMeio, paradaA.Latitude, paradaA.Longitude))
+            foreach (var (paradaMeio, entradasMeio) in CandidatosTroca(
+                gradeMeio, estacoesMeio, paradaA, x => x.Parada))
             {
-                var distanciaTroca1 = DistanciaTroca(paradaA, paradaMeio);
-                if (distanciaTroca1 > RaioTrocaMetros) continue;
                 foreach (var entradaA in grupoA)
                 foreach (var entradaMeio in entradasMeio)
                 {
                     if (entradaA.Perna.Embarque.LinhaId
                         == entradaMeio.Perna.Embarque.LinhaId) continue;
+                    var distanciaTroca1 = DistanciaTroca(
+                        entradaA.Perna, entradaMeio.Perna);
+                    if (distanciaTroca1 > RaioTrocaMetros) continue;
                     // Com linhas forcadas, parcial que ja nao pode
                     // cumprir a ordem com uma perna restante nao
                     // ocupa o teto de parciais.
@@ -379,7 +474,9 @@ public sealed partial class RotaDiretaService
                             < linhasForcadas.Count - 1) continue;
                     parciais.Add((entradaA.Perna, entradaMeio.Perna,
                         distanciaTroca1,
-                        entradaA.TempoParcial + PenalidadeTrocaMinutos
+                        entradaA.TempoParcial
+                            + PenalidadeTroca(entradaA.Perna,
+                                entradaMeio.Perna)
                             + TempoCaminhada(distanciaTroca1)
                             + entradaMeio.TempoParcial));
                 }
@@ -407,17 +504,19 @@ public sealed partial class RotaDiretaService
             .ToArray();
         var gradeUltimas = GradeParadas(ultimasPorParada,
             x => (x.Parada.Latitude, x.Parada.Longitude));
+        var estacoesUltimas = IndiceEstacoes(ultimasPorParada,
+            x => x.Parada,
+            x => x.Entradas.Any(e =>
+                ModalChave(e.Perna.Embarque.ModalNome) == "brt"));
         var melhores = new Dictionary<
             (Guid, Guid, Guid, Guid, Guid, Guid), CandidataDuasBaldeacoes>();
         foreach (var grupo in parciais.GroupBy(
             x => x.Segunda.ParadaDesembarque.ParadaId))
         {
             var paradaMeio = grupo.First().Segunda.ParadaDesembarque;
-            foreach (var (paradaB, entradasDaParada) in VizinhosGrade(
-                gradeUltimas, paradaMeio.Latitude, paradaMeio.Longitude))
+            foreach (var (paradaB, entradasDaParada) in CandidatosTroca(
+                gradeUltimas, estacoesUltimas, paradaMeio, x => x.Parada))
             {
-                var distanciaTroca2 = DistanciaTroca(paradaMeio, paradaB);
-                if (distanciaTroca2 > RaioTrocaMetros) continue;
                 foreach (var parcial in grupo)
                 foreach (var entradaB in entradasDaParada)
                 {
@@ -426,7 +525,11 @@ public sealed partial class RotaDiretaService
                     if (terceira.Embarque.LinhaId == parcial.Primeira.Embarque.LinhaId
                         || terceira.Embarque.LinhaId == parcial.Segunda.Embarque.LinhaId)
                         continue;
-                    var tempo = parcial.TempoParcial + PenalidadeTrocaMinutos
+                    var distanciaTroca2 = DistanciaTroca(
+                        parcial.Segunda, terceira);
+                    if (distanciaTroca2 > RaioTrocaMetros) continue;
+                    var tempo = parcial.TempoParcial
+                        + PenalidadeTroca(parcial.Segunda, terceira)
                         + TempoCaminhada(distanciaTroca2)
                         + entradaB.TempoParcial;
                     var candidata = new CandidataDuasBaldeacoes(

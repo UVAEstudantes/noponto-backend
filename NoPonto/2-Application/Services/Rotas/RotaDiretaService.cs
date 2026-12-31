@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
 using Microsoft.EntityFrameworkCore;
 using NoPonto.Application.DTOs.Rotas;
 
@@ -30,6 +32,13 @@ namespace NoPonto.Application.Rotas;
 // (ate o raio de troca) dos pontos de troca dos dois lados: padrao
 // que serve vizinha dos dois lados, na ordem, vira candidato com
 // teto e cota por modal. Geometria,
+// Estacao de BRT e uma so mesmo com plataformas em paradas
+// distintas (ex.: Terminal Alvorada :: Plataforma A16 e A18,
+// possivelmente alem dos 500 m de troca): mesma estacao por
+// ParadaPaiId ou pelo nome sem a plataforma pareia BRT com BRT
+// sem caminhada, sem penalidade de troca e sem tarifa na
+// segunda perna de BRT, e o OSRM nao refina essa troca.
+// Geometria,
 // paradas e tarifa so sao lidas para as rotas devolvidas e suas
 // alternativas, dentro dos tetos de payload. Cada perna e
 // alternativa leva tambem o trecho do padrao antes do embarque
@@ -211,6 +220,10 @@ public sealed partial class RotaDiretaService(
     internal sealed class ParadaProxima
     {
         public Guid ParadaId { get; set; }
+        // Estacao mae quando a parada e plataforma dela; junto
+        // com o nome sem plataforma, diz se duas paradas de BRT
+        // sao a mesma estacao.
+        public Guid? ParadaPaiId { get; set; }
         public string Nome { get; set; } = "";
         public double Latitude { get; set; }
         public double Longitude { get; set; }
@@ -232,7 +245,7 @@ public sealed partial class RotaDiretaService(
     // material de onde saem os pontos de troca dos dois lados.
     internal sealed record OcorrenciaTroca(
         OcorrenciaCandidata Ocorrencia, string ParadaNome,
-        double Latitude, double Longitude);
+        double Latitude, double Longitude, Guid? ParadaPaiId = null);
 
     internal sealed record PernaCandidata(
         OcorrenciaCandidata Embarque, OcorrenciaCandidata Desembarque,
@@ -336,6 +349,7 @@ public sealed partial class RotaDiretaService(
     {
         public Guid ReferenciaId { get; set; }
         public Guid ParadaId { get; set; }
+        public Guid? ParadaPaiId { get; set; }
         public string Nome { get; set; } = "";
         public double Latitude { get; set; }
         public double Longitude { get; set; }
@@ -567,7 +581,11 @@ public sealed partial class RotaDiretaService(
             var alternativas = alternativasPorRota[i]
                 .Select(daPerna => (IReadOnlyList<AlternativaPernaRotaResposta>)
                     daPerna.Select(perna => MontarAlternativa(perna,
-                        GeometriaDe(perna), TarifaDe(perna),
+                        GeometriaDe(perna),
+                        // Alternativa na segunda perna de BRT da
+                        // mesma estacao tambem nao paga de novo.
+                        i > 0 && MesmaEstacaoBrt(pernas[i - 1], perna)
+                            ? 0m : TarifaDe(perna),
                         ParadasDe(perna), AntesDe(perna),
                         ParadasAntesDe(perna))).ToArray())
                 .ToArray();
@@ -818,7 +836,8 @@ public sealed partial class RotaDiretaService(
                     x.ParadaId, x.Ordem, x.PosicaoTracado,
                     x.DistanciaAcumuladaMetros,
                     x.PadraoVersao.PadraoOperacional.Sentido.Linha.Modal.Nome),
-                x.Parada.Nome, x.Parada.Localizacao.Y, x.Parada.Localizacao.X))
+                x.Parada.Nome, x.Parada.Localizacao.Y, x.Parada.Localizacao.X,
+                x.Parada.ParadaPaiId))
             .ToListAsync(ct);
 
     // Uma entrada de troca: a perna pronta de um lado, com o tempo
@@ -962,6 +981,146 @@ public sealed partial class RotaDiretaService(
         a.ParadaId == b.ParadaId ? 0
             : DistanciaMetros(a.Latitude, a.Longitude, b.Latitude, b.Longitude);
 
+    // Nome da estacao sem a plataforma: corta o sufixo depois de
+    // "::" ("Terminal Alvorada :: Plataforma A16" vira "alvorada"),
+    // tira acento/caixa, palavras genericas e o codigo da
+    // plataforma solto no fim ("Alvorada A18" vira "alvorada").
+    // Nome so de plataforma ou generico vira vazio e nao casa
+    // com nada pelo nome; quem casa ai e o ParadaPaiId.
+    internal static string NormalizarNomeEstacao(string? nome)
+    {
+        var semPlataforma = (nome ?? "").Split("::")[0];
+        var semAcento = new string(semPlataforma
+            .Normalize(NormalizationForm.FormD)
+            .Where(c => CharUnicodeInfo.GetUnicodeCategory(c)
+                != UnicodeCategory.NonSpacingMark)
+            .ToArray()).ToLowerInvariant();
+        var genericas = new HashSet<string>
+        {
+            "estacao", "terminal", "intermodal", "plataforma",
+            "de", "da", "do", "das", "dos", "e"
+        };
+        var palavras = semAcento
+            .Split([' ', '-', '/', '(', ')', '.', ','],
+                StringSplitOptions.RemoveEmptyEntries)
+            .Where(p => !genericas.Contains(p)
+                && !(p.Length >= 2 && char.IsLetter(p[0])
+                    && p[1..].All(char.IsDigit)))
+            .ToArray();
+        return string.Join(" ", palavras);
+    }
+
+    // Chaves da estacao de uma parada: ela mesma (para casar
+    // com a plataforma que a aponta como mae), a mae dela e o
+    // nome normalizado. Duas paradas com chave em comum sao a
+    // mesma estacao.
+    internal static HashSet<string> ChavesEstacao(ParadaProxima parada)
+    {
+        var chaves = new HashSet<string> { "id:" + parada.ParadaId };
+        if (parada.ParadaPaiId is { } pai) chaves.Add("id:" + pai);
+        var nome = NormalizarNomeEstacao(parada.Nome);
+        if (nome.Length > 0) chaves.Add("nome:" + nome);
+        return chaves;
+    }
+
+    // Teto do casamento so pelo nome: plataforma da mesma
+    // estacao fica perto dela; nome igual longe demais e outra
+    // parada com o mesmo nome, nao a mesma estacao. Pelo
+    // ParadaPaiId nao ha teto: e a estrutura do cadastro.
+    internal const double DistanciaMaximaMesmaEstacaoNomeMetros = 2000;
+
+    internal static bool MesmaEstacaoParadas(
+        ParadaProxima a, ParadaProxima b)
+    {
+        if (a.ParadaId == b.ParadaId
+            || (a.ParadaPaiId is { } paiA
+                && (paiA == b.ParadaPaiId || paiA == b.ParadaId))
+            || (b.ParadaPaiId is { } paiB && paiB == a.ParadaId))
+            return true;
+        var nome = NormalizarNomeEstacao(a.Nome);
+        return nome.Length > 0
+            && nome == NormalizarNomeEstacao(b.Nome)
+            && DistanciaMetros(a.Latitude, a.Longitude,
+                b.Latitude, b.Longitude)
+                <= DistanciaMaximaMesmaEstacaoNomeMetros;
+    }
+
+    // Troca BRT -> BRT dentro da mesma estacao: desce numa
+    // plataforma e embarca na outra sem sair da estacao, mesmo
+    // que as plataformas estejam alem do raio de troca a pe.
+    // So vale entre pernas de BRT; outro modal na mesma
+    // estacao continua troca comum, com caminhada, penalidade
+    // e tarifa proprias.
+    internal static bool MesmaEstacaoBrt(
+        PernaCandidata anterior, PernaCandidata seguinte) =>
+        ModalChave(anterior.Embarque.ModalNome) == "brt"
+        && ModalChave(seguinte.Embarque.ModalNome) == "brt"
+        && MesmaEstacaoParadas(anterior.ParadaDesembarque,
+            seguinte.ParadaEmbarque);
+
+    // Caminhada e penalidade da troca entre duas pernas: zero
+    // na mesma estacao de BRT, o desenho comum nas outras.
+    internal static double DistanciaTroca(
+        PernaCandidata anterior, PernaCandidata seguinte) =>
+        MesmaEstacaoBrt(anterior, seguinte) ? 0
+            : DistanciaTroca(anterior.ParadaDesembarque,
+                seguinte.ParadaEmbarque);
+
+    internal static double PenalidadeTroca(
+        PernaCandidata anterior, PernaCandidata seguinte) =>
+        MesmaEstacaoBrt(anterior, seguinte) ? 0 : PenalidadeTrocaMinutos;
+
+    // Tarifa efetiva de cada perna: a segunda perna de BRT da
+    // mesma estacao nao paga de novo (integracao dentro da
+    // estacao). Tarifa desconhecida continua desconhecida nas
+    // outras pernas e o total continua null se alguma faltar.
+    internal static decimal?[] TarifasEfetivas(
+        IReadOnlyList<PernaCandidata> pernas,
+        IReadOnlyList<decimal?> tarifas) =>
+        tarifas.Select((tarifa, i) =>
+            i > 0 && i < pernas.Count
+                && MesmaEstacaoBrt(pernas[i - 1], pernas[i])
+                ? 0m : tarifa).ToArray();
+
+    // Indice das paradas de embarque/desembarque de BRT pela
+    // chave da estacao, para parear a troca da mesma estacao
+    // alem do raio geografico sem combinatoria aberta: a grade
+    // continua cuidando das vizinhas e o indice so acrescenta
+    // as plataformas da mesma estacao.
+    internal static Dictionary<string, List<T>> IndiceEstacoes<T>(
+        IEnumerable<T> itens, Func<T, ParadaProxima> parada,
+        Func<T, bool> ehBrt)
+    {
+        var indice = new Dictionary<string, List<T>>();
+        foreach (var item in itens.Where(ehBrt))
+            foreach (var chave in ChavesEstacao(parada(item)))
+            {
+                if (!indice.TryGetValue(chave, out var lista))
+                    indice[chave] = lista = [];
+                lista.Add(item);
+            }
+        return indice;
+    }
+
+    // Candidatos de troca de uma parada: vizinhos da grade
+    // geografica mais as plataformas da mesma estacao do
+    // indice, sem repetir parada.
+    internal static IEnumerable<T> CandidatosTroca<T>(
+        Dictionary<(long, long), List<T>> grade,
+        Dictionary<string, List<T>> indiceEstacoes,
+        ParadaProxima parada, Func<T, ParadaProxima> paradaDe)
+    {
+        var vistas = new HashSet<Guid>();
+        foreach (var item in VizinhosGrade(grade,
+            parada.Latitude, parada.Longitude))
+            if (vistas.Add(paradaDe(item).ParadaId)) yield return item;
+        foreach (var chave in ChavesEstacao(parada))
+            if (indiceEstacoes.TryGetValue(chave, out var itens))
+                foreach (var item in itens)
+                    if (vistas.Add(paradaDe(item).ParadaId))
+                        yield return item;
+    }
+
     internal static IReadOnlyList<CandidataBaldeacao> CombinarBaldeacao(
         (double Latitude, double Longitude, string Nome) origem,
         (double Latitude, double Longitude, string Nome) destino,
@@ -987,16 +1146,17 @@ public sealed partial class RotaDiretaService(
             .ToArray();
         var grade = GradeParadas(paradasB,
             x => (x.Parada.Latitude, x.Parada.Longitude));
+        var indiceEstacoes = IndiceEstacoes(paradasB, x => x.Parada,
+            x => x.Entradas.Any(e =>
+                ModalChave(e.Perna.Embarque.ModalNome) == "brt"));
 
         var melhores = new Dictionary<(Guid, Guid, Guid, Guid), CandidataBaldeacao>();
         foreach (var grupoA in entradasA.GroupBy(x => x.Perna.ParadaDesembarque.ParadaId))
         {
             var paradaA = grupoA.First().Perna.ParadaDesembarque;
-            foreach (var (paradaB, entradasDaParada) in VizinhosGrade(
-                grade, paradaA.Latitude, paradaA.Longitude))
+            foreach (var (paradaB, entradasDaParada) in CandidatosTroca(
+                grade, indiceEstacoes, paradaA, x => x.Parada))
             {
-                var distanciaTroca = DistanciaTroca(paradaA, paradaB);
-                if (distanciaTroca > RaioTrocaMetros) continue;
                 foreach (var entradaA in grupoA)
                 foreach (var entradaB in entradasDaParada)
                 {
@@ -1006,8 +1166,12 @@ public sealed partial class RotaDiretaService(
                     // (ou troca a toa): nao entra.
                     if (primeira.Embarque.LinhaId == segunda.Embarque.LinhaId)
                         continue;
+                    // Mesma estacao de BRT pareia alem do raio de
+                    // troca, com caminhada e penalidade zero.
+                    var distanciaTroca = DistanciaTroca(primeira, segunda);
+                    if (distanciaTroca > RaioTrocaMetros) continue;
                     var tempo = entradaA.TempoParcial
-                        + PenalidadeTrocaMinutos
+                        + PenalidadeTroca(primeira, segunda)
                         + TempoCaminhada(distanciaTroca)
                         + entradaB.TempoParcial;
                     var chave = (primeira.Embarque.LinhaId, primeira.Embarque.SentidoId,
@@ -1076,6 +1240,11 @@ public sealed partial class RotaDiretaService(
         CandidataBaldeacao baldeacao, decimal? tarifaPrimeira,
         decimal? tarifaSegunda, OpcoesRotas? opcoes = null)
     {
+        var efetivas = TarifasEfetivas(
+            [baldeacao.Primeira, baldeacao.Segunda],
+            [tarifaPrimeira, tarifaSegunda]);
+        tarifaPrimeira = efetivas[0];
+        tarifaSegunda = efetivas[1];
         var (pernasPreferidas, atendidas) = PreferenciaDe(
             [baldeacao.Primeira, baldeacao.Segunda], opcoes);
         return new(
@@ -1105,6 +1274,11 @@ public sealed partial class RotaDiretaService(
         OpcoesRotas? opcoes = null)
     {
         var pernas = new[] { duas.Primeira, duas.Segunda, duas.Terceira };
+        var efetivas = TarifasEfetivas(pernas,
+            [tarifaPrimeira, tarifaSegunda, tarifaTerceira]);
+        tarifaPrimeira = efetivas[0];
+        tarifaSegunda = efetivas[1];
+        tarifaTerceira = efetivas[2];
         var (pernasPreferidas, atendidas) = PreferenciaDe(pernas, opcoes);
         return new(
             null, null,
@@ -1137,6 +1311,7 @@ public sealed partial class RotaDiretaService(
         IReadOnlyList<decimal?> tarifasPernas, OpcoesRotas? opcoes = null)
     {
         var pernas = cadeia.Pernas;
+        tarifasPernas = TarifasEfetivas(pernas, tarifasPernas);
         var (pernasPreferidas, atendidas) = PreferenciaDe(pernas, opcoes);
         return new(
             null, null,
@@ -1299,7 +1474,8 @@ public sealed partial class RotaDiretaService(
 
     private static ParadaProxima ParadaDaTroca(OcorrenciaTroca troca) => new()
     {
-        ParadaId = troca.Ocorrencia.ParadaId, Nome = troca.ParadaNome,
+        ParadaId = troca.Ocorrencia.ParadaId,
+        ParadaPaiId = troca.ParadaPaiId, Nome = troca.ParadaNome,
         Latitude = troca.Latitude, Longitude = troca.Longitude,
         DistanciaMetros = 0
     };
@@ -1469,6 +1645,9 @@ public sealed partial class RotaDiretaService(
             paradasAntesPorPerna = null,
         CaminhadaOpcao? caminhada = null)
     {
+        // Segunda perna de BRT da mesma estacao nao paga de
+        // novo, venha a tarifa crua ou ja ajustada de quem chama.
+        tarifas = TarifasEfetivas(pernasCandidatas, tarifas);
         var pernas = pernasCandidatas.Select((perna, i) => MontarPerna(
             perna, geometrias[i], tarifas[i], paradasPorPerna[i],
             alternativasPorPerna is not null
@@ -1503,26 +1682,37 @@ public sealed partial class RotaDiretaService(
                 var atual = pernas[i];
                 var paradaTrocaA = pernasCandidatas[i - 1].ParadaDesembarque;
                 var paradaTrocaB = pernasCandidatas[i].ParadaEmbarque;
-                var mesmaParada = paradaTrocaA.ParadaId == paradaTrocaB.ParadaId;
-                var trechoTroca = caminhada is not null
+                var mesmaEstacaoBrt = MesmaEstacaoBrt(
+                    pernasCandidatas[i - 1], pernasCandidatas[i]);
+                var mesmaParada = mesmaEstacaoBrt
+                    || paradaTrocaA.ParadaId == paradaTrocaB.ParadaId;
+                var penalidade = PenalidadeTroca(
+                    pernasCandidatas[i - 1], pernasCandidatas[i]);
+                // Mesma estacao de BRT nao tem trecho a pe: nem
+                // reta estimada nem refinamento do OSRM entram.
+                var trechoTroca = !mesmaEstacaoBrt && caminhada is not null
                         && i - 1 < caminhada.Trocas.Count
                     ? caminhada.Trocas[i - 1] : null;
-                var caminhadaTrocaMetros = trechoTroca?.DistanciaMetros
+                var caminhadaTrocaMetros = mesmaEstacaoBrt ? 0
+                    : trechoTroca?.DistanciaMetros
                     ?? distanciasTrocaMetros[i - 1]
                         * FatorCaminhadaLinhaReta;
-                var tempoCaminhadaTroca = trechoTroca?.TempoMinutos
+                var tempoCaminhadaTroca = mesmaEstacaoBrt ? 0
+                    : trechoTroca?.TempoMinutos
                     ?? TempoCaminhada(distanciasTrocaMetros[i - 1]);
                 trocas.Add(new TrocaRotaResposta(
                     anterior.Desembarque, atual.Embarque, mesmaParada,
                     Arredondar(caminhadaTrocaMetros),
                     Arredondar(tempoCaminhadaTroca),
                     Arredondar(EsperaModal(atual.Modal)),
-                    Arredondar(PenalidadeTrocaMinutos)));
+                    Arredondar(penalidade)));
                 etapas.Add(new EtapaRotaResposta("baldeacao",
-                    mesmaParada
+                    mesmaEstacaoBrt
+                        ? $"Baldeação na mesma estação ({paradaTrocaA.Nome}): desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao} sem sair da estação, sem caminhada e sem penalidade de troca; só a espera assumida."
+                        : mesmaParada
                         ? $"Baldeação em {paradaTrocaA.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao} na mesma parada. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida."
                         : $"Baldeação com caminhada de {caminhadaTrocaMetros:0} m ({RotuloCaminhada(trechoTroca)}) de {paradaTrocaA.Nome} até {paradaTrocaB.Nome}: desça de {anterior.LinhaNomeExibicao} e embarque em {atual.LinhaNomeExibicao}. Penalidade de troca de {PenalidadeTrocaMinutos:0.#} min, além da espera assumida.",
-                    Arredondar(PenalidadeTrocaMinutos + tempoCaminhadaTroca),
+                    Arredondar(penalidade + tempoCaminhadaTroca),
                     Arredondar(caminhadaTrocaMetros),
                     mesmaParada
                         ? [[paradaTrocaA.Latitude, paradaTrocaA.Longitude]]
@@ -1545,9 +1735,14 @@ public sealed partial class RotaDiretaService(
         // Totais a pe somam trecho a trecho: real onde o OSRM
         // respondeu, reta com fator onde nao respondeu.
         var trechosCaminhada = new[] { caminhada?.Inicio }
-            .Concat(caminhada?.Trocas
-                ?? distanciasTrocaMetros.Select(
-                    _ => (CaminhadaRealService.TrechoCaminhada?)null))
+            .Concat(distanciasTrocaMetros.Select((_, i) =>
+                // Troca na mesma estacao de BRT fica fora do
+                // total a pe mesmo se um trecho real vier junto.
+                i + 1 < pernasCandidatas.Count && MesmaEstacaoBrt(
+                    pernasCandidatas[i], pernasCandidatas[i + 1])
+                    ? null
+                    : caminhada is not null && i < caminhada.Trocas.Count
+                        ? caminhada.Trocas[i] : null))
             .Append(caminhada?.Fim).ToArray();
         var retasCaminhada = new[]
             {
@@ -1725,7 +1920,8 @@ public sealed partial class RotaDiretaService(
         // restrito a paradas com ocorrencia ativa (qualquer modal)
         // para o limite nao ser gasto com parada sem linha.
         FormattableString sql = $@"
-SELECT p.""Id"" AS ""ParadaId"", p.""Nome"" AS ""Nome"",
+SELECT p.""Id"" AS ""ParadaId"", p.""ParadaPaiId"" AS ""ParadaPaiId"",
+    p.""Nome"" AS ""Nome"",
     ST_Y(p.""Localizacao"") AS ""Latitude"",
     ST_X(p.""Localizacao"") AS ""Longitude"",
     ST_Distance(p.""Localizacao""::geography,

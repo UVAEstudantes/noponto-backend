@@ -732,10 +732,12 @@ public sealed class RotaDiretaTests
             candidata.Pernas.Select(x => x.Embarque.LinhaCodigo).ToArray());
         Assert.Equal([0.0, 0.0, 0.0], candidata.DistanciasTrocaMetros);
         // Caminhadas de 50 m nas pontas, esperas BRT/BRT/metro/
-        // metro (5+5+5+5), tres penalidades e viagens de 5000 m
-        // a 420 (BRT) e 580 (metro) m/min.
+        // metro (5+5+5+5), penalidade so nas trocas BRT->metro
+        // e metro->metro (BRT 12 -> BRT 22 na mesma estacao nao
+        // tem penalidade) e viagens de 5000 m a 420 (BRT) e
+        // 580 (metro) m/min.
         Assert.Equal(50 * 1.25 / 80 + 5 + 5000.0 / 420
-            + 5 + 5 + 5000.0 / 420 + 5 + 5 + 5000.0 / 580
+            + 5 + 5000.0 / 420 + 5 + 5 + 5000.0 / 580
             + 5 + 5 + 5000.0 / 580 + 50 * 1.25 / 80,
             candidata.TempoTotalMinutos, 6);
 
@@ -743,7 +745,10 @@ public sealed class RotaDiretaTests
             [5.00m, 5.00m, 7.90m, 7.90m]);
         Assert.Equal("brt+brt+metro+metro", opcao.Assinatura);
         Assert.Equal(3, opcao.Trocas);
-        Assert.Equal(25.80m, opcao.Tarifa);
+        // Segunda perna de BRT na mesma estacao nao paga de
+        // novo: 5 + 0 + 7,90 + 7,90.
+        Assert.Equal(20.80m, opcao.Tarifa);
+        Assert.Equal([5.00m, 0m, 7.90m, 7.90m], opcao.TarifasPernas);
         Assert.Equal(4, RotaDiretaService.PernasDaOpcao(opcao).Length);
         Assert.True(RotaDiretaService.CumpreForcadas(
             RotaDiretaService.PernasDaOpcao(opcao), forcadas));
@@ -757,6 +762,11 @@ public sealed class RotaDiretaTests
         Assert.Equal(4, rota.Pernas.Count);
         Assert.Equal(3, rota.Trocas.Count);
         Assert.Equal("12 + 22 + METRO-4 + METRO-1", rota.LinhaCodigo);
+        Assert.Equal(20.80m, rota.Tarifa);
+        Assert.Equal(0m, rota.Pernas[1].Tarifa);
+        Assert.Equal(0, rota.Trocas[0].PenalidadeMinutos);
+        Assert.Equal(0, rota.Trocas[0].DistanciaCaminhadaMetros);
+        Assert.True(rota.Trocas[0].MesmaParada);
     }
 
     [Fact]
@@ -929,9 +939,10 @@ public sealed class RotaDiretaTests
         Assert.Equal(0, candidata.DistanciaTroca1Metros);
         Assert.Equal(0, candidata.DistanciaTroca2Metros);
         // Caminhadas de 100 m nas pontas, esperas BRT/BRT/metro
-        // (5+5+5), duas penalidades e viagens 18000/420, 12000/420
-        // e 9000/580.
-        Assert.Equal(1.5625 + 5 + 18000.0 / 420 + 5 + 5 + 12000.0 / 420
+        // (5+5+5), penalidade so na troca BRT->metro (BRT->BRT
+        // na mesma estacao nao tem) e viagens 18000/420,
+        // 12000/420 e 9000/580.
+        Assert.Equal(1.5625 + 5 + 18000.0 / 420 + 5 + 12000.0 / 420
             + 5 + 5 + 9000.0 / 580 + 1.5625,
             candidata.TempoTotalMinutos, 6);
 
@@ -944,7 +955,8 @@ public sealed class RotaDiretaTests
             7.50m, opcoes);
         Assert.Equal("brt+brt+metro", opcao.Assinatura);
         Assert.Equal(2, opcao.Trocas);
-        Assert.Equal(16.90m, opcao.Tarifa);
+        // BRT 22 na mesma estacao nao paga de novo.
+        Assert.Equal(12.20m, opcao.Tarifa);
         Assert.Equal(["brt:10"], opcao.LinhasPreferidasAtendidas);
         Assert.True(RotaDiretaService.CumpreForcadas(
             RotaDiretaService.PernasDaOpcao(opcao), opcoes.Forcadas));
@@ -970,7 +982,9 @@ public sealed class RotaDiretaTests
         Assert.NotNull(rota.Troca);
         Assert.Equal(rota.Trocas[0], rota.Troca);
         Assert.Equal(15, rota.TempoEsperaMinutos);
-        Assert.Equal(16.90m, rota.Tarifa);
+        Assert.Equal(12.20m, rota.Tarifa);
+        Assert.Equal(0m, rota.Pernas[1].Tarifa);
+        Assert.Equal(0, rota.Trocas[0].PenalidadeMinutos);
         Assert.Equal(
             ["caminhada", "espera", "viagem", "baldeacao", "espera",
              "viagem", "baldeacao", "espera", "viagem", "caminhada"],
@@ -1211,6 +1225,231 @@ public sealed class RotaDiretaTests
             Assert.Contains(campo, json);
     }
 
+    // Estacao de BRT unica com plataformas em paradas distintas
+    // alem do raio de troca: BRT 12 desce na plataforma A16 e o
+    // BRT 22 embarca na A18, a ~800 m. Mesma estacao pelo
+    // ParadaPaiId e pelo nome sem plataforma: pareia sem
+    // caminhada, sem penalidade e sem tarifa na segunda perna,
+    // na busca natural de uma baldeacao, sem linha forcada.
+    private static (
+        Dictionary<Guid, (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)> Embarques,
+        Dictionary<Guid, (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)> Desembarques,
+        RotaDiretaService.OcorrenciaTroca[] OcorrenciasA,
+        RotaDiretaService.OcorrenciaTroca[] OcorrenciasB,
+        Guid PlataformaA16, Guid PlataformaA18)
+        CenarioBrtMesmaEstacao(
+            string nomeA16, string nomeA18, Guid? paiA16, Guid? paiA18,
+            string modalSegunda = "BRT", string codigoSegunda = "22")
+    {
+        var padrao12 = Guid.NewGuid(); var linha12 = Guid.NewGuid();
+        var padrao22 = Guid.NewGuid(); var linha22 = Guid.NewGuid();
+        var origem = Guid.NewGuid(); var destino = Guid.NewGuid();
+        var a16 = Guid.NewGuid(); var a18 = Guid.NewGuid();
+        var embarques = new Dictionary<Guid,
+            (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)>
+        {
+            [padrao12] = (Ocorrencia(origem, 1, 0, 0,
+                    padrao: padrao12, linha: linha12, codigo: "12",
+                    modal: "BRT"),
+                Parada(origem, "Origem BRT", -22.90, -43.60, 100))
+        };
+        var desembarques = new Dictionary<Guid,
+            (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)>
+        {
+            [padrao22] = (Ocorrencia(destino, 9, 0.9, 9000,
+                    padrao: padrao22, linha: linha22,
+                    codigo: codigoSegunda, modal: modalSegunda),
+                Parada(destino, "Destino", -22.90, -43.40, 100))
+        };
+        // Plataformas a ~800 m uma da outra: fora do raio de
+        // troca a pe de 500 m.
+        var ocorrenciasA = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(a16, 10, 0.8, 12000,
+                    padrao: padrao12, linha: linha12, codigo: "12",
+                    modal: "BRT"),
+                nomeA16, -22.90, -43.50, paiA16)
+        };
+        var ocorrenciasB = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(a18, 1, 0, 0,
+                    padrao: padrao22, linha: linha22,
+                    codigo: codigoSegunda, modal: modalSegunda),
+                nomeA18, -22.90, -43.4922, paiA18)
+        };
+        return (embarques, desembarques, ocorrenciasA, ocorrenciasB,
+            a16, a18);
+    }
+
+    [Theory]
+    [InlineData("Terminal Alvorada :: Plataforma A16",
+        "Terminal Alvorada :: Plataforma A18", true)]
+    [InlineData("Alvorada A16", "Alvorada A18", false)]
+    [InlineData("Plataforma A16", "Plataforma A18", true)]
+    public void Brt12Para22NaMesmaEstacaoAlemDoRaioDeTroca(
+        string nomeA16, string nomeA18, bool comPai)
+    {
+        var estacao = comPai ? Guid.NewGuid() : (Guid?)null;
+        var (embarques, desembarques, ocorrenciasA, ocorrenciasB, _, _) =
+            CenarioBrtMesmaEstacao(nomeA16, nomeA18, estacao, estacao);
+        var candidata = Assert.Single(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.60, "Casa"), (-22.90, -43.40, "Trabalho"),
+            embarques, desembarques, ocorrenciasA, ocorrenciasB));
+        Assert.Equal("12", candidata.Primeira.Embarque.LinhaCodigo);
+        Assert.Equal("22", candidata.Segunda.Embarque.LinhaCodigo);
+        // Caminhada da troca zero mesmo com plataformas a
+        // ~800 m, e tempo sem penalidade de troca: caminhadas
+        // de 100 m nas pontas, esperas BRT/BRT e viagens
+        // 12000/420 e 9000/420.
+        Assert.Equal(0, candidata.DistanciaTrocaMetros);
+        Assert.Equal(1.5625 + 5 + 12000.0 / 420 + 5 + 9000.0 / 420
+            + 1.5625, candidata.TempoTotalMinutos, 6);
+
+        var opcao = RotaDiretaService.OpcaoDe(candidata, 4.70m, 4.70m);
+        Assert.Equal("brt+brt", opcao.Assinatura);
+        Assert.Equal(4.70m, opcao.Tarifa);
+        Assert.Equal([4.70m, 0m], opcao.TarifasPernas);
+        // Caminhada da opcao so as pontas, sem a troca.
+        Assert.Equal(250, opcao.CaminhadaMetros);
+
+        // Mesmo com um trecho real do OSRM na troca, a resposta
+        // ignora: mesma estacao nao tem caminhada nem penalidade.
+        var caminhada = new RotaDiretaService.CaminhadaOpcao(
+            null,
+            [new CaminhadaRealService.TrechoCaminhada(900, 11, true)],
+            null);
+        var rota = RotaDiretaService.MontarRotaPernas(
+            (-22.90, -43.60, "Casa"), (-22.90, -43.40, "Trabalho"),
+            [candidata.Primeira, candidata.Segunda],
+            [candidata.DistanciaTrocaMetros],
+            candidata.TempoTotalMinutos, [null, null],
+            [4.70m, 4.70m], [[], []], null, null, null, null,
+            caminhada);
+        Assert.Equal(4.70m, rota.Tarifa);
+        Assert.Equal(0m, rota.Pernas[1].Tarifa);
+        Assert.NotNull(rota.Troca);
+        Assert.True(rota.Troca!.MesmaParada);
+        Assert.Equal(0, rota.Troca.DistanciaCaminhadaMetros);
+        Assert.Equal(0, rota.Troca.TempoCaminhadaMinutos);
+        Assert.Equal(0, rota.Troca.PenalidadeMinutos);
+        Assert.Equal(250, rota.DistanciaCaminhadaMetros);
+        Assert.Contains("mesma estação", rota.Etapas[3].Descricao);
+        Assert.Contains("sem penalidade", rota.Etapas[3].Descricao);
+    }
+
+    [Fact]
+    public void MesmaEstacaoSoValeEntrePernasDeBrt()
+    {
+        // Nomes de estacao diferentes e longe: nao pareia.
+        var (embarques, desembarques, ocorrenciasA, ocorrenciasB, _, _) =
+            CenarioBrtMesmaEstacao(
+                "Terminal Alvorada :: Plataforma A16",
+                "Jardim Oceanico :: Plataforma A18", null, null);
+        Assert.Empty(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.60, "Casa"), (-22.90, -43.40, "Trabalho"),
+            embarques, desembarques, ocorrenciasA, ocorrenciasB));
+
+        // BRT -> onibus na mesma estacao pelo nome, alem do
+        // raio: continua troca comum e nao pareia longe.
+        var (embarques2, desembarques2, ocorrenciasA2, ocorrenciasB2, _, _) =
+            CenarioBrtMesmaEstacao(
+                "Terminal Alvorada :: Plataforma A16",
+                "Terminal Alvorada :: Plataforma A18", null, null,
+                modalSegunda: "Ônibus", codigoSegunda: "855");
+        Assert.Empty(RotaDiretaService.CombinarBaldeacao(
+            (-22.90, -43.60, "Casa"), (-22.90, -43.40, "Trabalho"),
+            embarques2, desembarques2, ocorrenciasA2, ocorrenciasB2));
+
+        // Normalizacao do nome da estacao: plataforma fora,
+        // generico fora, acento fora.
+        Assert.Equal("alvorada", RotaDiretaService
+            .NormalizarNomeEstacao("Terminal Alvorada :: Plataforma A16"));
+        Assert.Equal("alvorada", RotaDiretaService
+            .NormalizarNomeEstacao("Alvorada A18"));
+        Assert.Equal("jardim oceanico", RotaDiretaService
+            .NormalizarNomeEstacao("Estação Jardim Oceânico"));
+        Assert.Equal("", RotaDiretaService
+            .NormalizarNomeEstacao("Plataforma A16"));
+
+        // Nome igual longe demais nao e a mesma estacao; pelo
+        // ParadaPaiId, e a estrutura do cadastro e casa.
+        var perto = Parada(Guid.NewGuid(),
+            "Terminal Alvorada :: Plataforma A16", -22.90, -43.50, 0);
+        var longeMesmoNome = Parada(Guid.NewGuid(),
+            "Terminal Alvorada :: Plataforma A18", -22.90, -43.40, 0);
+        Assert.False(RotaDiretaService.MesmaEstacaoParadas(
+            perto, longeMesmoNome));
+        var estacao = Guid.NewGuid();
+        perto.ParadaPaiId = estacao;
+        longeMesmoNome.ParadaPaiId = estacao;
+        Assert.True(RotaDiretaService.MesmaEstacaoParadas(
+            perto, longeMesmoNome));
+    }
+
+    [Fact]
+    public void DuasBaldeacoesBrt12Brt22MetroComPlataformasLonge()
+    {
+        // 12 -> 22 na mesma estacao com plataformas alem do
+        // raio, depois metro: a perna do meio (22) embarca na
+        // plataforma longe e mesmo assim fecha natural.
+        var (embarques, _, ocorrenciasA, ocorrenciasMeioInicio, _, _) =
+            CenarioBrtMesmaEstacao(
+                "Terminal Alvorada :: Plataforma A16",
+                "Terminal Alvorada :: Plataforma A18", null, null);
+        var padrao22 = ocorrenciasMeioInicio[0].Ocorrencia.PadraoVersaoId;
+        var linha22 = ocorrenciasMeioInicio[0].Ocorrencia.LinhaId;
+        var trocaMetro = Guid.NewGuid();
+        var ocorrenciasMeio = new[]
+        {
+            ocorrenciasMeioInicio[0],
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(trocaMetro, 12, 0.9, 9000,
+                    padrao: padrao22, linha: linha22, codigo: "22",
+                    modal: "BRT"),
+                "Jardim Oceanico", -22.90, -43.42)
+        };
+        var padraoMetro = Guid.NewGuid(); var linhaMetro = Guid.NewGuid();
+        var destino = Guid.NewGuid();
+        var desembarques = new Dictionary<Guid,
+            (RotaDiretaService.OcorrenciaCandidata, RotaDiretaService.ParadaProxima)>
+        {
+            [padraoMetro] = (Ocorrencia(destino, 10, 0.9, 9000,
+                    padrao: padraoMetro, linha: linhaMetro,
+                    codigo: "Linha 1", modal: "Metrô"),
+                Parada(destino, "Destino", -22.90, -43.40, 100))
+        };
+        var ocorrenciasB = new[]
+        {
+            new RotaDiretaService.OcorrenciaTroca(
+                Ocorrencia(trocaMetro, 1, 0, 0,
+                    padrao: padraoMetro, linha: linhaMetro,
+                    codigo: "Linha 1", modal: "Metrô"),
+                "Jardim Oceanico", -22.90, -43.42)
+        };
+        var candidata = Assert.Single(
+            RotaDiretaService.CombinarDuasBaldeacoes(
+                (-22.90, -43.60, "Casa"), (-22.90, -43.40, "Trabalho"),
+                embarques, desembarques, ocorrenciasA, ocorrenciasMeio,
+                ocorrenciasB));
+        Assert.Equal(["12", "22", "Linha 1"], new[]
+        {
+            candidata.Primeira.Embarque.LinhaCodigo,
+            candidata.Segunda.Embarque.LinhaCodigo,
+            candidata.Terceira.Embarque.LinhaCodigo
+        });
+        Assert.Equal(0, candidata.DistanciaTroca1Metros);
+        Assert.Equal(0, candidata.DistanciaTroca2Metros);
+        // Penalidade so na troca BRT -> metro.
+        Assert.Equal(1.5625 + 5 + 12000.0 / 420 + 5 + 9000.0 / 420
+            + 5 + 5 + 9000.0 / 580 + 1.5625,
+            candidata.TempoTotalMinutos, 6);
+        var opcao = RotaDiretaService.OpcaoDe(candidata, 4.70m, 4.70m,
+            7.50m);
+        Assert.Equal(12.20m, opcao.Tarifa);
+    }
+
 }
 
 public sealed class BuscaLugaresTests
@@ -1409,4 +1648,5 @@ public sealed class BuscaLugaresTests
         Assert.NotNull(recorte);
         Assert.True(recorte!.Length <= 3);
     }
+
 }

@@ -15,7 +15,10 @@ namespace NoPonto.Application.DTOs.Rotas;
 // tarifa) e paradas junta as bolinhas de todas as pernas. O
 // detalhe por perna fica em pernas (1 a 3 na busca comum, ate 6
 // na cadeia de linhas forcadas completa), o de cada troca em
-// trocas. Cada perna e alternativa traz tambem
+// trocas. Troca de BRT para BRT dentro da mesma estacao
+// (plataformas distintas da mesma estacao, ex.: A16/A18) sai
+// como mesmaParada, com caminhada e penalidade zero e tarifa
+// zero na segunda perna de BRT; o total soma so a primeira. Cada perna e alternativa traz tambem
 // geometriaAntesEmbarque: o trecho do padrao imediatamente antes
 // do embarque (ate 12 km, terminando no embarque), para a tela
 // desenhar suave e mostrar o veiculo chegando; vazio quando o
@@ -169,10 +172,12 @@ public sealed record PernaRotaResposta(
 }
 
 // Uma troca entre pernas vizinhas. MesmaParada true quando desce e
-// embarca no mesmo ponto; senao e caminhada curta entre paradas
-// proximas, com distancia e tempo estimados. PenalidadeMinutos e o
-// custo fixo assumido de trocar, alem da caminhada e da espera
-// assumida da perna seguinte.
+// embarca no mesmo ponto ou na mesma estacao de BRT (plataformas
+// distintas); senao e caminhada curta entre paradas proximas, com
+// distancia e tempo estimados. PenalidadeMinutos e o custo fixo
+// assumido de trocar, alem da caminhada e da espera assumida da
+// perna seguinte; na mesma estacao de BRT ela e zero, junto com
+// a caminhada.
 public sealed record TrocaRotaResposta(
     ParadaRotaResposta ParadaDesembarque, ParadaRotaResposta ParadaEmbarque,
     bool MesmaParada, double DistanciaCaminhadaMetros,
