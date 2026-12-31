@@ -275,13 +275,29 @@ public sealed class CaminhadaRealTests
     }
 
     [Fact]
-    public void EntradaSaoCristovaoCuradaVencePlataforma()
+    public void TremSaoCristovaoSaiPelaPassarelaNaoPeloMetro()
     {
         // Desembarque do trem em Sao Cristovao indo para a
-        // Veiga: mesmo sem POI de acesso na base, o Acesso C
-        // curado do OSM e a ponta da caminhada.
+        // Veiga: Acesso C e porta do metro, quem desce do
+        // trem nao sai por ele sem pagar o metro. A ponta da
+        // caminhada e a passarela do trem, mesmo com o POI
+        // do Acesso C na base.
         var entrada = RotaDiretaService.EscolherEntrada(
-            "São Cristóvão", -22.9095, -43.2225,
+            "São Cristóvão", "Trem", -22.9095, -43.2225,
+            -22.911929, -43.221592,
+            [new RotaDiretaService.EntradaEstacao(
+                "Acesso C (Estação São Cristóvão)",
+                -22.910394, -43.220010, "metro")]);
+        Assert.NotNull(entrada);
+        Assert.Contains("passarela", entrada.Nome);
+        Assert.Equal(-22.910646, entrada.Latitude);
+    }
+
+    [Fact]
+    public void MetroSaoCristovaoUsaAcessoC()
+    {
+        var entrada = RotaDiretaService.EscolherEntrada(
+            "São Cristóvão", "Metrô", -22.9097, -43.2210,
             -22.911929, -43.221592, []);
         Assert.NotNull(entrada);
         Assert.Contains("Acesso C", entrada.Nome);
@@ -289,10 +305,26 @@ public sealed class CaminhadaRealTests
     }
 
     [Fact]
+    public void EntradaDoMetroNaoServeOTrem()
+    {
+        // subway_entrance importado vira POI "Entrada do
+        // Metro": dono e o metro, nunca o trem.
+        Assert.Equal("metro", RotaDiretaService.ModalDaEntradaPoi(
+            "Acesso C (Estação São Cristóvão)",
+            "Entrada do Metrô"));
+        var entrada = RotaDiretaService.EscolherEntrada(
+            "Central", "Trem", -22.9035, -43.1910,
+            -22.9100, -43.2000,
+            [new RotaDiretaService.EntradaEstacao(
+                "Acesso do metrô", -22.9040, -43.1915, "metro")]);
+        Assert.Null(entrada);
+    }
+
+    [Fact]
     public void EntradaLongeDaEstacaoNaoEntra()
     {
         var entrada = RotaDiretaService.EscolherEntrada(
-            "Central", -22.9035, -43.1910,
+            "Central", "Trem", -22.9035, -43.1910,
             -22.9100, -43.2000,
             [new RotaDiretaService.EntradaEstacao(
                 "Acesso longe", -22.9200, -43.2100)]);
@@ -307,5 +339,11 @@ public sealed class CaminhadaRealTests
                 "Universidade Veiga de Almeida"));
         Assert.Equal(-22.911929, lugar.Latitude);
         Assert.Equal(-43.221592, lugar.Longitude);
+        // Lugar salvo como "UVA" no meio do campus tambem
+        // vira a entrada da Ibituruna.
+        var salvo = RotaDiretaService.AplicarEntradaCurada(
+            (-22.911151, -43.220605, "UVA"));
+        Assert.Equal(-22.911929, salvo.Latitude);
+        Assert.Equal(-43.221592, salvo.Longitude);
     }
 }

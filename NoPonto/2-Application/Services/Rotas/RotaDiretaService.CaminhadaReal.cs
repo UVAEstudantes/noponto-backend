@@ -50,7 +50,7 @@ public sealed partial class RotaDiretaService
             out EntradaEstacao? entrada)
         {
             entrada = ModalDeEstacao(modalNome)
-                ? EscolherEntrada(parada.Nome, parada.Latitude,
+                ? EscolherEntrada(parada.Nome, modalNome, parada.Latitude,
                     parada.Longitude, outro.Latitude,
                     outro.Longitude, entradas)
                 : null;
