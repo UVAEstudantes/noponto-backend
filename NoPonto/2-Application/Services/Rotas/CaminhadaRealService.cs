@@ -42,7 +42,7 @@ public sealed class CaminhadaRealService(
         double DistanciaMetros, double TempoMinutos, bool Real)
     {
         // Tracado pelas ruas em [latitude, longitude], vindo do
-        // /route simplificado. Vazio ate buscar (so as opcoes
+        // /route completo (simplified corta zigzag de passarela/escada). Vazio ate buscar (so as opcoes
         // escolhidas buscam) ou quando o /route nao respondeu:
         // a etapa entao desenha a reta entre as pontas.
         public double[][] Geometria { get; init; } = [];
@@ -214,7 +214,7 @@ public sealed class CaminhadaRealService(
             string.Create(CultureInfo.InvariantCulture,
                 $"{p.Longitude:F6},{p.Latitude:F6}");
         var url = $"{BaseUrl}/route/v1/foot/{Coord(de)};{Coord(para)}"
-            + "?overview=simplified&geometries=geojson";
+            + "?overview=full&geometries=geojson";
         var cliente = httpFactory.CreateClient(NomeClienteHttp);
         using var resposta = await cliente.GetAsync(url, ct);
         resposta.EnsureSuccessStatusCode();
@@ -242,13 +242,22 @@ public sealed class CaminhadaRealService(
                 pontos.Add(ponto);
         }
         if (pontos.Count < 2) return [];
-        // Liga o tracado as pontas pedidas (o OSRM comeca/termina
-        // no snap da rua mais proxima, a poucos metros).
-        if (pontos[0][0] != de.Latitude
-            || pontos[0][1] != de.Longitude)
+        // Liga o tracado as pontas pedidas so quando o snap esta
+        // perto. Ponto de POI/estacao pode cair no meio do campus
+        // ou da via ferrea, longe da rua/entrada: ligar forcado
+        // desenharia reta atravessando quadra ate o lado errado.
+        // Nesse caso o tracado termina no snap (a rua de acesso).
+        static double Metros(double[] ponto,
+            (double Latitude, double Longitude) alvo)
+        {
+            var dLat = (ponto[0] - alvo.Latitude) * 111_320;
+            var dLon = (ponto[1] - alvo.Longitude) * 111_320
+                * Math.Cos(alvo.Latitude * Math.PI / 180);
+            return Math.Sqrt(dLat * dLat + dLon * dLon);
+        }
+        if (Metros(pontos[0], de) is > 0 and <= 30)
             pontos.Insert(0, [de.Latitude, de.Longitude]);
-        if (pontos[^1][0] != para.Latitude
-            || pontos[^1][1] != para.Longitude)
+        if (Metros(pontos[^1], para) is > 0 and <= 30)
             pontos.Add([para.Latitude, para.Longitude]);
         if (pontos.Count <= MaximoPontosGeometria)
             return pontos.ToArray();
