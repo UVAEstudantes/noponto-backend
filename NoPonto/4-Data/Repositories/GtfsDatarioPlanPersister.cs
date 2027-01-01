@@ -376,7 +376,9 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
         // Publisher exceptions pinned to exact route + code + agency, not prefixes or all MOBI-Rio lines.
         var exception = (route.RouteId, route.RouteShortName, route.RouteType) is
             ("20000281130", "28", "700") or ("20000671130", "67", "700")
-            or ("20000681130", "68", "700") or ("20000EXEC1110", "ESP01", "200");
+            or ("20000681130", "68", "700") or ("s0cv", "54", "700")
+            or ("ss01", "91", "700") or ("ss02", "95", "700")
+            or ("20000EXEC1110", "ESP01", "200");
         if (route.AgencyId == "20001")
         {
             if (route.RouteType == "702" || exception) return "BRT";
