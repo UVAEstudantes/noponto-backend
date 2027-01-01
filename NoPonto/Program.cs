@@ -134,6 +134,14 @@ builder.Services.AddScoped<NoPonto.Application.Rotas.CaminhadaRealService>();
 builder.Services.AddHttpClient(
     NoPonto.Application.Rotas.CaminhadaRealService.NomeClienteHttp,
     cliente => cliente.Timeout = TimeSpan.FromSeconds(3));
+builder.Services.AddScoped<NoPonto.Application.Clima.ClimaService>();
+builder.Services.AddHttpClient(
+    NoPonto.Application.Clima.ClimaService.NomeClienteHttp, cliente =>
+    {
+        cliente.Timeout = TimeSpan.FromSeconds(4);
+        cliente.DefaultRequestHeaders.UserAgent.ParseAdd(
+            "NoPonto/1.0 (clima das rotinas; cache por regiao e hora)");
+    });
 builder.Services.AddScoped<NoPonto.Application.Rotas.RotaDiretaService>();
 builder.Services.AddScoped<NoPonto.Application.Rotas.BuscaLugaresService>();
 builder.Services.AddHttpClient("nominatim-lugares", cliente =>
