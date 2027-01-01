@@ -30,6 +30,10 @@ public static class LimiteRequisicoes
         // debounce nos dois campos. O adm segue nos tetos de admin.
         var limiteRotasCalculo = Positivo(configuration["Seguranca:LIMITE_ROTAS_CALCULO_POR_MINUTO"] ?? configuration["Seguranca:LimiteRotasCalculoPorMinuto"], 30);
         var limiteRotasLugares = Positivo(configuration["Seguranca:LIMITE_ROTAS_LUGARES_POR_MINUTO"] ?? configuration["Seguranca:LimiteRotasLugaresPorMinuto"], 120);
+        // Clima (/clima): leitura publica com cache por regiao e
+        // hora atras de fonte externa gratuita. 60/min por IP
+        // cobre abrir rotina e trocar destino sem virar proxy.
+        var limiteClima = Positivo(configuration["Seguranca:LIMITE_CLIMA_POR_MINUTO"] ?? configuration["Seguranca:LimiteClimaPorMinuto"], 60);
 
         services.AddRateLimiter(options =>
         {
@@ -42,12 +46,15 @@ public static class LimiteRequisicoes
                 contexto.HttpContext.Response.ContentType = "application/problem+json";
                 var reportes = EhEnvioReporte(contexto.HttpContext.Request);
                 var rotas = TipoLimiteRotas(contexto.HttpContext.Request) is not null;
+                var clima = EhLeituraClima(contexto.HttpContext.Request);
                 await contexto.HttpContext.Response.WriteAsJsonAsync(
                     new
                     {
                         status = 429,
                         code = reportes ? "limite_reportes"
-                            : rotas ? "limite_rotas" : "limite_de_requisicoes",
+                            : rotas ? "limite_rotas"
+                            : clima ? "limite_clima"
+                            : "limite_de_requisicoes",
                         title = "Muitas requisicoes. Tente novamente em instantes.",
                     }, ct);
             };
@@ -113,7 +120,19 @@ public static class LimiteRequisicoes
                             Window = TimeSpan.FromMinutes(1),
                             QueueLimit = 0,
                         });
-                }));
+                }),
+                // Clima: teto por IP somado ao limite publico geral.
+                PartitionedRateLimiter.Create<HttpContext, string>(contexto =>
+                    EhLeituraClima(contexto.Request)
+                        ? RateLimitPartition.GetFixedWindowLimiter(
+                            $"clima:{contexto.Connection.RemoteIpAddress?.ToString() ?? "desconhecido"}",
+                            _ => new FixedWindowRateLimiterOptions
+                            {
+                                PermitLimit = limiteClima,
+                                Window = TimeSpan.FromMinutes(1),
+                                QueueLimit = 0,
+                            })
+                        : RateLimitPartition.GetNoLimiter("sem-clima")));
         });
         return services;
     }
@@ -170,6 +189,13 @@ public static class LimiteRequisicoes
             return "calculo";
         return null;
     }
+
+    // Leitura publica do clima; metodo errado cai no 404/405 do
+    // roteamento, ainda sob o limite publico geral.
+    internal static bool EhLeituraClima(HttpRequest request) =>
+        HttpMethods.IsGet(request.Method)
+        && string.Equals(request.Path.Value?.TrimEnd('/'), "/clima",
+            StringComparison.OrdinalIgnoreCase);
 
     private static int Positivo(string? valor, int padrao) =>
         int.TryParse(valor, out var numero) && numero > 0 ? numero : padrao;
