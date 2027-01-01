@@ -67,6 +67,56 @@ public static class LigacoesPoiParada
             """;
     }
 
+    internal static string SqlParadas()
+    {
+        var raios = string.Join("\n", CategoriasPoi.Todas.Select(x =>
+            $"WHEN '{x.Categoria}' THEN {x.RaioMetros.ToString(CultureInfo.InvariantCulture)}"));
+        var metrosPorGrau = MetrosPorGrauPreFiltro
+            .ToString(CultureInfo.InvariantCulture);
+        // Mesmo criterio de Sql(), restrito as paradas do parametro {0}.
+        return $"""
+            DELETE FROM "PoiParadas" WHERE "ParadaId" = ANY({{0}});
+            INSERT INTO "PoiParadas"
+                ("Id", "PoiId", "ParadaId", "DistanciaMetros", "DistanciaAPeMetros",
+                 "CreatedAt", "UpdatedAt", "Ativo")
+            SELECT gen_random_uuid(), p."Id", s."Id",
+                   ST_Distance(p."Localizacao"::geography, s."Localizacao"::geography),
+                   NULL, now(), now(), true
+            FROM (
+                SELECT "Id", "Localizacao",
+                       CASE "Categoria" {raios} ELSE 300 END AS "RaioMetros"
+                FROM "Pois"
+                WHERE "StatusCuradoria" <> 'OCULTO' AND "Ativo"
+            ) p
+            JOIN LATERAL (
+                SELECT s."Id", s."Localizacao"
+                FROM "Paradas" s
+                WHERE s."Id" = ANY({{0}})
+                  AND s."Ativo"
+                  AND s."Localizacao" && ST_Expand(
+                        p."Localizacao", p."RaioMetros" / {metrosPorGrau}.0)
+                  AND ST_DWithin(p."Localizacao", s."Localizacao",
+                        p."RaioMetros" / {metrosPorGrau}.0)
+                  AND ST_DWithin(p."Localizacao"::geography,
+                        s."Localizacao"::geography, p."RaioMetros")
+            ) s ON true;
+            """;
+    }
+
+    // Variante escopada para importacao de poucas rotas: apaga e religa
+    // somente as paradas informadas, sem reconstruir PoiParadas inteira.
+    // Roda dentro da transacao de quem chama, como RecalcularAsync.
+    public static async Task<int> RecalcularParadasAsync(
+        TransporteDbContext db, IReadOnlyCollection<Guid> paradaIds, CancellationToken ct = default)
+    {
+        var ids = paradaIds.Distinct().ToArray();
+        if (ids.Length == 0) return 0;
+#pragma warning disable EF1002
+        await db.Database.ExecuteSqlRawAsync(SqlParadas(), [ids], ct);
+#pragma warning restore EF1002
+        return await db.PoiParadas.CountAsync(x => ids.Contains(x.ParadaId), ct);
+    }
+
     // Roda dentro da transacao de quem chama: quem grava POI ou
     // parada nova salva antes, recalcula e so depois confirma, para
     // estrutura e ligacao entrarem juntas ou nao entrarem.

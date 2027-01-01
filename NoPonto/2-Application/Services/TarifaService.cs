@@ -134,8 +134,8 @@ public sealed class TarifaService(TransporteDbContext db, TarifasStore store)
         }
         catch (ArgumentException ex) { throw new TarifasException(400, ex.Message); }
         var fonteFiltro = fonte?.Trim().ToUpperInvariant();
-        if (!string.IsNullOrEmpty(fonteFiltro) && fonteFiltro is not ("MANUAL" or "ARCGIS_SPPO"))
-            throw new TarifasException(400, "fonte deve ser MANUAL ou ARCGIS_SPPO.");
+        if (!string.IsNullOrEmpty(fonteFiltro) && fonteFiltro is not ("MANUAL" or "ARCGIS_SPPO" or "GTFS_SMTR"))
+            throw new TarifasException(400, "fonte deve ser MANUAL, ARCGIS_SPPO ou GTFS_SMTR.");
 
         var query = db.Linhas.AsNoTracking().Where(x =>
             db.Tarifas.Any(t => t.LinhaId == x.Id)
