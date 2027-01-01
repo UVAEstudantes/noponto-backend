@@ -7,6 +7,7 @@ public sealed record LinhaEstruturalResumoDto(Guid LinhaId, string Codigo, strin
 {
     public string? TerminalA { get; init; }
     public string? TerminalB { get; init; }
+    public IReadOnlyList<string> Apelidos { get; init; } = [];
     // Compatibilidade aditiva com clientes anteriores. O contrato V2 usa LinhaId.
     [Obsolete("Use LinhaId no contrato estrutural V2.")]
     public Guid Id => LinhaId;
