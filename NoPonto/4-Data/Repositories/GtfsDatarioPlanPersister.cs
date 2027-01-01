@@ -150,7 +150,7 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
         {Id=Guid.NewGuid(),LinhaId=map[x].Id,FonteEstruturalId=source.Id,Tipo="ROUTE_ID",ExternalId=x}));
         var lineIds = map.Values.Select(x => x.Id).ToArray();
         var expectedKeys = routes.Values.SelectMany(r => EvidenceKeys(r)).Select(k => k.ExternalId).ToArray();
-        var existingEvidence = await db.LinhasIdentidadesExternas.AsNoTracking().Where(x => x.FonteEstruturalId == source.Id
+        var existingEvidence = await db.LinhasIdentidadesExternas.Where(x => x.FonteEstruturalId == source.Id
             && (x.Tipo == "ROUTE_AGENCY" || x.Tipo == "ROUTE_ORIGIN_V1")
             && (lineIds.Contains(x.LinhaId) || expectedKeys.Contains(x.ExternalId))).ToArrayAsync(ct);
         db.LinhasIdentidadesExternas.AddRange(PlanMissingRouteEvidence(routes.Values.ToArray(), source.Id,
@@ -176,8 +176,18 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
             {
                 var peers = existing.Where(x => x.FonteEstruturalId == source && x.Tipo == key.Type
                     && x.ExternalId.StartsWith(route.RouteId + ":", StringComparison.Ordinal)).ToArray();
-                if (peers.Length > 1 || peers.Any(x => x.ExternalId != key.ExternalId || x.LinhaId != line))
+                if (peers.Length > 1 || peers.Any(x => x.LinhaId != line))
                     throw new InvalidDataException("Conflicting route metadata; explicit review required.");
+                if (peers.Length == 1 && peers[0].ExternalId != key.ExternalId)
+                {
+                    var unknown = route.RouteId + ":UNKNOWN";
+                    if (key.Type != "ROUTE_ORIGIN_V1" || peers[0].ExternalId != unknown
+                        || key.ExternalId == unknown)
+                        throw new InvalidDataException("Conflicting route metadata; explicit review required.");
+                    peers[0].ExternalId = key.ExternalId;
+                    peers[0].Justificativa = "Origem realtime confirmada por agencia e tipo de rota do GTFS.";
+                    continue;
+                }
                 if (peers.Length == 0) missing.Add(new() { Id = Guid.NewGuid(), FonteEstruturalId = source,
                     LinhaId = line, Tipo = key.Type, ExternalId = key.ExternalId });
             }
@@ -334,7 +344,7 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
             return (route.RouteId, route.RouteShortName, route.RouteType) == ("O0634AAA0A", "634", "700")
                 ? "BUS" : null;
         }
-        if (route.AgencyId is "22002" or "22003" or "22004" or "22005")
+        if (route.AgencyId is "22002" or "22003" or "22004" or "22005" or "A2" or "B2")
             return route.RouteType is "700" or "200" ? "BUS" : null;
         return null;
     }

@@ -45,13 +45,27 @@ public sealed record GtfsPadrao(
     IReadOnlyList<Coordinate> Shape,
     int QuantidadeTrips);
 
+public sealed record GtfsAgency(string AgencyId, string AgencyName);
+public sealed record GtfsFareAttribute(
+    string FareId, decimal Price, string CurrencyType, string PaymentMethod,
+    string Transfers, string AgencyId, string TransferDuration);
+public sealed record GtfsFareRule(
+    string FareId, string RouteId, string OriginId, string DestinationId, string ContainsId);
+public sealed record GtfsFeedInfo(string FeedVersion, string FeedStartDate, string FeedEndDate);
+
 public sealed record GtfsFeed(
     IReadOnlyList<GtfsRoute> Routes,
     IReadOnlyList<GtfsTrip> Trips,
     IReadOnlyList<GtfsStopTime> StopTimes,
     IReadOnlyList<GtfsShapePoint> Shapes,
     IReadOnlyList<GtfsStop> Stops,
-    IReadOnlyList<GtfsPadrao> Padroes);
+    IReadOnlyList<GtfsPadrao> Padroes)
+{
+    public IReadOnlyList<GtfsAgency> Agencies { get; init; } = [];
+    public IReadOnlyList<GtfsFareAttribute> FareAttributes { get; init; } = [];
+    public IReadOnlyList<GtfsFareRule> FareRules { get; init; } = [];
+    public GtfsFeedInfo? FeedInfo { get; init; }
+}
 
 public sealed record GtfsParadaPendente(string Codigo, string Nome, double Latitude, double Longitude);
 

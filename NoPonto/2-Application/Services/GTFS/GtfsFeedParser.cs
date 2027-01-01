@@ -46,7 +46,30 @@ public sealed class GtfsFeedParser
             if (!NaoDecrescente(ordered.Where(x => x.ShapeDistTraveledMetros.HasValue).Select(x => x.ShapeDistTraveledMetros!.Value)))
                 throw new InvalidDataException($"shape_dist_traveled regressiva no trip {group.Key}.");
         }
-        return new(routes, trips, stopTimes, shapes, stops, BuildPatterns(routes, trips, stopTimes, shapes));
+        var agencies = ReadOptional(zip, "agency.txt")
+            .Select(x => new GtfsAgency(Value(x, "agency_id"), Value(x, "agency_name"))).ToArray();
+        if (agencies.GroupBy(x => x.AgencyId, StringComparer.OrdinalIgnoreCase).Any(x => x.Count() > 1))
+            throw new InvalidDataException("agency_id duplicado em agency.txt.");
+        var fareAttributes = ReadOptional(zip, "fare_attributes.txt").Select(x => new GtfsFareAttribute(
+            Required(x, "fare_id"), Decimal(Required(x, "price")), Value(x, "currency_type"),
+            Value(x, "payment_method"), Value(x, "transfers"), Value(x, "agency_id"),
+            Value(x, "transfer_duration"))).ToArray();
+        if (fareAttributes.GroupBy(x => x.FareId, StringComparer.OrdinalIgnoreCase).Any(x => x.Count() > 1))
+            throw new InvalidDataException("fare_id duplicado em fare_attributes.txt.");
+        var fareRules = ReadOptional(zip, "fare_rules.txt").Select(x => new GtfsFareRule(
+            Required(x, "fare_id"), Value(x, "route_id"), Value(x, "origin_id"),
+            Value(x, "destination_id"), Value(x, "contains_id"))).ToArray();
+        var feedInfoRows = ReadOptional(zip, "feed_info.txt");
+        var feedInfo = feedInfoRows.Count == 0 ? null : new GtfsFeedInfo(
+            Value(feedInfoRows[0], "feed_version"), Value(feedInfoRows[0], "feed_start_date"),
+            Value(feedInfoRows[0], "feed_end_date"));
+        return new(routes, trips, stopTimes, shapes, stops, BuildPatterns(routes, trips, stopTimes, shapes))
+        {
+            Agencies = agencies,
+            FareAttributes = fareAttributes,
+            FareRules = fareRules,
+            FeedInfo = feedInfo
+        };
     }
 
     private static GtfsRoute[] ReadRoutes(ZipArchive zip) => Read(zip, "routes.txt")
@@ -102,6 +125,14 @@ public sealed class GtfsFeedParser
             }).OrderBy(x => x.RouteShortName).ThenBy(x => x.DirectionId).ThenBy(x => x.PadraoExternoId).ToArray();
     }
 
+    private static List<Dictionary<string, string>> ReadOptional(ZipArchive zip, string name)
+    {
+        var entries = zip.Entries.Where(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (entries.Length == 0) return [];
+        if (entries.Length > 1) throw new InvalidDataException($"GTFS com {name} duplicado.");
+        return Read(zip, name);
+    }
+
     private static List<Dictionary<string, string>> Read(ZipArchive zip, string name)
     {
         var entry = zip.Entries.SingleOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase))
@@ -139,5 +170,7 @@ public sealed class GtfsFeedParser
     private static int Int(string value) => int.Parse(value, NumberStyles.Integer, CultureInfo.InvariantCulture);
     private static double Num(string value) => double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
     private static double? Double(string? value) => string.IsNullOrWhiteSpace(value) ? null : Num(value);
+    private static decimal Decimal(string value) =>
+        decimal.Parse(value, NumberStyles.Number, CultureInfo.InvariantCulture);
     private static bool NaoDecrescente(IEnumerable<double> values) { var first=true; var last=0d; foreach(var value in values){if(!first&&value<last)return false;first=false;last=value;}return true; }
 }

@@ -77,7 +77,8 @@ public sealed class GtfsRealtimeRouteLookup : IGtfsRealtimeRouteLookup
               cardinality(agencies.keys) = 1 AND agencies.keys[1] = ANY(ARRAY[
                 lie."ExternalId" || ':20001', lie."ExternalId" || ':22002',
                 lie."ExternalId" || ':22003', lie."ExternalId" || ':22004',
-                lie."ExternalId" || ':22005'])
+                lie."ExternalId" || ':22005', lie."ExternalId" || ':A2',
+                lie."ExternalId" || ':B2'])
                 AND cardinality(origins.keys) = 1
                 AND origins.keys[1] = ANY(ARRAY[lie."ExternalId" || ':BUS', lie."ExternalId" || ':BRT'])
                 AND (origins.keys[1] <> lie."ExternalId" || ':BRT'
