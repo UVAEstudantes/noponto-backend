@@ -13,7 +13,7 @@ public static class TarifasModelConfiguration
             {
                 t.HasCheckConstraint("CK_Tarifas_Escopo", "(\"ModalId\" IS NULL) <> (\"LinhaId\" IS NULL)");
                 t.HasCheckConstraint("CK_Tarifas_Valor", "\"Valor\" >= 0 AND \"Valor\" <= 99999999.99");
-                t.HasCheckConstraint("CK_Tarifas_Fonte", "\"Fonte\" IN ('MANUAL','ARCGIS_SPPO')");
+                t.HasCheckConstraint("CK_Tarifas_Fonte", "\"Fonte\" IN ('MANUAL','ARCGIS_SPPO','GTFS_SMTR')");
             });
             e.Property(x => x.Valor).HasPrecision(10, 2);
             e.Property(x => x.Fonte).HasMaxLength(20).IsRequired();

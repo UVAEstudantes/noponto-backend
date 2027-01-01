@@ -12,14 +12,23 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
 {
     public const string SourceCode = "DATARIO_GTFS";
     public const string AlgorithmVersion = "DATARIO_GTFS_V1";
+    public const string ScopedAlgorithmVersion = "DATARIO_GTFS_ESCOPADO_V1";
+
+    public Task<GtfsDatarioPersistenceReport> PersistAsync(
+        GtfsDatarioImportPlan plan, CancellationToken cancellationToken) =>
+        PersistAsync(plan, new GtfsDatarioPersistOptions(), cancellationToken);
 
     public async Task<GtfsDatarioPersistenceReport> PersistAsync(
-        GtfsDatarioImportPlan plan, CancellationToken cancellationToken)
+        GtfsDatarioImportPlan plan, GtfsDatarioPersistOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        ArgumentNullException.ThrowIfNull(options);
         if (plan.Report.Errors.Count > 0) throw new InvalidDataException("Plano contém gates bloqueadores.");
+        if (options.TransacaoAtual && db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Persistência escopada exige transação ativa.");
         var watch = Stopwatch.StartNew();
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await using var transaction = options.TransacaoAtual ? null
+            : await db.Database.BeginTransactionAsync(cancellationToken);
         try
         {
             var source = await db.FontesEstruturais.SingleOrDefaultAsync(x => x.Codigo == SourceCode, cancellationToken);
@@ -28,10 +37,11 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
                 source = new FonteEstrutural { Id = Guid.NewGuid(), Codigo = SourceCode, Nome = "GTFS Data.Rio" };
                 db.FontesEstruturais.Add(source);
             }
-            var contentHash = ContentHash(plan);
+            var contentHash = options.ConteudoHash ?? ContentHash(plan);
+            var algoritmoImportacao = options.AlgoritmoImportacao ?? AlgorithmVersion;
             var import = await db.ImportacoesEstruturais.SingleOrDefaultAsync(x =>
                 x.FonteEstruturalId == source.Id && x.ConteudoHash == contentHash
-                && x.AlgoritmoVersao == AlgorithmVersion
+                && x.AlgoritmoVersao == algoritmoImportacao
                 && x.Status == StatusImportacaoEstrutural.Concluida, cancellationToken);
             if (import is null)
             {
@@ -40,7 +50,7 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
                     Id = Guid.NewGuid(), FonteEstruturalId = source.Id,
                     Status = StatusImportacaoEstrutural.EmProcessamento,
                     IniciadaEmUtc = DateTimeOffset.UtcNow,
-                    ConteudoHash = contentHash, AlgoritmoVersao = AlgorithmVersion,
+                    ConteudoHash = contentHash, AlgoritmoVersao = algoritmoImportacao,
                     Relatorio = "{}"
                 };
                 db.ImportacoesEstruturais.Add(import);
@@ -49,8 +59,9 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
             if (modal is null) { modal = new Modal { Id = Guid.NewGuid(), Nome = "Ônibus" }; db.Modais.Add(modal); }
             await db.SaveChangesAsync(cancellationToken);
 
-            var stopResult = await PersistStopsAsync(plan, source, cancellationToken);
-            var lineResult = await PersistLinesAsync(plan, source, modal, cancellationToken);
+            var importacaoJaExistia = import.ConcluidaEmUtc is not null;
+            var stopResult = await PersistStopsAsync(plan, source, options.Escopado, cancellationToken);
+            var lineResult = await PersistLinesAsync(plan, source, modal, options, cancellationToken);
             var directionResult = await PersistDirectionsAsync(plan, source, lineResult.Map, cancellationToken);
             var structural = await PersistPatternsAsync(plan, source, import, directionResult.Map, stopResult.Map, cancellationToken);
             import.Status = StatusImportacaoEstrutural.Concluida;
@@ -62,27 +73,39 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
                 Occurrences = plan.Patterns.Sum(x => x.Occurrences.Count)
             });
             await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            if (transaction is not null) await transaction.CommitAsync(cancellationToken);
             watch.Stop();
             return new(import.Id, lineResult.Counts, directionResult.Counts, stopResult.Counts,
                 structural.Patterns, structural.Versions, structural.Occurrences,
-                watch.ElapsedMilliseconds, plan.Report.Warnings);
+                watch.ElapsedMilliseconds, plan.Report.Warnings)
+            {
+                LinhasPorRouteId = lineResult.Map.ToDictionary(
+                    x => x.Key, x => x.Value.Id, StringComparer.OrdinalIgnoreCase),
+                ParadasNovasIds = stopResult.NewIds,
+                ImportacaoJaExistia = importacaoJaExistia
+            };
         }
         catch
         {
-            await transaction.RollbackAsync(CancellationToken.None);
-            db.ChangeTracker.Clear();
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(CancellationToken.None);
+                db.ChangeTracker.Clear();
+            }
             throw;
         }
     }
 
-    private async Task<(Dictionary<string, Parada> Map, GtfsDatarioEntityCounts Counts)> PersistStopsAsync(
-        GtfsDatarioImportPlan plan, FonteEstrutural source, CancellationToken ct)
+    private async Task<(Dictionary<string, Parada> Map, GtfsDatarioEntityCounts Counts, Guid[] NewIds)>
+        PersistStopsAsync(GtfsDatarioImportPlan plan, FonteEstrutural source, bool escopado,
+            CancellationToken ct)
     {
         var codes = plan.Feed.Stops.Select(x => x.StopId).ToArray();
         var map = (await db.Paradas.Where(x => codes.Contains(x.Codigo)).ToArrayAsync(ct))
             .ToDictionary(x => x.Codigo, StringComparer.OrdinalIgnoreCase);
         var created = 0; var reused = map.Count; var updated = 0;
+        var newIds = new List<Guid>();
+        var existingIds = map.Values.Select(x => x.Id).ToHashSet();
         foreach (var item in plan.Feed.Stops.OrderByDescending(x => x.LocationType == "1"))
         {
             if (!map.TryGetValue(item.StopId, out var stop))
@@ -92,9 +115,9 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
                     TipoLocal = item.LocationType == "1" ? TiposLocalParada.Estacao :
                         item.PlatformCode.Length > 0 ? TiposLocalParada.Plataforma : TiposLocalParada.Parada,
                     Plataforma = EmptyToNull(item.PlatformCode) };
-                db.Paradas.Add(stop); map.Add(item.StopId, stop); created++;
+                db.Paradas.Add(stop); map.Add(item.StopId, stop); created++; newIds.Add(stop.Id);
             }
-            else
+            else if (!escopado)
             {
                 var desiredType = item.LocationType == "1" ? TiposLocalParada.Estacao :
                     item.PlatformCode.Length > 0 ? TiposLocalParada.Plataforma : stop.TipoLocal;
@@ -108,7 +131,9 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
             if (!map.TryGetValue(item.ParentStation, out var parent))
                 throw new InvalidDataException($"parent_station inexistente: {item.StopId}->{item.ParentStation}");
             var child = map[item.StopId];
-            if (child.ParadaPaiId != parent.Id) { child.ParadaPaiId = parent.Id; updated++; }
+            // Escopado nao muta parada que ja existia; pai so entra em parada nova.
+            if (child.ParadaPaiId != parent.Id && (!escopado || !existingIds.Contains(child.Id)))
+            { child.ParadaPaiId = parent.Id; updated++; }
         }
         var identities = (await db.ParadasIdentidadesExternas.Where(x => x.FonteEstruturalId == source.Id
             && x.Tipo == "STOP_ID" && codes.Contains(x.ExternalId)).ToArrayAsync(ct))
@@ -116,11 +141,12 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
         db.ParadasIdentidadesExternas.AddRange(codes.Where(x => !identities.Contains(x)).Select(x => new ParadaIdentidadeExterna
         { Id = Guid.NewGuid(), ParadaId = map[x].Id, FonteEstruturalId = source.Id, Tipo = "STOP_ID", ExternalId = x }));
         await db.SaveChangesAsync(ct);
-        return (map, new(created, reused, updated));
+        return (map, new(created, reused, updated), newIds.ToArray());
     }
 
     private async Task<(Dictionary<string, Linha> Map, GtfsDatarioEntityCounts Counts)> PersistLinesAsync(
-        GtfsDatarioImportPlan plan, FonteEstrutural source, Modal modal, CancellationToken ct)
+        GtfsDatarioImportPlan plan, FonteEstrutural source, Modal modal,
+        GtfsDatarioPersistOptions options, CancellationToken ct)
     {
         var routes = plan.Feed.Routes.ToDictionary(x => x.RouteId, StringComparer.OrdinalIgnoreCase);
         var codes = routes.Values.Select(x => x.RouteShortName)
@@ -137,9 +163,17 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
                 line = new Linha { Id=Guid.NewGuid(), Codigo=route.RouteShortName,
                     Nome=route.RouteLongName.Length>0?route.RouteLongName:route.RouteShortName,
                     ModalId=await GtfsLinhaModal.ParaNovaLinhaAsync(db, route.RouteType, modal.Id, ct),
-                    TipoRota=GtfsLinhaModal.TipoRota(route.RouteType) };
+                    TipoRota=GtfsLinhaModal.TipoRota(route.RouteType),
+                    Consorcio=ConsorcioDe(options, route.RouteId) };
                 db.Linhas.Add(line); byCode.Add(line.Codigo,line); created++;
-            } else reused++;
+            }
+            else
+            {
+                reused++;
+                // Consorcio so preenche campo vazio; nunca sobrescreve cadastro existente.
+                if (options.Escopado && string.IsNullOrWhiteSpace(line.Consorcio))
+                    line.Consorcio = ConsorcioDe(options, route.RouteId);
+            }
             map[route.RouteId]=line;
         }
         await db.SaveChangesAsync(ct);
@@ -150,7 +184,7 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
         {Id=Guid.NewGuid(),LinhaId=map[x].Id,FonteEstruturalId=source.Id,Tipo="ROUTE_ID",ExternalId=x}));
         var lineIds = map.Values.Select(x => x.Id).ToArray();
         var expectedKeys = routes.Values.SelectMany(r => EvidenceKeys(r)).Select(k => k.ExternalId).ToArray();
-        var existingEvidence = await db.LinhasIdentidadesExternas.AsNoTracking().Where(x => x.FonteEstruturalId == source.Id
+        var existingEvidence = await db.LinhasIdentidadesExternas.Where(x => x.FonteEstruturalId == source.Id
             && (x.Tipo == "ROUTE_AGENCY" || x.Tipo == "ROUTE_ORIGIN_V1")
             && (lineIds.Contains(x.LinhaId) || expectedKeys.Contains(x.ExternalId))).ToArrayAsync(ct);
         db.LinhasIdentidadesExternas.AddRange(PlanMissingRouteEvidence(routes.Values.ToArray(), source.Id,
@@ -176,8 +210,18 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
             {
                 var peers = existing.Where(x => x.FonteEstruturalId == source && x.Tipo == key.Type
                     && x.ExternalId.StartsWith(route.RouteId + ":", StringComparison.Ordinal)).ToArray();
-                if (peers.Length > 1 || peers.Any(x => x.ExternalId != key.ExternalId || x.LinhaId != line))
+                if (peers.Length > 1 || peers.Any(x => x.LinhaId != line))
                     throw new InvalidDataException("Conflicting route metadata; explicit review required.");
+                if (peers.Length == 1 && peers[0].ExternalId != key.ExternalId)
+                {
+                    var unknown = route.RouteId + ":UNKNOWN";
+                    if (key.Type != "ROUTE_ORIGIN_V1" || peers[0].ExternalId != unknown
+                        || key.ExternalId == unknown)
+                        throw new InvalidDataException("Conflicting route metadata; explicit review required.");
+                    peers[0].ExternalId = key.ExternalId;
+                    peers[0].Justificativa = "Origem realtime confirmada por agência e tipo de rota do GTFS.";
+                    continue;
+                }
                 if (peers.Length == 0) missing.Add(new() { Id = Guid.NewGuid(), FonteEstruturalId = source,
                     LinhaId = line, Tipo = key.Type, ExternalId = key.ExternalId });
             }
@@ -322,6 +366,11 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
 
     private static string? EmptyToNull(string value)=>value.Length==0?null:value;
 
+    private static string? ConsorcioDe(GtfsDatarioPersistOptions options, string routeId) =>
+        options.ConsorcioPorRouteId is not null
+        && options.ConsorcioPorRouteId.TryGetValue(routeId, out var nome)
+        && !string.IsNullOrWhiteSpace(nome) ? nome.Trim() : null;
+
     internal static string? RealtimeOrigin(GtfsRoute route)
     {
         // Publisher exceptions pinned to exact route + code + agency, not prefixes or all MOBI-Rio lines.
@@ -334,7 +383,7 @@ public sealed class GtfsDatarioPlanPersister(TransporteDbContext db) : IGtfsData
             return (route.RouteId, route.RouteShortName, route.RouteType) == ("O0634AAA0A", "634", "700")
                 ? "BUS" : null;
         }
-        if (route.AgencyId is "22002" or "22003" or "22004" or "22005")
+        if (route.AgencyId is "22002" or "22003" or "22004" or "22005" or "A2" or "B2")
             return route.RouteType is "700" or "200" ? "BUS" : null;
         return null;
     }
