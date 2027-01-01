@@ -455,7 +455,6 @@ builder.Services.AddSingleton<GtfsProjecaoService>();
 builder.Services.AddScoped<IGtfsDatarioPlanPersister, GtfsDatarioPlanPersister>();
 builder.Services.AddScoped<GtfsDatarioImportService>();
 builder.Services.AddScoped<GtfsDatarioPublicationService>();
-builder.Services.AddScoped<NoPonto.Application.GTFS.ImportacaoGtfsEscopadaService>();
 builder.Services.AddHttpClient<ArcGisSppoSnapshotClient>();
 builder.Services.AddScoped<ArcGisEstruturalV23Service>();
 builder.Services.AddScoped<EstruturaFinalRebuildService>();
