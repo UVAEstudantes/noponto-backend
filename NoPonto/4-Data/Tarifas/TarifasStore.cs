@@ -15,7 +15,7 @@ public sealed class TarifasStore(TransporteDbContext db)
                 VALUES ({id}, NULL, {linhaId}, {valor}, {fonte}, {now}, {now})
                 ON CONFLICT ("LinhaId") WHERE "LinhaId" IS NOT NULL DO UPDATE
                 SET "Valor" = EXCLUDED."Valor", "Fonte" = EXCLUDED."Fonte", "AtualizadoEmUtc" = EXCLUDED."AtualizadoEmUtc"
-                WHERE (EXCLUDED."Fonte" = 'MANUAL' OR "Tarifas"."Fonte" IN ('ARCGIS_SPPO', 'GTFS_SMTR'))
+                WHERE (EXCLUDED."Fonte" = 'MANUAL' OR "Tarifas"."Fonte" = 'ARCGIS_SPPO')
                   AND ("Tarifas"."Valor" <> EXCLUDED."Valor" OR "Tarifas"."Fonte" <> EXCLUDED."Fonte")
                 """, ct);
         return db.Database.ExecuteSqlInterpolatedAsync($"""
