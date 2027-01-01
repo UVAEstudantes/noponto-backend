@@ -2,6 +2,7 @@ using NoPonto.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using NoPonto.Application.DTOs.Compartilhado;
 using NoPonto.Application.DTOs.EstruturaV2;
+using NoPonto.Application.Linhas;
 using System.Globalization;
 using System.Text;
 
@@ -159,13 +160,17 @@ public sealed class EstruturaLeituraV2Repository(TransporteDbContext db)
         if (!string.IsNullOrWhiteSpace(codigo))
         {
             var filtro = codigo.Trim();
-            query = query.Where(x => EF.Functions.ILike(x.Codigo, $"%{filtro}%"));
+            var codigosApelidos = LinhaApelidos.CodigosQueCasamComBusca(filtro);
+            query = query.Where(x => EF.Functions.ILike(x.Codigo, $"%{filtro}%")
+                || codigosApelidos.Contains(x.Codigo));
         }
         if (!string.IsNullOrWhiteSpace(nome))
         {
             var filtro = RemoverAcentos(nome.Trim());
             var pattern = $"%{filtro}%";
+            var codigosApelidos = LinhaApelidos.CodigosQueCasamComBusca(filtro);
             query = query.Where(x => EF.Functions.ILike(x.Codigo, pattern)
+                || codigosApelidos.Contains(x.Codigo)
                 || EF.Functions.ILike(x.Nome.ToLower()
                     .Replace("á", "a").Replace("à", "a").Replace("ã", "a").Replace("â", "a")
                     .Replace("é", "e").Replace("ê", "e").Replace("í", "i")
@@ -203,7 +208,8 @@ public sealed class EstruturaLeituraV2Repository(TransporteDbContext db)
                 .SelectMany(g => new[] { g.MinBy(x => x.Ordem)!.Nome, g.MaxBy(x => x.Ordem)!.Nome })
                 .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
             return item with { TerminalA = terminais.ElementAtOrDefault(0),
-                TerminalB = terminais.ElementAtOrDefault(1) };
+                TerminalB = terminais.ElementAtOrDefault(1),
+                Apelidos = LinhaApelidos.ApelidosDe(item.Codigo) };
         }).ToList();
         return new PaginacaoRespostaDTO<LinhaEstruturalResumoDto>
         {
@@ -216,16 +222,21 @@ public sealed class EstruturaLeituraV2Repository(TransporteDbContext db)
     private static string RemoverAcentos(string value) => new(value.Normalize(NormalizationForm.FormD)
         .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
 
-    public Task<LinhaEstruturalResumoDto?> BuscarLinhaPorCodigoAsync(string codigo, CancellationToken ct)
-        => db.Linhas.AsNoTracking().Where(x => x.Codigo == codigo)
+    public async Task<LinhaEstruturalResumoDto?> BuscarLinhaPorCodigoAsync(string codigo, CancellationToken ct)
+    {
+        var resolvido = LinhaApelidos.Resolver(codigo);
+        var linha = await db.Linhas.AsNoTracking().Where(x => x.Codigo == resolvido)
             .Select(x => new LinhaEstruturalResumoDto(x.Id, x.Codigo, x.Nome,
                 x.TipoRota, x.Consorcio, x.ModalId, x.Modal.Nome))
             .SingleOrDefaultAsync(ct);
+        return linha is null ? null : linha with { Apelidos = LinhaApelidos.ApelidosDe(linha.Codigo) };
+    }
 
     public async Task<IReadOnlyList<SentidoEstruturalResumoDto>?> ListarSentidosAsync(
         string codigoLinha, CancellationToken ct)
     {
-        var linhaId = await db.Linhas.AsNoTracking().Where(x => x.Codigo == codigoLinha)
+        var resolvido = LinhaApelidos.Resolver(codigoLinha);
+        var linhaId = await db.Linhas.AsNoTracking().Where(x => x.Codigo == resolvido)
             .Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
         if (linhaId is null) return null;
         return await db.Sentidos.AsNoTracking().Where(x => x.LinhaId == linhaId)
