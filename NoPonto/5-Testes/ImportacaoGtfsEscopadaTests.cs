@@ -113,7 +113,7 @@ public sealed class ImportacaoGtfsEscopadaTests
         padraoFora.VersaoAtualId = versaoFora.Id;
         var poi = new Poi
         {
-            Id = Guid.NewGuid(), Nome = "Mercado teste", Categoria = "MERCADO",
+            Id = Guid.NewGuid(), Nome = "Mercado teste", Categoria = "supermercado",
             Localizacao = new Point(-43.5001, -22.9001) { SRID = 4326 }
         };
         db.AddRange(onibus, brt, fora, sentidoFora, padraoFora, versaoFora, poi);

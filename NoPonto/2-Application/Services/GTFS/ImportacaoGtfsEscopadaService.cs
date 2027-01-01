@@ -114,8 +114,10 @@ public sealed class ImportacaoGtfsEscopadaService(
                 .Select(grupo => new SentidoCatalogoGtfs(grupo.Key, grupo
                     .OrderBy(x => x.Chave, StringComparer.Ordinal).Select(p =>
                     {
-                        var terminal = p.VersaoAtualId is Guid vid
-                            && terminais.TryGetValue(vid, out var t) ? t : default;
+                        (string? A, string? B, int Total) terminal =
+                            p.VersaoAtualId is Guid vid
+                            && terminais.TryGetValue(vid, out var t)
+                                ? (t.A, t.B, t.Total) : (null, null, 0);
                         return new PadraoCatalogoGtfs(p.Chave, p.NomePublico, p.VersaoAtualId,
                             p.Hash, terminal.A, terminal.B, terminal.Total);
                     }).ToArray())).ToArray();
