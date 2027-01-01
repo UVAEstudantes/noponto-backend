@@ -171,7 +171,8 @@ public sealed class ImportacaoGtfsEscopadaService(
                 await transaction.RollbackAsync(ct);
                 return Resposta("aplicar", analise, existente.Id, true);
             }
-            if (analise.Bloqueios.Count > 0)
+            if (analise.Bloqueios.Count > 0
+                || analise.Rotas.Any(x => x.Bloqueios.Count > 0))
             {
                 await transaction.RollbackAsync(ct);
                 return Resposta("aplicar", analise, null, false);
