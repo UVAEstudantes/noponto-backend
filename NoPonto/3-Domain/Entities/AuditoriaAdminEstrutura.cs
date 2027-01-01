@@ -46,7 +46,6 @@ public static class AcoesAuditoriaAdminEstrutura
     public const string ProblemaTracadoAceito = "PROBLEMA_TRACADO_ACEITO";
     public const string ProblemaTracadoReaberto = "PROBLEMA_TRACADO_REABERTO";
     public const string ImportacaoLoteAplicada = "IMPORTACAO_LOTE_APLICADA";
-    public const string ImportacaoGtfsEscopadaAplicada = "IMPORTACAO_GTFS_ESCOPADA_APLICADA";
     public const string PoiEditado = "POI_EDITADO";
     public const string PoiCriadoManual = "POI_CRIADO_MANUAL";
 }
