@@ -25,76 +25,71 @@ public sealed class GtfsDatarioPublicationService(TransporteDbContext db)
         PapeisImportacaoPadrao.Metadados
     ];
 
-    // O escopo vem dos vinculos desta importacao. Importacao completa passa a
-    // quantidade esperada para continuar detectando padrao faltante; pacote
-    // escopado publica somente as rotas que trouxe.
     public async Task<GtfsDatarioPublicationManifest> PrepararAsync(
-        Guid importacaoEstruturalId, int? quantidadePadroesEsperada = null,
-        CancellationToken ct = default)
+        Guid importacaoEstruturalId, CancellationToken ct = default)
     {
         var candidates = await ValidateAndReadCandidatesAsync(importacaoEstruturalId, ct);
-        if (quantidadePadroesEsperada is not null && candidates.Length != quantidadePadroesEsperada)
-            throw new InvalidDataException(
-                $"Importação com {candidates.Length} padrões elegíveis; esperados {quantidadePadroesEsperada}.");
         return new(importacaoEstruturalId, DateTimeOffset.UtcNow,
             candidates.OrderBy(x => x.PatternId).Select(x => new GtfsDatarioPublicationEntry(
                 x.PatternId, x.CurrentVersionId, x.NewVersionId, x.StructuralHash)).ToArray());
     }
 
-    public Task PublicarAsync(GtfsDatarioPublicationManifest manifest, CancellationToken ct = default) =>
-        AplicarAsync(manifest, reverter: false, transacaoAtual: false, ct);
-
-    public Task PublicarNaTransacaoAtualAsync(
-        GtfsDatarioPublicationManifest manifest, CancellationToken ct = default) =>
-        AplicarAsync(manifest, reverter: false, transacaoAtual: true, ct);
-
-    public Task ReverterAsync(GtfsDatarioPublicationManifest manifest, CancellationToken ct = default) =>
-        AplicarAsync(manifest, reverter: true, transacaoAtual: false, ct);
-
-    public Task ReverterNaTransacaoAtualAsync(
-        GtfsDatarioPublicationManifest manifest, CancellationToken ct = default) =>
-        AplicarAsync(manifest, reverter: true, transacaoAtual: true, ct);
-
-    private async Task AplicarAsync(GtfsDatarioPublicationManifest manifest, bool reverter,
-        bool transacaoAtual, CancellationToken ct)
+    public async Task PublicarAsync(GtfsDatarioPublicationManifest manifest, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ValidateManifestShape(manifest);
-        if (transacaoAtual && db.Database.CurrentTransaction is null)
-            throw new InvalidOperationException("Publicação escopada exige transação ativa.");
-        await using var transaction = transacaoAtual ? null
-            : await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         try
         {
             var candidates = await ValidateAndReadCandidatesAsync(manifest.ImportacaoEstruturalId, ct);
             ValidateManifestCandidates(manifest, candidates);
             foreach (var entry in manifest.Entries)
             {
-                var affected = reverter
-                    ? await db.Database.ExecuteSqlInterpolatedAsync($@"
-                        UPDATE ""PadroesOperacionais""
-                        SET ""VersaoAtualId"" = {entry.VersaoAnteriorId}
-                        WHERE ""Id"" = {entry.PadraoOperacionalId}
-                          AND ""VersaoAtualId"" = {entry.VersaoNovaId}", ct)
-                    : await db.Database.ExecuteSqlInterpolatedAsync($@"
-                        UPDATE ""PadroesOperacionais""
-                        SET ""VersaoAtualId"" = {entry.VersaoNovaId}
-                        WHERE ""Id"" = {entry.PadraoOperacionalId}
-                          AND ""VersaoAtualId"" IS NOT DISTINCT FROM {entry.VersaoAnteriorId}", ct);
+                var affected = await db.Database.ExecuteSqlInterpolatedAsync($@"
+                    UPDATE ""PadroesOperacionais""
+                    SET ""VersaoAtualId"" = {entry.VersaoNovaId}
+                    WHERE ""Id"" = {entry.PadraoOperacionalId}
+                      AND ""VersaoAtualId"" IS NOT DISTINCT FROM {entry.VersaoAnteriorId}", ct);
                 if (affected != 1)
-                    throw new DBConcurrencyException(reverter
-                        ? $"Rollback concorrente divergente para PadraoOperacional {entry.PadraoOperacionalId}."
-                        : $"Ponteiro concorrente divergente para PadraoOperacional {entry.PadraoOperacionalId}.");
+                    throw new DBConcurrencyException(
+                        $"Ponteiro concorrente divergente para PadraoOperacional {entry.PadraoOperacionalId}.");
             }
-            if (transaction is not null) await transaction.CommitAsync(ct);
+            await transaction.CommitAsync(ct);
         }
         catch
         {
-            if (transaction is not null)
+            await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
+            throw;
+        }
+    }
+
+    public async Task ReverterAsync(GtfsDatarioPublicationManifest manifest, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ValidateManifestShape(manifest);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
+        try
+        {
+            var candidates = await ValidateAndReadCandidatesAsync(manifest.ImportacaoEstruturalId, ct);
+            ValidateManifestCandidates(manifest, candidates);
+            foreach (var entry in manifest.Entries)
             {
-                await transaction.RollbackAsync(CancellationToken.None);
-                db.ChangeTracker.Clear();
+                var affected = await db.Database.ExecuteSqlInterpolatedAsync($@"
+                    UPDATE ""PadroesOperacionais""
+                    SET ""VersaoAtualId"" = {entry.VersaoAnteriorId}
+                    WHERE ""Id"" = {entry.PadraoOperacionalId}
+                      AND ""VersaoAtualId"" = {entry.VersaoNovaId}", ct);
+                if (affected != 1)
+                    throw new DBConcurrencyException(
+                        $"Rollback concorrente divergente para PadraoOperacional {entry.PadraoOperacionalId}.");
             }
+            await transaction.CommitAsync(ct);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+            db.ChangeTracker.Clear();
             throw;
         }
     }
@@ -105,10 +100,24 @@ public sealed class GtfsDatarioPublicationService(TransporteDbContext db)
             .Include(x => x.FonteEstrutural).SingleOrDefaultAsync(x => x.Id == importId, ct)
             ?? throw new InvalidDataException($"Importação estrutural {importId} inexistente.");
         if (import.FonteEstrutural.Codigo != GtfsDatarioPlanPersister.SourceCode
-            || import.AlgoritmoVersao is not (GtfsDatarioPlanPersister.AlgorithmVersion
-                or GtfsDatarioPlanPersister.ScopedAlgorithmVersion)
+            || import.AlgoritmoVersao != GtfsDatarioPlanPersister.AlgorithmVersion
             || import.Status != StatusImportacaoEstrutural.Concluida)
             throw new InvalidDataException("Importação não é uma operação Data.Rio concluída e elegível.");
+
+        var identities = await db.PadroesIdentidadesExternas.AsNoTracking()
+            .Where(x => x.FonteEstruturalId == import.FonteEstruturalId && x.Tipo == "STRUCTURAL_KEY")
+            .Select(x => new
+            {
+                PatternId = x.PadraoOperacionalId,
+                x.ExternalId,
+                CurrentVersionId = x.PadraoOperacional.VersaoAtualId,
+                Modal = x.PadraoOperacional.Sentido.Linha.Modal.Nome
+            }).ToArrayAsync(ct);
+        if (identities.Length == 0) throw new InvalidDataException("Importação sem padrões Data.Rio identificados.");
+        if (identities.Any(x => x.Modal != "Ônibus"))
+            throw new InvalidDataException("A publicação Data.Rio contém padrão fora do modal Ônibus.");
+        if (identities.GroupBy(x => x.PatternId).Any(x => x.Count() != 1))
+            throw new InvalidDataException("Identidade STRUCTURAL_KEY inconsistente para padrão Data.Rio.");
 
         var links = await db.PadroesVersoesImportacoes.AsNoTracking()
             .Where(x => x.ImportacaoEstruturalId == importId)
@@ -117,36 +126,23 @@ public sealed class GtfsDatarioPublicationService(TransporteDbContext db)
                 x.PadraoVersaoId,
                 x.Papel,
                 PatternId = x.PadraoVersao.PadraoOperacionalId,
-                CurrentVersionId = x.PadraoVersao.PadraoOperacional.VersaoAtualId,
-                Modal = x.PadraoVersao.PadraoOperacional.Sentido.Linha.Modal.Nome,
                 x.PadraoVersao.HashEstrutural,
                 x.PadraoVersao.AlgoritmoVersao,
                 x.PadraoVersao.ResultadoValidacao
             }).ToArrayAsync(ct);
-        if (links.Length == 0)
-            throw new InvalidDataException("Importação sem padrões vinculados.");
-        if (links.Any(x => x.Modal is not ("Ônibus" or "BRT")))
-            throw new InvalidDataException("A publicação Data.Rio contém padrão fora dos modais Ônibus e BRT.");
-
-        var patternIds = links.Select(x => x.PatternId).Distinct().ToArray();
-        var identities = await db.PadroesIdentidadesExternas.AsNoTracking()
-            .Where(x => x.FonteEstruturalId == import.FonteEstruturalId
-                && x.Tipo == "STRUCTURAL_KEY" && patternIds.Contains(x.PadraoOperacionalId))
-            .Select(x => new { PatternId = x.PadraoOperacionalId, x.ExternalId })
-            .ToArrayAsync(ct);
-        if (identities.GroupBy(x => x.PatternId).Any(x => x.Count() != 1)
-            || patternIds.Any(id => identities.All(x => x.PatternId != id)))
-            throw new InvalidDataException("Identidade STRUCTURAL_KEY inconsistente para padrão Data.Rio.");
-
-        var result = new List<Candidate>(patternIds.Length);
-        foreach (var patternLinks in links.GroupBy(x => x.PatternId))
+        var byPattern = links.GroupBy(x => x.PatternId).ToDictionary(x => x.Key);
+        var result = new List<Candidate>(identities.Length);
+        foreach (var identity in identities)
         {
+            if (!byPattern.TryGetValue(identity.PatternId, out var patternLinks))
+                throw new InvalidDataException($"Padrão {identity.PatternId} sem versão elegível nesta importação.");
             var versions = patternLinks.GroupBy(x => x.PadraoVersaoId).ToArray();
             if (versions.Length != 1)
-                throw new InvalidDataException(
-                    $"Padrão {patternLinks.Key} possui {versions.Length} versões elegíveis.");
+                throw new InvalidDataException($"Padrão {identity.PatternId} possui {versions.Length} versões elegíveis.");
             var version = versions[0];
             var sample = version.First();
+            if (sample.PatternId != identity.PatternId)
+                throw new InvalidDataException($"Versão ligada ao padrão incorreto: {sample.PadraoVersaoId}.");
             if (sample.AlgoritmoVersao != GtfsDatarioPlanPersister.AlgorithmVersion)
                 throw new InvalidDataException($"Algoritmo inválido na versão {sample.PadraoVersaoId}.");
             if (sample.ResultadoValidacao != ResultadosValidacaoPadrao.Valida
@@ -155,9 +151,11 @@ public sealed class GtfsDatarioPublicationService(TransporteDbContext db)
             var roles = version.Select(x => x.Papel).ToHashSet(StringComparer.Ordinal);
             if (RequiredRoles.Any(x => !roles.Contains(x)))
                 throw new InvalidDataException($"Proveniência incompleta na versão {sample.PadraoVersaoId}.");
-            result.Add(new(patternLinks.Key, sample.CurrentVersionId, sample.PadraoVersaoId,
+            result.Add(new(identity.PatternId, identity.CurrentVersionId, sample.PadraoVersaoId,
                 sample.HashEstrutural));
         }
+        if (links.Any(x => identities.All(y => y.PatternId != x.PatternId)))
+            throw new InvalidDataException("Importação referencia versão sem identidade Data.Rio correspondente.");
         return result.ToArray();
     }
 
@@ -176,7 +174,7 @@ public sealed class GtfsDatarioPublicationService(TransporteDbContext db)
         GtfsDatarioPublicationManifest manifest, IReadOnlyCollection<Candidate> candidates)
     {
         if (manifest.Entries.Count != candidates.Count)
-            throw new InvalidDataException("Manifesto não contém exatamente o escopo da importação.");
+            throw new InvalidDataException("Manifesto não contém exatamente o escopo Data.Rio elegível.");
         var expected = candidates.ToDictionary(x => x.PatternId);
         foreach (var entry in manifest.Entries)
         {

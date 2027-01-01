@@ -163,8 +163,7 @@ public static class StructuralImportCommand
 
                 stage = "preparação da publicação";
                 var publisher = scope.ServiceProvider.GetRequiredService<GtfsDatarioPublicationService>();
-                var manifest = await publisher.PrepararAsync(
-                    persisted.ImportacaoEstruturalId, plan.Patterns.Count, cancellationToken);
+                var manifest = await publisher.PrepararAsync(persisted.ImportacaoEstruturalId, cancellationToken);
 
                 stage = "publicação";
                 await publisher.PublicarAsync(manifest, cancellationToken);
