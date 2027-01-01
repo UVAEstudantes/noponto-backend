@@ -37,7 +37,20 @@ public sealed record GtfsDatarioPersistenceReport(
     GtfsDatarioEntityCounts Versions,
     GtfsDatarioEntityCounts Occurrences,
     long DurationMs,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings)
+{
+    public IReadOnlyDictionary<string, Guid> LinhasPorRouteId { get; init; } =
+        new Dictionary<string, Guid>();
+    public IReadOnlyList<Guid> ParadasNovasIds { get; init; } = [];
+    public bool ImportacaoJaExistia { get; init; }
+}
+
+public sealed record GtfsDatarioPersistOptions(
+    bool Escopado = false,
+    bool TransacaoAtual = false,
+    string? ConteudoHash = null,
+    string? AlgoritmoImportacao = null,
+    IReadOnlyDictionary<string, string>? ConsorcioPorRouteId = null);
 
 public sealed record GtfsDatarioImportReport(
     int LinesReused, int LinesNew, int AliasesApplied, int AliasesPending,
@@ -56,6 +69,8 @@ public sealed record GtfsDatarioImportPlan(
 public interface IGtfsDatarioPlanPersister
 {
     Task<GtfsDatarioPersistenceReport> PersistAsync(GtfsDatarioImportPlan plan, CancellationToken cancellationToken);
+    Task<GtfsDatarioPersistenceReport> PersistAsync(
+        GtfsDatarioImportPlan plan, GtfsDatarioPersistOptions options, CancellationToken cancellationToken);
 }
 
 public sealed class GtfsDatarioImportService(
