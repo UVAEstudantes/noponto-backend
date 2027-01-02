@@ -54,7 +54,14 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
     Task<GpsSourceReadResult> IStatusGpsSource.GetResultAsync(CancellationToken cancellationToken)
         => ReadAsync(cancellationToken);
 
-    internal async Task<GpsSourceReadResult> ReadAsync(CancellationToken ct)
+    // Leitura da sombra da fusao de fontes: mesmo snapshot/cache da fonte
+    // operacional, sem registrar saude (a sombra nao mascara a leitura do
+    // coletor). O cache do cliente limita o HTTP ao intervalo da fonte.
+    internal Task<GpsSourceReadResult> ReadShadowAsync(CancellationToken ct)
+        => ReadAsync(ct, registrarSaude: false);
+
+    internal async Task<GpsSourceReadResult> ReadAsync(CancellationToken ct,
+        bool registrarSaude = true)
     {
         _options.RequireOperational(_modal);
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -66,13 +73,13 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
         {
             _logger.LogWarning("GTFSRT source={source} failure={reason} gate_ms={gateMs:F0}; outra leitura ainda ocupa a fonte.",
                 Name, "gate_timeout", watch.Elapsed.TotalMilliseconds);
-            RecordHealth(StatusFonteGps.Falha, null, "gate_timeout");
+            if (registrarSaude) RecordHealth(StatusFonteGps.Falha, null, "gate_timeout");
             return new(StatusFonteGps.Falha, [], watch.Elapsed, "gate_timeout");
         }
         try
         {
             _readReused = false;
-            return (await ReadCoreAsync(ct, watch.Elapsed.TotalMilliseconds)) with { Duration = watch.Elapsed, Reused = _readReused };
+            return (await ReadCoreAsync(ct, watch.Elapsed.TotalMilliseconds, registrarSaude)) with { Duration = watch.Elapsed, Reused = _readReused };
         }
         finally { _readGate.Release(); }
     }
@@ -83,7 +90,8 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
             _health?.Record(NoPonto.Application.Health.TransportFeed.GtfsRt, status, latestDataAt, failure);
     }
 
-    private async Task<GpsSourceReadResult> ReadCoreAsync(CancellationToken ct, double gateMs)
+    private async Task<GpsSourceReadResult> ReadCoreAsync(CancellationToken ct, double gateMs,
+        bool registrarSaude = true)
     {
         var result = await _client.ReadAsync(ct);
         _readReused = result.Acquisition == GtfsHttpAcquisition.LocalCache;
@@ -104,7 +112,7 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
             if (_modal == GpsModalNames.Bus) _diagnostics?.All("gtfs_acquisition", result.Failure ?? "failed");
             _logger.LogWarning("GTFSRT source={source} failure={reason} last_http_snapshot={last} until={until}; possible historical gap, no catch-up or fallback.",
                 Name, result.Failure, _lastHttpSnapshot, now);
-            if (!_readReused) RecordHealth(StatusFonteGps.Falha, null, result.Failure);
+            if (registrarSaude && !_readReused) RecordHealth(StatusFonteGps.Falha, null, result.Failure);
             return new(StatusFonteGps.Falha, [], result.Duration, result.Failure);
         }
         if (!result.Reused)
@@ -117,7 +125,7 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
             && now < _mappingExpires)
         {
             var stillFresh = _mappedObservations.Where(x => x.GpsTimestamp >= now.AddSeconds(-_options.MaxAgeSeconds)).ToArray();
-            if (!_readReused) RecordHealth(stillFresh.Length == 0 ? StatusFonteGps.Vazio : StatusFonteGps.Sucesso,
+            if (registrarSaude && !_readReused) RecordHealth(stillFresh.Length == 0 ? StatusFonteGps.Vazio : StatusFonteGps.Sucesso,
                 NoPonto.Application.Health.TransportSourceHealth.Latest(stillFresh.Select(x => x.GpsTimestamp)), null);
             return new(stillFresh.Length == 0 ? StatusFonteGps.Vazio : StatusFonteGps.Sucesso,
                 stillFresh, result.Duration);
@@ -125,7 +133,7 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
         var raw = result.Snapshot!.Readings.Where(x => x.TimestampGps >= now.AddSeconds(-_options.MaxAgeSeconds)).ToArray();
         if (raw.Length == 0)
         {
-            if (!_readReused) RecordHealth(StatusFonteGps.Vazio, null, null);
+            if (registrarSaude && !_readReused) RecordHealth(StatusFonteGps.Vazio, null, null);
             return new(StatusFonteGps.Vazio, [], result.Duration);
         }
         // Orcamento pos-HTTP separado: download lento nao consome o tempo do
@@ -144,14 +152,14 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
         {
             _logger.LogWarning("GTFSRT source={source} failure={reason} crosswalk_ms={crosswalkMs:F0}; snapshot HTTP nao foi promovido.",
                 Name, "crosswalk_timeout", crosswalkWatch.Elapsed.TotalMilliseconds);
-            if (!_readReused) RecordHealth(StatusFonteGps.Falha, null, "crosswalk_timeout");
+            if (registrarSaude && !_readReused) RecordHealth(StatusFonteGps.Falha, null, "crosswalk_timeout");
             return new(StatusFonteGps.Falha, [], result.Duration + processingWatch.Elapsed, "crosswalk_timeout");
         }
         catch (Exception ex) when (ex is Npgsql.NpgsqlException or TimeoutException or IOException)
         {
             _logger.LogWarning("GTFSRT source={source} failure={reason} crosswalk_ms={crosswalkMs:F0}; snapshot HTTP nao foi promovido.",
                 Name, "crosswalk_unavailable", crosswalkWatch.Elapsed.TotalMilliseconds);
-            if (!_readReused) RecordHealth(StatusFonteGps.Falha, null, "crosswalk_unavailable");
+            if (registrarSaude && !_readReused) RecordHealth(StatusFonteGps.Falha, null, "crosswalk_unavailable");
             return new(StatusFonteGps.Falha, [], result.Duration + processingWatch.Elapsed, "crosswalk_unavailable");
         }
         crosswalkWatch.Stop();
@@ -220,7 +228,7 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
             {
                 _logger.LogWarning("GTFSRT source={source} failure={reason} processing_ms={processingMs:F0}; snapshot HTTP nao foi promovido.",
                     Name, "post_processing_timeout", processingWatch.Elapsed.TotalMilliseconds);
-                if (!_readReused) RecordHealth(StatusFonteGps.Falha, null, "post_processing_timeout");
+                if (registrarSaude && !_readReused) RecordHealth(StatusFonteGps.Falha, null, "post_processing_timeout");
                 return new(StatusFonteGps.Falha, [], result.Duration + processingWatch.Elapsed, "post_processing_timeout");
             }
         }
@@ -260,7 +268,7 @@ public sealed class GtfsRealtimeGpsSource : ISnapshotGpsSource
             result.Snapshot.DuplicateVehicles, result.Reused, crosswalkWatch.Elapsed.TotalMilliseconds,
             processingWatch.Elapsed.TotalMilliseconds);
         // Health so registra sucesso depois do crosswalk e do mapeamento.
-        if (!_readReused) RecordHealth(unique.Length == 0 ? StatusFonteGps.Vazio : StatusFonteGps.Sucesso,
+        if (registrarSaude && !_readReused) RecordHealth(unique.Length == 0 ? StatusFonteGps.Vazio : StatusFonteGps.Sucesso,
             NoPonto.Application.Health.TransportSourceHealth.Latest(unique.Select(x => x.GpsTimestamp)), null);
         return new(unique.Length == 0 ? StatusFonteGps.Vazio : StatusFonteGps.Sucesso,
             unique, result.Duration + processingWatch.Elapsed);

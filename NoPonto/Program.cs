@@ -688,6 +688,20 @@ builder.Services.AddSingleton(itsDirecionadaOptions);
 builder.Services.AddSingleton<IItsDirecionadaClient, ItsDirecionadaClient>();
 builder.Services.AddSingleton<ItsDirecionadaShadowService>();
 builder.Services.AddHostedService<ItsDirecionadaShadowWorker>();
+// Fusao de fontes em sombra (continuidade fatia 1): compara atual GTFS x
+// fusao GTFS/Zirix/Conecta por campo, sem publicar nada. Mesma regra das
+// outras sombras: configuracao invalida desliga a medicao, nunca a API.
+// Desligada por padrao (FusaoFontesShadow:Enabled).
+var fusaoFontesOptions = builder.Configuration.GetSection("FusaoFontesShadow").Get<FusaoFontesShadowOptions>() ?? new();
+if (fusaoFontesOptions.Enabled && !fusaoFontesOptions.Valid())
+{
+    Console.Error.WriteLine("FusaoFontesShadow disabled: invalid limits/configuration.");
+    fusaoFontesOptions.ConfiguracaoInvalida = true;
+    fusaoFontesOptions.Enabled = false;
+}
+builder.Services.AddSingleton(fusaoFontesOptions);
+builder.Services.AddSingleton<FusaoFontesShadowService>();
+builder.Services.AddHostedService<FusaoFontesShadowWorker>();
 // Agregados da coleta de continuidade/ITS shadow no Postgres: flush de
 // 1 minuto, uma linha por hora/fonte, retencao enxuta. So grava com a
 // coleta de origem ativa; configuracao invalida desliga a persistencia,

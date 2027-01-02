@@ -98,6 +98,7 @@ public sealed class DatarioGpsSource(GpsDatarioClient client) : IGpsSource
             ServiceCode = ItsServicoCodigo.Mapear(value.Servico),
             RouteId = Empty(value.RouteId),
             DirectionId = Empty(value.DirectionId),
+            SentidoTexto = SentidoTexto(value.Sentido),
             ShapeId = Empty(value.ShapeId),
             TripId = Empty(value.TripId),
             Source = GpsSourceNames.Datario,
@@ -115,6 +116,14 @@ public sealed class DatarioGpsSource(GpsDatarioClient client) : IGpsSource
     }
 
     private static string? Empty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    // Sentido textual normalizado e com teto: texto livre da fonte nao
+    // pode crescer sem limite no estado em memoria da sombra.
+    internal static string? SentidoTexto(string? value)
+    {
+        var limpo = Empty(value)?.ToUpperInvariant();
+        return limpo is null ? null : limpo[..Math.Min(64, limpo.Length)];
+    }
     private static double? NormalizeBearing(double? value) => value is >= 0 and <= 360 && double.IsFinite(value.Value)
         ? value == 360 ? 0 : value
         : null;

@@ -23,3 +23,4 @@ sobrescrever as anteriores. Este índice resume cada dia em uma linha.
 - [2026-12-30](2026-12-30.md) — drop do journal e do shadow de posição com SSD em 50% e correção da migration de índices mortos do histórico.
 - [2026-12-31](2026-12-31.md) — caminhada real nas rotas via OSRM foot local, com fallback para a reta rotulada.
 - [2027-01-01](2027-01-01.md) — importação GTFS escopada de linhas novas com catálogo, dry-run e aplicar auditado.
+- [2027-01-02](2027-01-02.md) — fusao de fontes GTFS/Zirix/Conecta em sombra com retorno julgado e criterios de decisao.

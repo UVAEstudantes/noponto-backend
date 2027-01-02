@@ -14,6 +14,7 @@ namespace NoPonto.Application.Services.BackgroundServices;
 public sealed class ColetaAgregadosWorker(ColetaAgregadosService agregados,
     MemoriaVeiculoShadowService memoriaVeiculo,
     ItsDirecionadaShadowService itsDirecionada,
+    FusaoFontesShadowService fusaoFontes,
     ColetaAgregadosRepository repository,
     ILogger<ColetaAgregadosWorker> logger) : BackgroundService
 {
@@ -29,7 +30,8 @@ public sealed class ColetaAgregadosWorker(ColetaAgregadosService agregados,
                 if (!agregados.Ativo) continue;
                 var agora = DateTimeOffset.UtcNow;
                 var lote = agregados.Preparar(agora,
-                    memoriaVeiculo.Estado(agora), itsDirecionada.Estado(agora));
+                    memoriaVeiculo.Estado(agora), itsDirecionada.Estado(agora),
+                    fusaoFontes.Estado());
                 await repository.GravarAsync(lote.Deltas,
                     agora.AddDays(-agregados.Options.RetencaoDias),
                     stoppingToken);

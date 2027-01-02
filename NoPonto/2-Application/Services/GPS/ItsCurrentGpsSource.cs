@@ -21,7 +21,15 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
     Task<GpsSourceReadResult> IStatusGpsSource.GetResultAsync(CancellationToken cancellationToken)
         => ReadAsync(cancellationToken);
 
-    internal async Task<GpsSourceReadResult> ReadAsync(CancellationToken stopping)
+    // Leitura da sombra da fusao de fontes: mesma aquisicao limitada e
+    // serializada, mas sem registrar saude operacional (a sombra nao pode
+    // mascarar standby/falha do fallback) e com as observacoes por
+    // fornecedor separadas para a fusao por campo.
+    internal Task<GpsSourceReadResult> ReadShadowAsync(CancellationToken stopping)
+        => ReadAsync(stopping, registrarSaude: false);
+
+    internal async Task<GpsSourceReadResult> ReadAsync(CancellationToken stopping,
+        bool registrarSaude = true)
     {
         var o = options.Value;
         if (!o.IsValid()) throw new InvalidOperationException("Invalid ITS acquisition limits.");
@@ -39,6 +47,11 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
         var records = 0;
         var rejected = 0;
         var candidates = new Dictionary<string, GpsObservation>(StringComparer.Ordinal);
+        // Melhor registro por veiculo e fornecedor, sem o dedupe entre
+        // Zirix e Conecta: sentido costuma vir so da Zirix e route/trip/
+        // shape so da Conecta, e a fusao em sombra precisa dos dois.
+        var providerCandidates = new Dictionary<(string Provider, string VehicleId),
+            GpsObservation>();
         var providerVehicles = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal)
         { ["ZIRIX"] = [], ["CONECTA"] = [] };
 
@@ -65,8 +78,16 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
                 positions.Count(x => x.Provider == "ZIRIX"), positions.Count(x => x.Provider == "CONECTA"),
                 providerVehicles["ZIRIX"].Except(providerVehicles["CONECTA"]).Count(),
                 providerVehicles["CONECTA"].Except(providerVehicles["ZIRIX"]).Count());
-            var result = new GpsSourceReadResult(status, positions, clock.GetElapsedTime(start), reason);
-            health?.Record(TransportFeed.Its, result);
+            var result = new GpsSourceReadResult(status, positions, clock.GetElapsedTime(start), reason)
+            {
+                ObservationsByProvider = status == StatusFonteGps.Sucesso
+                    ? providerCandidates.Values
+                        .Where(x => x.GpsTimestamp >= now.AddSeconds(-o.MaxGpsAgeSeconds))
+                        .OrderBy(x => x.VehicleId, StringComparer.Ordinal)
+                        .ThenBy(x => x.Provider, StringComparer.Ordinal).ToArray()
+                    : [],
+            };
+            if (registrarSaude) health?.Record(TransportFeed.Its, result);
             return result;
         }
 
@@ -164,6 +185,10 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
                         providerVehicles[observation.Provider].Add(observation.VehicleId);
                         if (!candidates.TryGetValue(observation.VehicleId, out var previous)
                             || Compare(observation, previous) < 0) candidates[observation.VehicleId] = observation;
+                        var chaveFornecedor = (observation.Provider, observation.VehicleId);
+                        if (!providerCandidates.TryGetValue(chaveFornecedor, out var anteriorFornecedor)
+                            || Compare(observation, anteriorFornecedor) < 0)
+                            providerCandidates[chaveFornecedor] = observation;
                     }
                     var normalizationElapsed = clock.GetElapsedTime(normalizationStart).TotalMilliseconds;
                     normalizeMs += normalizationElapsed;
