@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Configuration;
 using NoPonto.API.Controllers;
 using NoPonto.Application.GPS;
 using Xunit;
@@ -335,6 +336,45 @@ public sealed class FusaoFontesShadowTests
         var erro = criterios.Single(x => x.Codigo == "erro_fusao_retorno");
         Assert.Null(erro.Atendido);
         Assert.Null(erro.ValorAtual);
+    }
+
+    [Fact]
+    public void PadraoLigadoNoAppsettingsComRollbackPorAmbiente()
+    {
+        // Padrao da classe: ligada, cadencia de 60s, limites validos.
+        var padrao = new FusaoFontesShadowOptions();
+        Assert.True(padrao.Enabled);
+        Assert.Equal(60, padrao.CadenciaSegundos);
+        Assert.True(padrao.Valid());
+        Assert.True(new FusaoFontesShadowService(padrao).Ativo);
+
+        // Appsettings versionado tambem liga: a coleta comeca no deploy,
+        // sem editar o servidor.
+        var doAppsettings = new ConfigurationBuilder()
+            .AddJsonFile("appsettings.json", optional: false)
+            .Build()
+            .GetSection("FusaoFontesShadow")
+            .Get<FusaoFontesShadowOptions>();
+        Assert.NotNull(doAppsettings);
+        Assert.True(doAppsettings.Enabled);
+        Assert.Equal(60, doAppsettings.CadenciaSegundos);
+        Assert.True(doAppsettings.Valid());
+
+        // Rollback: FusaoFontesShadow__Enabled=false no ambiente vence o
+        // appsettings (a variavel vira a chave FusaoFontesShadow:Enabled e
+        // o ambiente e lido depois do appsettings no CreateBuilder).
+        var comRollback = new ConfigurationBuilder()
+            .AddJsonFile("appsettings.json", optional: false)
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["FusaoFontesShadow:Enabled"] = "false",
+            })
+            .Build()
+            .GetSection("FusaoFontesShadow")
+            .Get<FusaoFontesShadowOptions>();
+        Assert.NotNull(comRollback);
+        Assert.False(comRollback.Enabled);
+        Assert.False(new FusaoFontesShadowService(comRollback).Ativo);
     }
 
     [Fact]
