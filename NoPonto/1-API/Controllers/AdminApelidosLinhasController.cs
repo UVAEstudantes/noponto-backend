@@ -25,11 +25,13 @@ public sealed class AdminApelidosLinhasController(TransporteDbContext db) : Cont
         var fonte = await db.FontesEstruturais.FirstOrDefaultAsync(x => x.Codigo == "DATARIO_GTFS", ct);
         if (fonte is null)
             return Conflict(new { mensagem = "Fonte DATARIO_GTFS nao encontrada." });
+        var vistos = new HashSet<string>();
         var criados = 0; var existentes = 0; var recusados = new List<string>();
         foreach (var item in entrada.Apelidos)
         {
             var atual = item.CodigoAtual.Trim();
             var apelido = LinhaApelidos.Normalizar(item.Apelido);
+            if (!vistos.Add($"{atual}|{apelido}")) { existentes++; continue; }
             var linha = await db.Linhas.FirstOrDefaultAsync(x => x.Codigo == atual, ct);
             if (linha is null || apelido.Length == 0 || apelido == LinhaApelidos.Normalizar(atual))
             { recusados.Add($"{item.Apelido}->{atual}"); continue; }
