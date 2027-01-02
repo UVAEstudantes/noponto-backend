@@ -1,39 +1,112 @@
 # NoPonto Backend
 
-Backend da plataforma acadêmica NoPonto, voltada à consulta de transporte público e ao acompanhamento de ônibus, BRT e trem. Reúne APIs, aquisição de dados, processamento geoespacial, estimativas e comunicação em tempo real para o aplicativo móvel.
+[![CI, publicação e deploy](https://github.com/UVAEstudantes/noponto-backend/actions/workflows/deploy.yml/badge.svg)](https://github.com/UVAEstudantes/noponto-backend/actions/workflows/deploy.yml)
+![.NET 9](https://img.shields.io/badge/.NET-9-512BD4)
+![PostgreSQL e PostGIS](https://img.shields.io/badge/PostgreSQL-PostGIS-336791)
+![Redis](https://img.shields.io/badge/Redis-DC382D)
 
-## Funcionalidades e arquitetura
+API do **NoPonto**, plataforma de mobilidade urbana do Rio de Janeiro. O projeto nasceu como Trabalho de Conclusão de Curso (TCC), defendido com conceito 9, e continua evoluindo como produto: reúne o catálogo de linhas e paradas, as posições dos veículos, o cálculo de rotas, o Radar de espera e as rotinas, além de conta opcional, favoritos, avaliações, avisos, reportes e moderação.
 
-Monólito modular em ASP.NET Core/.NET 9, com Entity Framework Core 9, Npgsql, NetTopologySuite, PostgreSQL/PostGIS, Redis e SignalR. Controllers e workers compartilham o processo da API.
+Este repositório é o backend. O aplicativo, o site, o painel administrativo e as ferramentas de dados vivem em repositórios próprios, listados no fim deste arquivo.
 
-- Estrutura V2 versionada: modais, linhas, sentidos, percursos, paradas e ocorrências; consultas compactas e importação estrutural.
-- Ônibus/BRT: aquisição configurável (SPPO, BRT, ITS e GTFS-RT conforme configuração), normalização, deduplicação, matching PostGIS, viagem operacional e publicação de posições.
-- Trem: grades versionadas, viagens esperadas, consultas limitadas a provedores, refresh e posições inferidas sobre o percurso. Posição ferroviária estimada não equivale a GPS medido.
-- Eventos de parada, ETA, tarifas/formas de pagamento, telemetria e histórico. ETA avançado e modelos ML dependem de flags, dados e serviços próprios; sua presença no código não comprova ativação em produção.
-- Radar de Espera: sessões, monitoramento e integração push Android/FCM, condicionados à configuração e às permissões do cliente.
-- Saúde: `/health/live`, `/health/ready` e `/health/fontes`; disponibilidade da API e saúde das fontes são sinais distintos.
+## O que a API faz
 
-## Organização
+- **Catálogo estrutural:** modais, linhas, sentidos, padrões, versões e paradas, com apelidos de linhas guardados no banco (códigos antigos resolvem para a linha atual). O catálogo tem 530 linhas.
+- **Veículos em tempo real:** ônibus, BRT e VLT acompanhados pelas fontes de GPS, com normalização, deduplicação e matching geoespacial no PostGIS. As posições chegam ao aplicativo por HTTP e pelo hub SignalR.
+- **Metrô, trem e barcas:** o metrô entra no itinerário e no catálogo; trem e barcas trabalham com grade de horários e estimativa, identificadas como estimativa, nunca como GPS medido.
+- **Rotas multimodais:** cálculo de rota com até duas baldeações, combinando os modais e o trecho a pé.
+- **Radar e Rotinas:** sessões de espera em uma parada, programações recorrentes e notificações push; é a base das rotinas de viagem do aplicativo.
+- **Conta opcional:** login privado e senha, sem e-mail, nome ou telefone. Com conta, favoritos sincronizam entre aparelhos e a pessoa pode avaliar linhas e paradas, comentar e montar o perfil público.
+- **Avisos e reportes:** avisos do aplicativo, anúncio de atualização, reportes dos usuários e moderação graduada de avaliações, comentários e perfis.
+- **Frequência e movimento Jaé:** intervalo observado das linhas ao lado do movimento de embarques do Jaé. Movimento descreve embarques; não é lotação medida e a API não o apresenta como "cheio".
+- **ETA em sombra:** medições de qualidade da previsão de chegada rodam em segundo plano, sem mudar o ETA exibido, para decidir com dados antes de trocar a previsão.
+- **Administração:** endpoints do painel para estrutura, tarifas, fontes, ETA shadow, avisos, reportes, contas e moderação, separados no documento `admin` do Swagger.
+
+## Arquitetura
+
+Monólito modular em um único processo: controllers, workers de aquisição e serviços compartilham a mesma aplicação ASP.NET Core. Isso mantém a operação simples em um servidor pequeno, sem abrir mão da separação interna por camadas.
+
+```mermaid
+flowchart LR
+    App[Aplicativo NoPonto] -->|HTTP e SignalR| API
+    Site[Site] -->|HTTP| API
+    Painel[Painel administrativo] -->|HTTP com chave de admin| API
+
+    subgraph API["NoPonto Backend - ASP.NET Core .NET 9"]
+        Controllers[Controllers e hub GPS]
+        Servicos[Serviços de aplicação]
+        Workers[Workers de aquisição e medição]
+        Controllers --> Servicos
+        Workers --> Servicos
+    end
+
+    Servicos --> PG[("PostgreSQL + PostGIS")]
+    Servicos --> Redis[(Redis)]
+    Workers --> Fontes[Fontes externas de transporte]
+```
+
+As fontes externas alimentam o estado operacional; o banco guarda o que é durável (catálogo, conta, avaliações, agregados de medição) e o Redis guarda o estado efêmero (posições recentes, sessões e caches).
+
+```mermaid
+flowchart TD
+    GTFS[GTFS-RT ônibus e BRT] --> Aquisicao[Aquisição e normalização]
+    ITS[ITS Centralizada] -->|fallback e complemento| Aquisicao
+    VLT[VLT em tempo real] --> Aquisicao
+    Aquisicao --> Matching[Matching no PostGIS e viagem operacional]
+    Matching --> Redis[("Redis: estado operacional")]
+    Matching --> Publicacao[HTTP e hub SignalR para o aplicativo]
+    Matching --> Sombra[ETA shadow e fusão de fontes em sombra]
+    Sombra --> Agregados[("PostgreSQL: agregados de medição")]
+    Grades[Grades de trem e barcas] --> Estimativa[Estimativa identificada como estimativa]
+    Catalogo[GTFS estrutural e curadoria] --> PG[("PostgreSQL + PostGIS: catálogo")]
+    Jae[Embarques Jaé] --> Movimento[Perfil de movimento por linha e horário]
+    Movimento --> PG
+```
+
+Regras que valem para qualquer fonte:
+
+- Ônibus e BRT têm o GTFS-RT como fonte principal e a ITS Centralizada como fallback configurável.
+- Trem e barcas são grade e estimativa; a saúde dessas fontes não é julgada como a de uma fonte de GPS.
+- Medição em sombra (ETA shadow, fusão de fontes) nunca alimenta a exibição, o Radar ou a previsão mostrada ao usuário. Ela existe para provar, com dados, se uma troca vale a pena.
+- Dado que não prova lotação é chamado de movimento, nunca de lotação.
+
+## Stack
+
+| Peça | Uso |
+| --- | --- |
+| C# / ASP.NET Core (.NET 9) | API HTTP, hub SignalR e workers |
+| Entity Framework Core 9 + Npgsql | Persistência e migrations |
+| PostgreSQL + PostGIS | Dados duráveis e consultas geoespaciais |
+| NetTopologySuite | Geometrias de linhas, paradas e traçados |
+| Redis (StackExchange.Redis) | Estado operacional efêmero e cache |
+| Swashbuckle | Documentação OpenAPI/Swagger |
+| xUnit | Testes, no mesmo projeto da API |
+| Docker e GitHub Actions | Imagem, CI offline, publicação e deploy |
+
+As versões exatas dos pacotes estão em `NoPonto/NoPonto.csproj`, que é a referência; este README não duplica a lista para não desatualizar.
+
+## Estrutura do repositório
 
 | Caminho | Responsabilidade |
 | --- | --- |
-| `NoPonto/1-API` | Controllers, hub, middleware e configuração HTTP |
-| `NoPonto/2-Application` | Serviços, workers, GPS, ferrovia, Radar e ETA |
+| `NoPonto/1-API` | Controllers, hub GPS, middlewares, segurança e organização do Swagger |
+| `NoPonto/2-Application` | Serviços, workers, aquisição de GPS, rotas, Radar, ETA e regras de negócio |
 | `NoPonto/3-Domain` | Entidades de domínio |
-| `NoPonto/4-Data` | Persistência, repositórios, Redis e SQL/PostGIS |
+| `NoPonto/4-Data` | Persistência, repositórios, Redis e consultas PostGIS |
 | `NoPonto/5-Testes` | Testes xUnit, incluindo integração |
-| `NoPonto/Migrations` | Evolução do schema |
-| `tools/`, `.ci/`, `.deploy/` | Ferramentas, validação e operação |
+| `NoPonto/Migrations` | Evolução do schema do banco |
+| `NoPonto/historico` | Registro diário das alterações efetivas |
+| `tools/` | Ferramentas de auditoria, medição e validação |
+| `.ci/` | Seleção e verificação dos testes offline do CI |
+| `.deploy/` | Scripts de deploy e de promoção de configuração |
 
-Alguns controllers e serviços legados estão excluídos no `NoPonto.csproj`; consulte os contratos compilados e o Swagger, não apenas os nomes de arquivos.
+Nem todo arquivo em disco está compilado: o `NoPonto.csproj` exclui superfícies adiadas e código legado dependente do modelo antigo. Para saber o que a API realmente expõe, consulte o Swagger gerado, não só os nomes dos arquivos.
 
-## Desenvolvimento local
+## Como rodar localmente
 
-Requer SDK .NET 9, PostgreSQL com PostGIS e Redis. Use instâncias locais isoladas. Docker/Compose é opcional; os arquivos existentes devem ser revisados antes de qualquer execução.
+Pré-requisitos: SDK do .NET 9, PostgreSQL com PostGIS e Redis, todos em instâncias locais e descartáveis. Nunca aponte o desenvolvimento para o banco, o Redis ou as credenciais de produção.
 
-Configure o ambiente a partir de `NoPonto/.env.local.example`, sem copiar valores reais para o Git. A aplicação carrega `.env` no diretório de execução sem sobrescrever variáveis já definidas; `.env.local` não deve ser presumido como carregado automaticamente.
-
-Variáveis essenciais: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_HOST` e `REDIS_PORT`. Configure também `ASPNETCORE_ENVIRONMENT`, `CORS__ORIGINS__*`, provedores `GPS__*`/`GpsSources__*`, opções ferroviárias e Radar/FCM conforme os módulos utilizados. A configuração de isolamento valida os destinos de infraestrutura. Nunca use banco, Redis ou credenciais de produção no desenvolvimento.
+A configuração parte de `NoPonto/.env.local.example`, sem copiar valores reais para o Git. A aplicação carrega o `.env` do diretório de execução sem sobrescrever variáveis já definidas no ambiente. As variáveis essenciais são `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_HOST` e `REDIS_PORT`; origens de CORS (`CORS__ORIGINS__*`), provedores de GPS, opções de trem e Radar/FCM entram conforme os módulos que você for exercitar.
 
 ```sh
 cd NoPonto
@@ -41,42 +114,48 @@ dotnet restore NoPonto.csproj
 dotnet run --project NoPonto.csproj
 ```
 
-**Atenção ao startup:** em `Development`, o código aplica migrations automaticamente. Nos demais ambientes, verifica pendências e bloqueia o startup se necessário; depois executa o bootstrap Redis. Revise os destinos antes de iniciar. Workers podem consultar fontes externas conforme a configuração.
+Pelo perfil `http` do `Properties/launchSettings.json`, a API sobe em `http://localhost:5166` e a documentação fica em `http://localhost:5166/swagger`, com dois documentos: **NoPonto API v1** (uso do aplicativo) e **NoPonto Admin API v1** (painel). As seções de cada documento são organizadas em `NoPonto/1-API/SwaggerGroups.cs`.
 
-A URL local depende de `Properties/launchSettings.json` e do ambiente. O Swagger fica em `/swagger`, com documentos público e administrativo. A especificação gerada é a referência para as rotas disponíveis.
+Atenção ao startup: em `Development`, as migrations são aplicadas automaticamente no banco configurado; nos demais ambientes, migration pendente bloqueia a subida. Confira os destinos antes de iniciar. Conforme a configuração, os workers também consultam as fontes externas de transporte.
 
-## APIs e integrações
+## Testes
 
-Consultas estruturais V2, veículos, eventos de parada, tarifas, snapshots ferroviários e Radar são expostos via HTTP. O hub GPS usa `/hub/gps` por padrão (`GPS__HUB__ROUTE` configurável), com inscrições por linha e contratos de presença. Redis mantém estado operacional efêmero; PostgreSQL/PostGIS mantém dados duráveis.
+Os testes xUnit vivem em `NoPonto/5-Testes`, dentro do mesmo projeto. Para rodar uma classe específica:
 
-As integrações incluem fontes municipais de ônibus/BRT, ITS/GTFS-RT, TrensRJ e FCM para Radar remoto, conforme os módulos habilitados. Proteja endpoints mutáveis e credenciais ao expor a API; o projeto não deve ser presumido como uma superfície pública inteiramente autenticada.
+```sh
+dotnet test NoPonto/NoPonto.csproj --filter "FullyQualifiedName~SwaggerGroupsTests"
+```
 
-URLs de ITS, GTFS-RT ônibus/BRT e Expo Push podem ser sobrescritas por `ItsCurrent__BaseUrl`, `GtfsRealtimeGps__BusVehiclePositionsUrl`, `GtfsRealtimeGps__BrtVehiclePositionsUrl` e `Radar__Push__BaseUrl`. Trens RJ já utiliza `TremRealtime__BaseUrl`. Ausência das variáveis mantém os endpoints atuais; overrides devem ser URLs absolutas HTTP(S). Para bases ITS e Expo com prefixo de caminho, mantenha a barra final. Os caminhos relativos das APIs continuam os mesmos.
+Parte da suíte é de integração e exige PostgreSQL/PostGIS ou Redis descartáveis. O CI não roda a suíte inteira: ele executa a seleção offline declarada em `.ci/offline-tests.json`, sem rede, e verifica o resultado com `.ci/offline_tests.py`. Ao adicionar um teste que deve rodar no CI, inclua a classe nessa lista.
 
-O Compose versionado encaminha essas cinco variáveis com defaults compatíveis. Na produção congelada, editar `.env` não as aplica: uma promoção futura e controlada da configuração efetiva precisa encaminhá-las, preservando o restante do ambiente e dos mounts.
+## Segurança e privacidade
 
-Para essa promoção sem nova imagem, `.deploy/promote-external-urls.py --check` lê exclusivamente as cinco URLs de `/opt/stacks/noponto/.env`, valida a composição ativa e mostra apenas nomes/status. Sem `--apply`, não escreve arquivos nem recria containers. Execute no servidor com Python 3 e os dois scripts revisados (`promote-external-urls.py` e `eta-hybrid-release.py`) no mesmo diretório; não use este comando no ambiente Windows de desenvolvimento.
+- A conta é opcional e guarda o mínimo: login privado e senha com hash forte, sem e-mail, nome, telefone ou localização precisa. O nome de exibição é um campo separado e o login nunca vira identidade pública.
+- Os endpoints administrativos exigem a chave de admin no header `X-Admin-Key`, com falha fechada quando a chave não está configurada. A chave vive só no ambiente do servidor; segredo não entra no Git nem em conversa.
+- Há rate limiting, CORS restrito às origens configuradas, cabeçalhos de segurança e PostgreSQL e Redis fora da exposição pública no servidor.
+- Reportes não têm campo de contato e diagnósticos não carregam localização nem linhas observadas.
+- O login do painel e a chave de admin da API são credenciais diferentes, com limites de tentativa próprios.
 
-Após autorização, `--apply` usa o lock do deploy, salva composição/metadados anteriores em um diretório privado `url-releases/<id>` dentro do estado do deploy e recria somente a API na mesma imagem, sem build/pull. A promoção altera apenas as cinco variáveis; preserva seletores, mounts, serviços auxiliares e `active.run`. Só após saúde e conferência do ambiente atualiza o ponteiro `active.manual.json`; o próximo CI preservará as URLs promovidas. O arquivo `ci-active.json` não é editado por esse comando.
+## CI e deploy
 
-Falhas ou interrupções tratáveis tentam restaurar automaticamente a composição e os metadados anteriores. `--rollback /caminho/do/backup --check` simula o retorno e `--rollback /caminho/do/backup --apply` o executa, recusando alterações posteriores à promoção. `SIGKILL`, queda do host ou falha do próprio rollback exigem intervenção manual usando o backup; o script não declara restauração bem-sucedida nesses casos. O preflight não chama os provedores externos nem comprova a disponibilidade futura deles. As cinco chaves devem existir, sem duplicatas/aliases; URLs literais HTTP(S), sem interpolação, credenciais embutidas ou fragmentos.
+O workflow `.github/workflows/deploy.yml` valida pull requests e pushes para `main` com a suíte offline. Em push para `main`, publica a imagem `linux/amd64` no GHCR e, quando o deploy está habilitado nas variáveis do repositório, implanta no servidor com os scripts de `.deploy/`, incluindo backup antes de migration e rollback previsto. Migration aditiva aplica automaticamente no deploy; migration destrutiva só entra com liberação explícita em `NoPonto/migrations-liberadas.txt`, no mesmo PR.
 
-## Testes e validação
+Mesclar na `main` pode, portanto, publicar imagem e implantar. Confira o estado do deploy antes de enviar alterações e não trate "imagem publicada" como "deploy concluído".
 
-Há testes xUnit no projeto e verificações Python/shell nas ferramentas. Integrações podem exigir PostgreSQL/PostGIS ou Redis descartáveis. A seleção offline utilizada pelo CI está em `.ci/offline-tests.json`; o workflow mostra o isolamento e a verificação dos resultados. Para execução manual, escolha o conjunto apropriado ao ambiente antes de iniciar testes.
+## Limitações honestas
 
-A limpeza documental foi validada somente por inspeções estáticas, hashes, referências, YAML e `git diff --check`; não foram executados builds ou suítes .NET.
+- A qualidade de posições e previsões depende das fontes externas, da idade dos dados e da configuração; fonte fora do ar degrada a informação, e a API expõe a saúde das fontes em `/health/fontes` em vez de fingir normalidade.
+- Trem e barcas são estimativas por grade. Metrô é itinerário e catálogo, sem posição em tempo real.
+- O movimento Jaé depende da janela de coleta importada; fora dela, o dado fica velho e deve ser lido como histórico, não como retrato do momento.
+- O ETA exibido continua sendo o atual enquanto as medições em sombra não provarem uma troca melhor.
+- O servidor de produção é pequeno de propósito; coleta e histórico têm tetos e retenção definidos para caber nele.
+- Testes offline provam comportamento do código, não comportamento em produção nem em aparelho físico.
 
-## CI/CD e deploy
+## Repositórios do NoPonto
 
-`.github/workflows/deploy.yml` executa validação em pull requests e pushes para `main`. Em push para `main`, após a validação, publica imagem `linux/amd64` no GHCR com tags `latest`, temporal/SHA e `build-N`.
-
-O job de deploy exige push para `main` e `vars.NOPONTO_DEPLOY_ENABLED == 'true'`. Usa o digest publicado, ambiente `production`, Tailscale/SSH e scripts versionados em `.deploy/`, com verificações e rollback previstos nesses scripts. Não há `workflow_dispatch` nesse workflow. Um futuro push pode publicar imagem e realizar deploy; confirme a variável antes de enviar alterações. O workflow backend foi preservado nesta limpeza.
-
-## Limites e documentação
-
-A qualidade de posições e estimativas depende das fontes, idade dos dados e configuração. Rotinas demonstrativas do aplicativo não representam um motor de rotas multimodais concluído. Estado Redis não substitui persistência durável; testes offline não comprovam comportamento em produção ou em aparelhos físicos.
-
-Documentação técnica, auditorias, evidências e históricos estão no [noponto-docs](https://github.com/UVAEstudantes/noponto-docs), com [índice da organização documental](https://github.com/UVAEstudantes/noponto-docs/blob/main/INDICE.md). O arquivo `NoPonto/docs/ETA_ML_TREINO_3B.md` permanece como exceção técnica: `tools/eta_ml/test_audit_sql.py` extrai e verifica um gerador nele contido. Scripts/SQL anteriormente documentais foram preservados em `tools/auditoria/`; YAMLs auxiliares, em `.deploy/arquivo-documental/`. Resultados locais em `/artifacts/` são ignorados.
-
-[Aplicativo](https://github.com/UVAEstudantes/noponto-frontend) · [Releases](https://github.com/UVAEstudantes/noponto-backend/releases)
+- [noponto-frontend](https://github.com/UVAEstudantes/noponto-frontend) — aplicativo móvel.
+- [noponto-website](https://github.com/UVAEstudantes/noponto-website) — site oficial.
+- [adm-noponto](https://github.com/UVAEstudantes/adm-noponto) — painel administrativo.
+- [noponto-scripts](https://github.com/UVAEstudantes/noponto-scripts) — ferramentas de dados: linhas GTFS, Jaé, POIs e importações controladas.
+- [noponto-ml](https://github.com/UVAEstudantes/noponto-ml) — experimentos de machine learning para ETA.
+- [noponto-docs](https://github.com/UVAEstudantes/noponto-docs) — documentação técnica, auditorias e evidências.

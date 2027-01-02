@@ -36,9 +36,30 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
     [InlineData("AdminAuditoriaTracado", "admin", "Admin · Estrutura")]
     [InlineData("AdminPoisCuradoria", "admin", "Admin · POIs")]
     [InlineData("PoisPublicos", null, "Pontos de Interesse")]
-    [InlineData("Frequencia", null, "Frequência")]
-    [InlineData("AdminFrequencia", "admin", "Admin · Frequência")]
+    [InlineData("Frequencia", null, "Frequência e Movimento")]
+    [InlineData("AdminFrequencia", "admin", "Admin · Frequência e Movimento")]
     [InlineData("AdminRotas", "admin", "Admin · Rotas")]
+    [InlineData("Rotas", null, "Rotas")]
+    [InlineData("Barcas", null, "Barcas")]
+    [InlineData("Trem", null, "Trens")]
+    [InlineData("Sentidos", null, "Catálogo")]
+    [InlineData("Jae", null, "Frequência e Movimento")]
+    [InlineData("Jae", "admin", "Admin · Frequência e Movimento")]
+    [InlineData("Conta", null, "Conta e Perfil")]
+    [InlineData("PerfilPublico", null, "Conta e Perfil")]
+    [InlineData("Conquistas", null, "Conta e Perfil")]
+    [InlineData("Avaliacoes", null, "Avaliações e Denúncias")]
+    [InlineData("Denuncias", null, "Avaliações e Denúncias")]
+    [InlineData("Avisos", null, "Avisos e Reportes")]
+    [InlineData("Reportes", null, "Avisos e Reportes")]
+    [InlineData("Clima", null, "Clima")]
+    [InlineData("Health", null, "Sistema e Compatibilidade")]
+    [InlineData("AdminApelidosLinhas", "admin", "Admin · Estrutura")]
+    [InlineData("AdminImportacaoGtfs", "admin", "Admin · Estrutura")]
+    [InlineData("AdminFusaoFontes", "admin", "Admin · ETA Shadow")]
+    [InlineData("AdminAvaliacoes", "admin", "Admin · Avaliações e Denúncias")]
+    [InlineData("AdminDenuncias", "admin", "Admin · Avaliações e Denúncias")]
+    [InlineData("AdminContas", "admin", "Admin · Contas")]
     public void TagsCentralizadasIncluemFallbackSemMudarDocumento(string controller, string? document, string expected)
     {
         var api = new ApiDescription { GroupName = document,
@@ -67,14 +88,25 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
         Assert.Equal("Paradas e Estações", Tag(doc, "/paradas/{paradaId}/eventos", OperationType.Get));
         Assert.Equal("Trens", Tag(doc, "/paradas/{paradaId}/trens/refresh", OperationType.Post));
         Assert.Equal("Sistema e Compatibilidade", Tag(doc, "/", OperationType.Get));
-        var expected = new[] { "Catálogo", "Paradas e Estações", "Veículos", "Trens", "Radar",
-            "Tarifas e Pagamentos", "Pontos de Interesse", "Frequência",
-            "Sistema e Compatibilidade" }.Order().ToArray();
+        var expected = new[] { "Catálogo", "Paradas e Estações", "Veículos", "Rotas", "Trens",
+            "Barcas", "Radar", "Frequência e Movimento", "Tarifas e Pagamentos",
+            "Pontos de Interesse", "Conta e Perfil", "Avaliações e Denúncias",
+            "Avisos e Reportes", "Clima", "Sistema e Compatibilidade" }.Order().ToArray();
         Assert.All(doc.Tags, tag => Assert.Contains(tag.Name, expected));
         Assert.Equal(expected, doc.Paths.Values.SelectMany(x => x.Operations.Values).SelectMany(x => x.Tags)
             .Select(x => x.Name).Distinct().Order().ToArray());
         Assert.Equal("Pontos de Interesse", Tag(doc, "/pois/por-padrao-versao/{padraoVersaoId}", OperationType.Get));
-        Assert.Equal("Frequência", Tag(doc, "/frequencia/por-padrao-versao/{padraoVersaoId}", OperationType.Get));
+        Assert.Equal("Frequência e Movimento", Tag(doc, "/frequencia/por-padrao-versao/{padraoVersaoId}", OperationType.Get));
+        Assert.Equal("Rotas", Tag(doc, "/rotas/direta", OperationType.Post));
+        Assert.Equal("Conta e Perfil", Tag(doc, "/conta/eu", OperationType.Get));
+        Assert.Equal("Avisos e Reportes", Tag(doc, "/avisos", OperationType.Get));
+        Assert.Equal("Avaliações e Denúncias", Tag(doc, "/avaliacoes", OperationType.Get));
+        Assert.Equal("Barcas", Tag(doc, "/barcas/grade", OperationType.Get));
+        Assert.Equal("Clima", Tag(doc, "/clima", OperationType.Get));
+        Assert.Equal("Sistema e Compatibilidade", Tag(doc, "/health/live", OperationType.Get));
+        // Secoes publicadas na ordem definida, todas com descricao.
+        Assert.Equal(SwaggerGroups.SecoesComum.Select(secao => secao.Nome), doc.Tags.Select(tag => tag.Name));
+        Assert.All(doc.Tags, tag => Assert.False(string.IsNullOrWhiteSpace(tag.Description)));
         var admin = after["admin"];
         Assert.Equal("Admin · ETA Shadow", Tag(admin, "/admin/eta-shadow", OperationType.Get));
         Assert.Equal("Admin · ETA Shadow", Tag(admin, "/admin/eta-shadow/resumo", OperationType.Get));
@@ -105,9 +137,18 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
                 new[] { "Administração", "Admin · ETA Shadow", "Admin · Login",
                     "Admin · Avisos", "Admin · Reportes", "Admin · Servidor",
                     "Admin · Painel", "Admin · Tarifas", "Admin · Estrutura", "Admin · POIs",
-                    "Admin · Frequência", "Admin · Rotas" }));
-        Assert.Equal("Admin · Frequência", Tag(admin, "/admin/frequencia", OperationType.Get));
+                    "Admin · Frequência e Movimento", "Admin · Rotas",
+                    "Admin · Avaliações e Denúncias", "Admin · Contas" }));
+        Assert.Equal("Admin · Frequência e Movimento", Tag(admin, "/admin/frequencia", OperationType.Get));
         Assert.Equal("Admin · Rotas", Tag(admin, "/admin/rotas/direta", OperationType.Post));
+        Assert.Equal("Admin · Estrutura", Tag(admin, "/admin/estrutura/apelidos/sincronizar", OperationType.Post));
+        Assert.Equal("Admin · Contas", Tag(admin, "/admin/contas", OperationType.Get));
+        Assert.Equal("Admin · Avaliações e Denúncias", Tag(admin, "/admin/avaliacoes", OperationType.Get));
+        Assert.Equal("Admin · Frequência e Movimento", Tag(admin, "/admin/jae/cobertura", OperationType.Get));
+        Assert.All(admin.Tags, tag => Assert.False(string.IsNullOrWhiteSpace(tag.Description)));
+        Assert.Equal(admin.Tags.Select(tag => tag.Name).OrderBy(nome =>
+                Array.FindIndex(SwaggerGroups.SecoesAdmin, secao => secao.Nome == nome)),
+            admin.Tags.Select(tag => tag.Name));
     }
 
     private static string Tag(OpenApiDocument doc, string path, OperationType method) =>
@@ -143,7 +184,11 @@ public sealed class SwaggerGroupsTests(ITestOutputHelper output)
             if (File.Exists(xml)) options.IncludeXmlComments(xml, includeControllerXmlComments: true);
             options.DocInclusionPredicate((document, api) => string.IsNullOrWhiteSpace(api.GroupName)
                 ? document == "v1" : string.Equals(api.GroupName, document, StringComparison.OrdinalIgnoreCase));
-            if (grouped) options.TagActionsBy(SwaggerGroups.Tags);
+            if (grouped)
+            {
+                options.TagActionsBy(SwaggerGroups.Tags);
+                options.DocumentFilter<SwaggerTagDescriptionsFilter>();
+            }
             else options.TagActionsBy(api =>
             {
                 var controller = api.ActionDescriptor.RouteValues["controller"];
