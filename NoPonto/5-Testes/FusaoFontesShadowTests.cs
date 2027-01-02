@@ -198,7 +198,74 @@ public sealed class FusaoFontesShadowTests
     }
 
     [Fact]
-    public void GtfsIndisponivelPausaSemFundir()
+    public void GtfsVazioFundeItsContraAtualZero()
+    {
+        var servico = Servico();
+        // Antes A1 estava no atual; depois o feed vem vazio provado e a
+        // fusao continua vendo A1 pela ITS. Na volta, julga o retorno.
+        servico.ObservarCiclo(
+            Leitura(StatusFonteGps.Sucesso,
+                Obs("A1", "GTFSRT_BUS", directionId: "0")),
+            LeituraIts(), Agora);
+        var resumo = servico.ObservarCiclo(
+            Leitura(StatusFonteGps.Vazio),
+            LeituraIts(Obs("A1", "ZIRIX", sentidoTexto: "IDA"),
+                Obs("B2", "CONECTA", servico: "855", route: "R855")),
+            Agora.AddMinutes(1));
+        servico.ObservarCiclo(
+            Leitura(StatusFonteGps.Sucesso,
+                Obs("A1", "GTFSRT_BUS", directionId: "0")),
+            LeituraIts(), Agora.AddMinutes(2));
+
+        var c = servico.Estado().Contadores;
+        Assert.True(resumo.FusaoRealizada);
+        Assert.Equal(0, resumo.AtualVeiculos);
+        Assert.Equal(2, resumo.FusaoVeiculos);
+        Assert.Equal(1, c["ciclos_gtfs_vazio_com_fusao"]);
+        Assert.Equal(1, c["feed_gtfs_vazio"]);
+        Assert.Equal(3, c["leituras_its"]);
+        Assert.Equal(2, c["so_fusao"]);
+        Assert.Equal(2, c["recuperado_posicao"]);
+        Assert.Equal(1, c["retorno_julgados"]);
+        Assert.Equal(1, c["retorno_fusao_correta"]);
+        Assert.Equal(0, c.GetValueOrDefault(
+            "ciclos_pausados_gtfs_indisponivel"));
+    }
+
+    [Fact]
+    public void GtfsFalhaColetaItsSemJulgarAusencia()
+    {
+        var servico = Servico();
+        servico.ObservarCiclo(
+            Leitura(StatusFonteGps.Sucesso,
+                Obs("A1", "GTFSRT_BUS", directionId: "0")),
+            LeituraIts(), Agora);
+        var resumo = servico.ObservarCiclo(
+            Leitura(StatusFonteGps.Falha),
+            LeituraIts(Obs("A1", "ZIRIX", sentidoTexto: "IDA"),
+                Obs("B2", "CONECTA", servico: "884", route: "R884")),
+            Agora.AddMinutes(1));
+        // Volta ao atual sem episodio aberto pela falha: nada julgado.
+        servico.ObservarCiclo(
+            Leitura(StatusFonteGps.Sucesso,
+                Obs("A1", "GTFSRT_BUS", directionId: "0")),
+            LeituraIts(), Agora.AddMinutes(2));
+
+        var c = servico.Estado().Contadores;
+        Assert.True(resumo.FusaoRealizada);
+        Assert.Equal(2, resumo.FusaoVeiculos);
+        Assert.Equal(1, c["ciclos_its_sem_gtfs"]);
+        Assert.Equal(2, c["its_sem_gtfs_veiculos"]);
+        Assert.Equal(1, c["its_sem_gtfs_sentido"]);
+        Assert.Equal(1, c["its_sem_gtfs_route"]);
+        Assert.Equal(1, c["linha_884_its_sem_gtfs_veiculos"]);
+        Assert.Equal(0, c.GetValueOrDefault("so_fusao"));
+        Assert.Equal(0, c.GetValueOrDefault("retorno_julgados"));
+        Assert.Equal(0, c.GetValueOrDefault("retorno_sem_fusao"));
+    }
+
+    [Fact]
+    public void GtfsIndisponivelSemItsPausa()
     {
         var servico = Servico();
         var resumo = servico.ObservarCiclo(
@@ -229,7 +296,7 @@ public sealed class FusaoFontesShadowTests
         servico.ObservarCiclo(
             Leitura(StatusFonteGps.Sucesso, Muitos(10, 5)),
             LeituraIts(), Agora.AddMinutes(5));
-        // Feed vazio: registrado e pausa a fusao.
+        // Feed vazio sem ITS neste ciclo: registrado, sem fusao.
         servico.ObservarCiclo(
             Leitura(StatusFonteGps.Vazio), null, Agora.AddMinutes(6));
 

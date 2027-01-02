@@ -388,6 +388,32 @@ public sealed partial class ItsCurrentGpsSourceTests
         Assert.Equal(2, calls); Assert.Single(result.Observations);
     }
 
+    [Fact]
+    public async Task ShadowReusesRecentOperationalItsRead()
+    {
+        var clock = new Clock(); var calls = 0;
+        var source = Source(clock, (_, _) =>
+        {
+            calls++;
+            return Task.FromResult(Page(Now.AddSeconds(-30),
+                [Row("A1", "ZIRIX"), Row("A1", "CONECTA")]));
+        });
+
+        var operacional = await source.ReadAsync(default);
+        var sombra = await source.ReadShadowAsync(default);
+
+        Assert.Equal(StatusFonteGps.Sucesso, operacional.Status);
+        Assert.Equal(1, calls);
+        Assert.True(sombra.Reused);
+        Assert.Equal(2, sombra.ObservationsByProvider!.Count);
+
+        // Passada a janela de reuso, a sombra le de novo uma vez.
+        clock.Advance(TimeSpan.FromSeconds(56));
+        var sombraNova = await source.ReadShadowAsync(default);
+        Assert.Equal(2, calls);
+        Assert.False(sombraNova.Reused);
+    }
+
     private static ItsCurrentGpsSource Source(Clock clock,
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send,
         ItsCurrentOptions? options = null, bool advance = true,
