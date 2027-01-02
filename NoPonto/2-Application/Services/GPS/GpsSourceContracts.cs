@@ -45,6 +45,10 @@ public sealed record GpsObservation
     public string? ServiceCode { get; init; }
     public string? RouteId { get; init; }
     public string? DirectionId { get; init; }
+    // Sentido textual da ITS (campo "sentido", ex.: IDA/VOLTA), preservado
+    // no modelo interno. Nao e DirectionId e nao alimenta matching, ETA,
+    // Radar nem publicacao; serve a medicao em sombra da fusao de fontes.
+    public string? SentidoTexto { get; init; }
     public string? ShapeId { get; init; }
     public string? TripId { get; init; }
     public required string Source { get; init; }
@@ -82,7 +86,13 @@ internal sealed record GpsSourceReadResult(
     string? FailureReason = null,
     DateTimeOffset? SourceWatermark = null,
     bool FallbackUsed = false,
-    bool Reused = false);
+    bool Reused = false)
+{
+    // Melhor observacao por veiculo e fornecedor (ITS: Zirix e Conecta
+    // separados), antes do dedupe entre fornecedores. So a sombra da fusao
+    // de fontes le; o operacional continua com Observations.
+    public IReadOnlyList<GpsObservation>? ObservationsByProvider { get; init; }
+}
 
 public enum GpsBusSupportMode { FullFallback, Hybrid }
 

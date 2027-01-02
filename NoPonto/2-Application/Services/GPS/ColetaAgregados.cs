@@ -6,7 +6,7 @@ namespace NoPonto.Application.GPS;
 // varios dias. Aqui eles viram delta por flush (1 minuto) somado numa
 // unica linha por hora e fonte no Postgres: nenhuma linha por evento,
 // nenhum veiculo, nenhuma posicao. Com retencao de 90 dias sao no maximo
-// 2 fontes x 24 horas x 90 dias = 4.320 linhas, compativel com o servidor
+// 3 fontes x 24 horas x 90 dias = 6.480 linhas, compativel com o servidor
 // caseiro. Nada aqui publica posicao nem alimenta ETA, Radar, frequencia
 // ou historico; e so a memoria da medicao.
 public sealed class ColetaAgregadosOptions
@@ -28,6 +28,7 @@ public static class ColetaFontes
 {
     public const string Continuidade = "continuidade";
     public const string ItsDirecionada = "its_direcionada";
+    public const string FusaoFontes = "fusao_fontes";
 }
 
 // Delta de um flush para uma fonte, ja no balde da hora UTC. Contadores
@@ -74,7 +75,8 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
         && !options.ConfiguracaoInvalida;
 
     public ColetaAgregadosLote Preparar(DateTimeOffset agora,
-        MemoriaVeiculoEstado? continuidade, ItsDirecionadaShadowEstado? its)
+        MemoriaVeiculoEstado? continuidade, ItsDirecionadaShadowEstado? its,
+        FusaoFontesEstado? fusao = null)
     {
         var hora = new DateTimeOffset(agora.Year, agora.Month, agora.Day,
             agora.Hour, 0, 0, TimeSpan.Zero);
@@ -90,6 +92,12 @@ public sealed class ColetaAgregadosService(ColetaAgregadosOptions options)
             if (its is { Ativo: true })
                 Adicionar(ColetaFontes.ItsDirecionada, hora,
                     ContadoresIts(its), MedidoresIts(its), deltas, bases);
+            if (fusao is { Ativo: true })
+                Adicionar(ColetaFontes.FusaoFontes, hora,
+                    new Dictionary<string, long>(fusao.Contadores,
+                        StringComparer.Ordinal),
+                    new Dictionary<string, long>(fusao.Medidores,
+                        StringComparer.Ordinal), deltas, bases);
         }
         return new ColetaAgregadosLote(deltas, bases);
     }
