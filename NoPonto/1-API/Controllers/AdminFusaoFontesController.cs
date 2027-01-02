@@ -308,7 +308,7 @@ public sealed record FusaoFontesCriterioDto(
             return
             [
                 new("sem_coleta",
-                    "Sem coleta ainda: ligar FusaoFontesShadow e aguardar ciclos.",
+                    "Sem coleta ainda: a coleta e ligada por padrao; aguardar os primeiros ciclos ou conferir se FusaoFontesShadow__Enabled=false nao esta no ambiente.",
                     "-", null, null),
             ];
         var julgados = janela.Retorno.Julgados + janela.Estreia.Julgados;

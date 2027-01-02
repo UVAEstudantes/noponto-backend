@@ -691,7 +691,8 @@ builder.Services.AddHostedService<ItsDirecionadaShadowWorker>();
 // Fusao de fontes em sombra (continuidade fatia 1): compara atual GTFS x
 // fusao GTFS/Zirix/Conecta por campo, sem publicar nada. Mesma regra das
 // outras sombras: configuracao invalida desliga a medicao, nunca a API.
-// Desligada por padrao (FusaoFontesShadow:Enabled).
+// Ligada por padrao no appsettings (cadencia 60s); rollback sem novo
+// deploy e FusaoFontesShadow__Enabled=false no ambiente.
 var fusaoFontesOptions = builder.Configuration.GetSection("FusaoFontesShadow").Get<FusaoFontesShadowOptions>() ?? new();
 if (fusaoFontesOptions.Enabled && !fusaoFontesOptions.Valid())
 {

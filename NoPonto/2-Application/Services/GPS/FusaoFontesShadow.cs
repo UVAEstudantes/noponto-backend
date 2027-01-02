@@ -21,7 +21,11 @@ namespace NoPonto.Application.GPS;
 // sombra. As leituras da sombra nao registram saude operacional.
 public sealed class FusaoFontesShadowOptions
 {
-    public bool Enabled { get; set; }
+    // Ligada por padrao (mesmo padrao de Frequencia/ColetaAgregados): a
+    // coleta comeca no deploy, sem editar o servidor. Rollback sem novo
+    // deploy e FusaoFontesShadow__Enabled=false no ambiente, que vence o
+    // appsettings versionado.
+    public bool Enabled { get; set; } = true;
     public int CadenciaSegundos { get; set; } = 60;
     public int TimeoutLeituraSegundos { get; set; } = 40;
     // Teto do estado por veiculo (episodio de retorno). Acima disso o
