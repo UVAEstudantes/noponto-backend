@@ -166,14 +166,14 @@ builder.Services.AddSwaggerGen(options =>
     {
         Title = "NoPonto API",
         Version = "v1",
-        Description = "API para consulta e importação de dados de transporte público."
+        Description = "API do aplicativo NoPonto: catálogo de linhas e paradas, veículos em tempo real, rotas multimodais, Radar, conta, avaliações, avisos e reportes. As operações administrativas ficam no documento admin."
     });
 
     options.SwaggerDoc("admin", new OpenApiInfo
     {
         Title = "NoPonto Admin API",
         Version = "v1",
-        Description = "Endpoints administrativos do NoPonto"
+        Description = "Operações administrativas do NoPonto, usadas pelo painel. Exigem a chave de admin no header X-Admin-Key, exceto o login do painel."
     });
 
     var xmlFile = $"{Assembly.GetExecutingAssembly().GetName().Name}.xml";
@@ -194,6 +194,7 @@ builder.Services.AddSwaggerGen(options =>
     options.OperationFilter<NoPonto.API.SwaggerChaveAdminFilter>();
 
     options.TagActionsBy(NoPonto.API.SwaggerGroups.Tags);
+    options.DocumentFilter<NoPonto.API.SwaggerTagDescriptionsFilter>();
 
     options.DocInclusionPredicate((docName, apiDesc) =>
     {
