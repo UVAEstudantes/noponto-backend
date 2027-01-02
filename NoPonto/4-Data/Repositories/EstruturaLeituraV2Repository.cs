@@ -160,7 +160,7 @@ public sealed class EstruturaLeituraV2Repository(TransporteDbContext db)
         if (!string.IsNullOrWhiteSpace(codigo))
         {
             var filtro = codigo.Trim();
-            var codigosApelidos = LinhaApelidos.CodigosQueCasamComBusca(filtro);
+            var codigosApelidos = await CodigosPorApelidoAsync(filtro, ct);
             query = query.Where(x => EF.Functions.ILike(x.Codigo, $"%{filtro}%")
                 || codigosApelidos.Contains(x.Codigo));
         }
@@ -168,7 +168,7 @@ public sealed class EstruturaLeituraV2Repository(TransporteDbContext db)
         {
             var filtro = RemoverAcentos(nome.Trim());
             var pattern = $"%{filtro}%";
-            var codigosApelidos = LinhaApelidos.CodigosQueCasamComBusca(filtro);
+            var codigosApelidos = await CodigosPorApelidoAsync(filtro, ct);
             query = query.Where(x => EF.Functions.ILike(x.Codigo, pattern)
                 || codigosApelidos.Contains(x.Codigo)
                 || EF.Functions.ILike(x.Nome.ToLower()
@@ -201,6 +201,7 @@ public sealed class EstruturaLeituraV2Repository(TransporteDbContext db)
                 && x.PadraoVersao.PadraoOperacional.VersaoAtualId == x.PadraoVersaoId)
             .Select(x => new { LinhaId = x.PadraoVersao.PadraoOperacional.Sentido.LinhaId,
                 x.PadraoVersaoId, x.Ordem, x.Parada.Nome }).ToListAsync(ct);
+        var apelidosBanco = await ApelidosBancoAsync(ids, ct);
         itens = itens.Select(item =>
         {
             var terminais = endpoints.Where(x => x.LinhaId == item.LinhaId)
@@ -209,7 +210,9 @@ public sealed class EstruturaLeituraV2Repository(TransporteDbContext db)
                 .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToArray();
             return item with { TerminalA = terminais.ElementAtOrDefault(0),
                 TerminalB = terminais.ElementAtOrDefault(1),
-                Apelidos = LinhaApelidos.ApelidosDe(item.Codigo) };
+                Apelidos = LinhaApelidos.ApelidosDe(item.Codigo)
+                    .Concat(apelidosBanco.GetValueOrDefault(item.LinhaId, []))
+                    .Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
         }).ToList();
         return new PaginacaoRespostaDTO<LinhaEstruturalResumoDto>
         {
@@ -219,23 +222,62 @@ public sealed class EstruturaLeituraV2Repository(TransporteDbContext db)
         };
     }
 
+
+    // Apelidos no banco (Tipo=APELIDO_CODIGO) somam aos do catalogo
+    // versionado; sincronizacao vem da ferramenta de dados com motivo.
+    private async Task<Dictionary<Guid, string[]>> ApelidosBancoAsync(Guid[] linhaIds, CancellationToken ct)
+    {
+        if (linhaIds.Length == 0) return [];
+        var rows = await db.LinhasIdentidadesExternas.AsNoTracking()
+            .Where(x => x.Tipo == "APELIDO_CODIGO" && linhaIds.Contains(x.LinhaId))
+            .Select(x => new { x.LinhaId, x.ExternalId }).ToArrayAsync(ct);
+        return rows.GroupBy(x => x.LinhaId)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.ExternalId).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
+    private async Task<string[]> CodigosPorApelidoAsync(string busca, CancellationToken ct)
+    {
+        var filtro = LinhaApelidos.Normalizar(busca);
+        var banco = filtro.Length == 0 ? [] : await db.LinhasIdentidadesExternas.AsNoTracking()
+            .Where(x => x.Tipo == "APELIDO_CODIGO")
+            .Select(x => new { x.ExternalId, Codigo = x.Linha.Codigo }).ToArrayAsync(ct);
+        return LinhaApelidos.CodigosQueCasamComBusca(busca)
+            .Concat(banco.Where(x => LinhaApelidos.Normalizar(x.ExternalId)
+                .Contains(filtro, StringComparison.OrdinalIgnoreCase)).Select(x => x.Codigo))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private async Task<string> ResolverCodigoAsync(string codigo, CancellationToken ct)
+    {
+        var normalizado = LinhaApelidos.Normalizar(codigo);
+        var banco = await db.LinhasIdentidadesExternas.AsNoTracking()
+            .Where(x => x.Tipo == "APELIDO_CODIGO")
+            .Select(x => new { x.ExternalId, Codigo = x.Linha.Codigo }).ToArrayAsync(ct);
+        return banco.FirstOrDefault(x => LinhaApelidos.Normalizar(x.ExternalId) == normalizado)?.Codigo
+            ?? LinhaApelidos.Resolver(codigo);
+    }
+
     private static string RemoverAcentos(string value) => new(value.Normalize(NormalizationForm.FormD)
         .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).ToArray());
 
     public async Task<LinhaEstruturalResumoDto?> BuscarLinhaPorCodigoAsync(string codigo, CancellationToken ct)
     {
-        var resolvido = LinhaApelidos.Resolver(codigo);
+        var resolvido = await ResolverCodigoAsync(codigo, ct);
         var linha = await db.Linhas.AsNoTracking().Where(x => x.Codigo == resolvido)
             .Select(x => new LinhaEstruturalResumoDto(x.Id, x.Codigo, x.Nome,
                 x.TipoRota, x.Consorcio, x.ModalId, x.Modal.Nome))
             .SingleOrDefaultAsync(ct);
-        return linha is null ? null : linha with { Apelidos = LinhaApelidos.ApelidosDe(linha.Codigo) };
+        if (linha is null) return null;
+        var banco = await ApelidosBancoAsync([linha.LinhaId], ct);
+        return linha with { Apelidos = LinhaApelidos.ApelidosDe(linha.Codigo)
+            .Concat(banco.GetValueOrDefault(linha.LinhaId, []))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray() };
     }
 
     public async Task<IReadOnlyList<SentidoEstruturalResumoDto>?> ListarSentidosAsync(
         string codigoLinha, CancellationToken ct)
     {
-        var resolvido = LinhaApelidos.Resolver(codigoLinha);
+        var resolvido = await ResolverCodigoAsync(codigoLinha, ct);
         var linhaId = await db.Linhas.AsNoTracking().Where(x => x.Codigo == resolvido)
             .Select(x => (Guid?)x.Id).SingleOrDefaultAsync(ct);
         if (linhaId is null) return null;
