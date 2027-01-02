@@ -150,7 +150,7 @@ public sealed record FusaoFontesLinhaPilotoDto(
 public sealed record FusaoFontesCustoDto(
     long RegistrosProcessados, long RegistrosGtfs, long RegistrosZirix,
     long RegistrosConecta, long LeiturasGtfs, long LeiturasIts,
-    long GtfsReutilizado, long EstadoVeiculosMaximo,
+    long GtfsReutilizado, long ItsReutilizado, long EstadoVeiculosMaximo,
     long EpisodiosAbertosMaximo, long DescartesOverflow,
     long CandidatosExcluidosIdade,
     double? TempoCicloMedioMs, long TempoCicloMaximoMs,
@@ -169,7 +169,9 @@ public sealed record FusaoFontesJanelaDto(
     FusaoFontesRetornoDto Estreia,
     FusaoFontesFeedDto FeedGtfs, FusaoFontesFeedDto FeedIts,
     IReadOnlyList<FusaoFontesLinhaPilotoDto> LinhasPiloto,
-    FusaoFontesCustoDto Custo)
+    FusaoFontesCustoDto Custo,
+    long CiclosGtfsVazioComFusao = 0, long CiclosItsSemGtfs = 0,
+    FusaoFontesCoberturaDto? ItsSemGtfs = null)
 {
     private static readonly string[] CamposNomes =
         ["posicao", "servico", "sentido", "route", "trip", "shape",
@@ -284,12 +286,15 @@ public sealed record FusaoFontesJanelaDto(
                 V("registros_processados"), V("registros_gtfs"),
                 V("registros_zirix"), V("registros_conecta"),
                 V("leituras_gtfs"), V("leituras_its"), V("gtfs_reutilizado"),
+                V("its_reutilizado"),
                 M("estado_veiculos"), M("episodios_abertos"),
                 V("descartes_overflow"), V("candidatos_excluidos_idade"),
                 Media(V("tempo_ciclo_ms_soma"), V("ciclos")),
                 M("tempo_ciclo_ms_maximo"),
                 Media(V("tempo_leitura_gtfs_ms_soma"), V("leituras_gtfs")),
-                Media(V("tempo_leitura_its_ms_soma"), V("leituras_its"))));
+                Media(V("tempo_leitura_its_ms_soma"), V("leituras_its"))),
+            V("ciclos_gtfs_vazio_com_fusao"), V("ciclos_its_sem_gtfs"),
+            Cobertura("its_sem_gtfs"));
     }
 }
 

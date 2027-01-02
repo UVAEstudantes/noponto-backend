@@ -16,9 +16,13 @@ namespace NoPonto.Application.GPS;
 // por cadencia (padrao 60s, menos que o fallback continuo), GTFS pelo
 // cache da fonte, estado em memoria com teto e expiracao, e agregados
 // persistidos reusando ColetaAgregados (uma linha por hora, sem linha por
-// evento/veiculo). Se o GTFS nao esta saudavel o ciclo pausa sem ler a
-// ITS: fallback operacional provavelmente ativo nao disputa a fonte com a
-// sombra. As leituras da sombra nao registram saude operacional.
+// evento/veiculo). GTFS vazio e snapshot provado de zero veiculos: o ciclo
+// funde a ITS contra atual zero, em vez de pausar justamente no problema
+// que a medicao precisa enxergar. GTFS em falha/parcial nao prova ausencia:
+// coleta so a cobertura ITS, sem julgar retorno. A leitura ITS da sombra
+// reusa a ultima aquisicao operacional recente; sem ela, no maximo uma
+// leitura completa por cadencia, serializada na mesma fonte. As leituras
+// da sombra nao registram saude operacional.
 public sealed class FusaoFontesShadowOptions
 {
     // Ligada por padrao (mesmo padrao de Frequencia/ColetaAgregados): a
@@ -128,11 +132,11 @@ public sealed class FusaoFontesShadowService(FusaoFontesShadowOptions options)
             _contadores[chave] = _contadores.GetValueOrDefault(chave) + valor;
     }
 
-    // Um ciclo da sombra. gtfs e a leitura do feed atual; its so vem
-    // quando o GTFS esta saudavel (o worker nao le a ITS com o GTFS fora,
-    // para nao disputar a fonte com o fallback operacional). Falha/vazio/
-    // parcial de qualquer feed e registrado e o ciclo nao funde: ausencia
-    // nao provada nao julga retorno nenhum.
+    // Um ciclo da sombra. GTFS de sucesso ou vazio prova o atual (vazio =
+    // zero veiculos) e pareia com a ITS. GTFS em falha/parcial nao prova
+    // ausencia: a ITS e coletada so como cobertura, sem episodio/retorno.
+    // ITS em falha/parcial nao funde, porque snapshot incompleto tambem
+    // nao prova ausencia.
     internal FusaoFontesResumoCiclo ObservarCiclo(
         GpsSourceReadResult gtfs, GpsSourceReadResult? its,
         DateTimeOffset agora, long tempoTotalMs = 0)
@@ -151,30 +155,37 @@ public sealed class FusaoFontesShadowService(FusaoFontesShadowOptions options)
                 ref _ultimoStatusGtfs, ref _ultimoVazioGtfsEm,
                 ref _ultimoAnomaloGtfsEm, ref _veiculosUltimoGtfs);
 
-            if (gtfs.Status != StatusFonteGps.Sucesso || gtfs.Observations.Count == 0)
-            {
-                Inc("ciclos_pausados_gtfs_indisponivel");
-                return new FusaoFontesResumoCiclo(false, 0, 0, 0);
-            }
+            var atualProvado = gtfs.Status is StatusFonteGps.Sucesso
+                or StatusFonteGps.Vazio;
             if (its is null)
             {
-                Inc("ciclos_sem_fusao");
+                Inc(atualProvado ? "ciclos_sem_fusao"
+                    : "ciclos_pausados_gtfs_indisponivel");
                 return new FusaoFontesResumoCiclo(false,
-                    gtfs.Observations.Count, 0, 0);
+                    atualProvado ? gtfs.Observations.Count : 0, 0, 0);
             }
             Inc("leituras_its");
             Inc("tempo_leitura_its_ms_soma",
                 (long)Math.Round(its.Duration.TotalMilliseconds));
+            if (its.Reused) Inc("its_reutilizado");
             RegistrarFeed("its", its, agora, _baseIts,
                 ref _ultimoStatusIts, ref _ultimoVazioItsEm,
                 ref _ultimoAnomaloItsEm, ref _veiculosUltimoIts);
-            if (its.Status != StatusFonteGps.Sucesso)
+            if (its.Status is not (StatusFonteGps.Sucesso
+                or StatusFonteGps.Vazio))
             {
                 Inc("ciclos_sem_fusao");
                 return new FusaoFontesResumoCiclo(false,
-                    gtfs.Observations.Count, 0, 0);
+                    atualProvado ? gtfs.Observations.Count : 0, 0, 0);
             }
-            return Fundir(gtfs, its, agora);
+            if (!atualProvado)
+            {
+                Inc("ciclos_its_sem_gtfs");
+                return Fundir(gtfs, its, agora, atualConhecido: false);
+            }
+            if (gtfs.Observations.Count == 0)
+                Inc("ciclos_gtfs_vazio_com_fusao");
+            return Fundir(gtfs, its, agora, atualConhecido: true);
         }
     }
 
@@ -245,20 +256,21 @@ public sealed class FusaoFontesShadowService(FusaoFontesShadowOptions options)
     }
 
     private FusaoFontesResumoCiclo Fundir(GpsSourceReadResult gtfs,
-        GpsSourceReadResult its, DateTimeOffset agora)
+        GpsSourceReadResult its, DateTimeOffset agora, bool atualConhecido)
     {
         var porFornecedor = its.ObservationsByProvider ?? its.Observations;
-        Inc("registros_gtfs", gtfs.Observations.Count);
+        var observacoesGtfs = atualConhecido ? gtfs.Observations : [];
+        Inc("registros_gtfs", observacoesGtfs.Count);
         Inc("registros_zirix",
             porFornecedor.Count(x => x.Provider == "ZIRIX"));
         Inc("registros_conecta",
             porFornecedor.Count(x => x.Provider == "CONECTA"));
         Inc("registros_processados",
-            gtfs.Observations.Count + porFornecedor.Count);
+            observacoesGtfs.Count + porFornecedor.Count);
 
         var atualPorId = new Dictionary<string, GpsObservation>(
             StringComparer.OrdinalIgnoreCase);
-        foreach (var obs in gtfs.Observations)
+        foreach (var obs in observacoesGtfs)
             if (!atualPorId.TryGetValue(obs.VehicleId, out var anterior)
                 || obs.GpsTimestamp > anterior.GpsTimestamp)
                 atualPorId[obs.VehicleId] = obs;
@@ -315,6 +327,12 @@ public sealed class FusaoFontesShadowService(FusaoFontesShadowOptions options)
             fusaoPorId[id] = FundirVeiculo(id, candidatos, agora);
         }
 
+        if (!atualConhecido)
+        {
+            ContarItsSemGtfs(fusaoPorId);
+            return new FusaoFontesResumoCiclo(true, 0,
+                fusaoPorId.Count, 0);
+        }
         ContarCobertura(atualPorId, fusaoPorId);
         var recuperadoPosicao = ContarRecuperados(atualPorId, fusaoPorId);
         AtualizarEpisodios(atualPorId, fusaoPorId, agora);
@@ -384,6 +402,30 @@ public sealed class FusaoFontesShadowService(FusaoFontesShadowOptions options)
         Registrar("direcao", Escolher(x => x.Bearing?.ToString("0",
             System.Globalization.CultureInfo.InvariantCulture)));
         return veiculo;
+    }
+
+    // GTFS em falha/parcial: atual desconhecido. Conta a cobertura que a
+    // ITS entrega sozinha, sem so_fusao/recuperado/episodio, porque nao ha
+    // denominador atual provado para comparar nem ausencia para julgar.
+    private void ContarItsSemGtfs(
+        Dictionary<string, VeiculoFusao> fusaoPorId)
+    {
+        Inc("its_sem_gtfs_veiculos", fusaoPorId.Count);
+        foreach (var campo in Campos.Skip(1))
+            Inc(campo == "velocidade"
+                    ? "its_sem_gtfs_velocidade_valida"
+                    : $"its_sem_gtfs_{campo}",
+                fusaoPorId.Values.Count(x => x.TemCampo(campo)));
+        foreach (var linha in LinhasPiloto)
+        {
+            var fusaoLinha = fusaoPorId.Values.Where(x =>
+                string.Equals(
+                    x.Campos.GetValueOrDefault("servico")?.Valor, linha,
+                    StringComparison.OrdinalIgnoreCase)).ToList();
+            Inc($"linha_{linha}_its_sem_gtfs_veiculos", fusaoLinha.Count);
+            Inc($"linha_{linha}_its_sem_gtfs_sentido",
+                fusaoLinha.Count(x => x.TemCampo("sentido")));
+        }
     }
 
     private void ContarCobertura(
@@ -662,9 +704,11 @@ public sealed class FusaoFontesShadowService(FusaoFontesShadowOptions options)
     }
 }
 
-// Worker da sombra: serializado, fora do ciclo do polling. GTFS primeiro;
-// so le a ITS completa com o GTFS saudavel, para nao disputar a fonte com
-// o fallback operacional. Falha aqui nunca derruba o operacional.
+// Worker da sombra: serializado, fora do ciclo do polling. Le GTFS e ITS
+// a cada cadencia, inclusive com GTFS vazio/falho; a ITS reusa a ultima
+// aquisicao operacional recente e, sem ela, faz no maximo uma leitura
+// completa por cadencia na mesma fila serializada da fonte. Falha aqui
+// nunca derruba o operacional.
 public sealed class FusaoFontesShadowWorker(
     FusaoFontesShadowService service,
     IEnumerable<IGpsSource> sources,
@@ -704,11 +748,8 @@ public sealed class FusaoFontesShadowWorker(
         var cronometro = Stopwatch.StartNew();
         var gtfs = await LerAsync(
             ct => _gtfs!.ReadShadowAsync(ct), stoppingToken);
-        GpsSourceReadResult? its = null;
-        if (gtfs.Status == StatusFonteGps.Sucesso
-            && gtfs.Observations.Count > 0)
-            its = await LerAsync(
-                ct => _its!.ReadShadowAsync(ct), stoppingToken);
+        var its = await LerAsync(
+            ct => _its!.ReadShadowAsync(ct), stoppingToken);
         cronometro.Stop();
         var resumo = service.ObservarCiclo(gtfs, its, DateTimeOffset.UtcNow,
             cronometro.ElapsedMilliseconds);

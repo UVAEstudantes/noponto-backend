@@ -13,6 +13,16 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
     private Task<GpsDatarioPage>? _pendingIo;
     private long? _lastRequest;
     private DateTimeOffset _retryNotBefore;
+    // Ultima aquisicao operacional completa, para a sombra da fusao nao
+    // disputar a fonte com o fallback: se o operacional leu a ITS ha pouco,
+    // a sombra reusa o mesmo resultado (com fornecedores separados) em vez
+    // de baixar tudo de novo. Leitura da propria sombra nao entra no cache,
+    // para cadencia curta nao contar o mesmo snapshot duas vezes.
+    private readonly object _cacheGate = new();
+    private GpsSourceReadResult? _ultimaOperacional;
+    private DateTimeOffset _ultimaOperacionalEm;
+    private static readonly TimeSpan ReusoSombraMaximo =
+        TimeSpan.FromSeconds(55);
     public string Name => GpsSourceNames.ItsCurrent;
 
     public async Task<IReadOnlyList<GpsObservation>> GetPositionsAsync(CancellationToken cancellationToken)
@@ -21,15 +31,33 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
     Task<GpsSourceReadResult> IStatusGpsSource.GetResultAsync(CancellationToken cancellationToken)
         => ReadAsync(cancellationToken);
 
-    // Leitura da sombra da fusao de fontes: mesma aquisicao limitada e
-    // serializada, mas sem registrar saude operacional (a sombra nao pode
-    // mascarar standby/falha do fallback) e com as observacoes por
-    // fornecedor separadas para a fusao por campo.
+    // Leitura da sombra da fusao de fontes: reusa a ultima aquisicao
+    // operacional recente (fallback ativo nao disputa a fonte); sem ela,
+    // mesma aquisicao limitada e serializada, sem registrar saude
+    // operacional (a sombra nao pode mascarar standby/falha do fallback)
+    // e com as observacoes por fornecedor separadas para a fusao por campo.
     internal Task<GpsSourceReadResult> ReadShadowAsync(CancellationToken stopping)
-        => ReadAsync(stopping, registrarSaude: false);
+        => TentarReusarOperacional() is { } reusada
+            ? Task.FromResult(reusada)
+            : ReadAsync(stopping, registrarSaude: false, sombra: true);
+
+    private GpsSourceReadResult? TentarReusarOperacional()
+    {
+        lock (_cacheGate)
+        {
+            if (_ultimaOperacional is null
+                || clock.GetUtcNow() - _ultimaOperacionalEm > ReusoSombraMaximo)
+                return null;
+            return _ultimaOperacional with
+            {
+                Duration = TimeSpan.Zero,
+                Reused = true,
+            };
+        }
+    }
 
     internal async Task<GpsSourceReadResult> ReadAsync(CancellationToken stopping,
-        bool registrarSaude = true)
+        bool registrarSaude = true, bool sombra = false)
     {
         var o = options.Value;
         if (!o.IsValid()) throw new InvalidOperationException("Invalid ITS acquisition limits.");
@@ -87,6 +115,15 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
                         .ThenBy(x => x.Provider, StringComparer.Ordinal).ToArray()
                     : [],
             };
+            if (registrarSaude
+                && status is StatusFonteGps.Sucesso or StatusFonteGps.Vazio)
+            {
+                lock (_cacheGate)
+                {
+                    _ultimaOperacional = result;
+                    _ultimaOperacionalEm = now;
+                }
+            }
             if (registrarSaude) health?.Record(TransportFeed.Its, result);
             return result;
         }
@@ -96,6 +133,10 @@ public sealed class ItsCurrentGpsSource(GpsDatarioClient client, IOptions<ItsCur
             await _gate.WaitAsync(ct);
             gateMs = clock.GetElapsedTime(start).TotalMilliseconds;
             entered = true;
+            // O operacional pode ter terminado enquanto a sombra esperava a
+            // fila: reusa o resultado dele em vez de baixar tudo de novo.
+            if (sombra && TentarReusarOperacional() is { } reusada)
+                return reusada;
             if (_pendingIo is { IsCompleted: false }) return Finish(StatusFonteGps.Falha, "previous_io_pending");
             if (clock.GetUtcNow() < _retryNotBefore) return Finish(StatusFonteGps.Falha, "retry_after");
             var now = clock.GetUtcNow();
