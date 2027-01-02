@@ -223,7 +223,7 @@ public sealed class FusaoFontesShadowTests
         Assert.Equal(2, resumo.FusaoVeiculos);
         Assert.Equal(1, c["ciclos_gtfs_vazio_com_fusao"]);
         Assert.Equal(1, c["feed_gtfs_vazio"]);
-        Assert.Equal(2, c["leituras_its"]);
+        Assert.Equal(3, c["leituras_its"]);
         Assert.Equal(2, c["so_fusao"]);
         Assert.Equal(2, c["recuperado_posicao"]);
         Assert.Equal(1, c["retorno_julgados"]);
