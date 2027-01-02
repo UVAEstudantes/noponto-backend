@@ -18,6 +18,7 @@ public static class LinhaApelidos
             ["826"] = ["LECD157"],
             ["498"] = ["LECD152"],
             ["SV391"] = ["391"],
+            ["LECD158"] = ["797"],
         };
 
     private static readonly IReadOnlyDictionary<string, string> AtualPorApelido =
